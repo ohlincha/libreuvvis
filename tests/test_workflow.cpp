@@ -281,11 +281,11 @@ private slots:
 
     void presets() {
         Rig rig("uv2101pc");
-        QJsonObject r = rig.h({{"cmd", "preset_set"}, {"name", "dna"}});
+        QJsonObject r = rig.h({{"cmd", "preset_set"}, {"name", "uvvis"}});
         QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
-        QCOMPARE(rig.session.params().startNm, 320.0);
-        QCOMPARE(rig.session.params().endNm, 230.0);
-        QCOMPARE(r["preset"].toString(), QStringLiteral("dna"));
+        QCOMPARE(rig.session.params().startNm, 800.0);
+        QCOMPARE(rig.session.params().endNm, 200.0);
+        QCOMPARE(r["preset"].toString(), QStringLiteral("uvvis"));
         r = rig.h({{"cmd", "preset_set"}, {"name", "sphere"}});
         QVERIFY(!r["ok"].toBool());
         QVERIFY(r["error"].toString().contains("not yet recorded"));

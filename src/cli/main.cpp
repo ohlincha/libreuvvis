@@ -65,7 +65,7 @@ Measuring (autosaved to ~/LibreUVVis/<date>/<operator>/<name>_NNN.csv, with a da
   measure --name caffeine      blank --name water        read --nm 260,280
   series start --every 30s --for 2h --wavelengths 273,350 [--start 15:30]   series stop|status
   queue set --text "a,b,c"     queue run     queue next    queue status
-  log today     operator set --name NAME     preset set --name vis|uvvis|dna     export day
+  log today     operator set --name NAME     preset set --name vis|uvvis     export day
 
 Session commands (state, connect, set, scan, baseline, autozero, goto, stop, wait, spectrum, save, open, log,
 plan, sim, ...; "help" lists them) run

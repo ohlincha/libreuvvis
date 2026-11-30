@@ -373,7 +373,7 @@ QWidget* MainWindow::buildMain() {
         });
         m_presetChips << b;
         row->addWidget(b);
-        if (p.id == "dna") {
+        if (p.id == "uvvis") {
             m_customChip = chip("Custom…");
             m_customChip->setToolTip("Start, end, data interval, slit, response time");
             connect(m_customChip, &QPushButton::clicked, this, [this] {
@@ -527,7 +527,7 @@ QWidget* MainWindow::buildSingle() {
     rl->setContentsMargins(0, 6, 0, 0);
     rl->setSpacing(10);
     rl->addWidget(label("A at", "muted"));
-    m_ratioNm = new QLineEdit(m_wf->settings().value("gui/ratio_nm", "260, 280").toString());
+    m_ratioNm = new QLineEdit(m_wf->settings().value("gui/ratio_nm", "").toString());
     m_ratioNm->setMaximumWidth(150);
     m_ratioNm->setToolTip("One or two wavelengths; with two, their ratio is shown");
     connect(m_ratioNm, &QLineEdit::editingFinished, this, [this] {
