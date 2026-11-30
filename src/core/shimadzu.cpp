@@ -129,6 +129,7 @@ Capabilities ShimadzuDriver::capabilities() const {
     c.maxNm = 900;
     c.step = c.slit = c.integration = false;
     c.autoZero = true;
+    c.autoZeroKind = "blank";
     c.baseline = true;
     c.baselineKind = "instrument";
     c.gotoWavelength = true;
@@ -438,7 +439,7 @@ ShimadzuSimulator::ShimadzuSimulator() = default;
 
 double ShimadzuSimulator::absorbanceAt(double nm) const {
     double a = m_baseline ? 0.0 : 0.003 + 0.000025 * (800 - nm) / 10;   // a small slope before the baseline
-    if (m_sample) a += 0.85 * std::exp(-0.5 * std::pow((nm - 520) / 35, 2)) + 0.12 * std::exp(-(nm - 190) / 60);
+    if (m_sample) a += sampleAmount() * 0.85 * std::exp(-0.5 * std::pow((nm - 520) / 35, 2)) + 0.12 * std::exp(-(nm - 190) / 60);
     return a;
 }
 

@@ -24,7 +24,7 @@ ApiServer::ApiServer(Session* session, QObject* parent) : QObject(parent), m_ses
     m_server = new QLocalServer(this);
     m_server->setSocketOptions(QLocalServer::UserAccessOption);
     connect(m_server, &QLocalServer::newConnection, this, &ApiServer::onConnection);
-    connect(m_session, &Session::jobFinished, this, &ApiServer::onJobFinished);
+    connect(m_session, &Session::idle, this, &ApiServer::onJobFinished);
     auto* t = new QTimer(this);   // time out waiters
     connect(t, &QTimer::timeout, this, [this] {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -80,7 +80,7 @@ void ApiServer::reply(QLocalSocket* s, const QJsonObject& o) {
 
 QJsonObject ApiServer::waitResult() const {
     const QJsonObject st = m_session->state();
-    QJsonObject o{{"ok", st["last_ok"].toBool()}, {"job", st["last_job"]}, {"idle", !m_session->isBusy()}};
+    QJsonObject o{{"ok", st["last_ok"].toBool()}, {"job", st["last_job"]}, {"idle", !m_session->isActive()}};
     if (!st["last_ok"].toBool()) o["error"] = st["last_error"];
     return o;
 }
@@ -105,12 +105,12 @@ void ApiServer::onReadyRead(QLocalSocket* s) {
         const QString cmd = req["cmd"].toString().toLower();
         const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + qint64(req["timeout"].toDouble(600) * 1000);
         if (cmd == "wait") {
-            if (!m_session->isBusy()) reply(s, waitResult());
+            if (!m_session->isActive()) reply(s, waitResult());
             else m_waiters.append({s, deadline});
             continue;
         }
         const QJsonObject resp = m_session->handle(req);
-        if (req["wait"].toBool() && resp["ok"].toBool() && resp["started"].toBool() && m_session->isBusy())
+        if (req["wait"].toBool() && resp["ok"].toBool() && resp["started"].toBool() && m_session->isActive())
             m_waiters.append({s, deadline});
         else if (req["wait"].toBool() && resp["ok"].toBool() && resp["started"].toBool())
             reply(s, waitResult());

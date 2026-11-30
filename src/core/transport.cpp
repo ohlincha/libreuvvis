@@ -5,6 +5,7 @@
 #include <QSerialPort>
 #include <QThread>
 #include <algorithm>
+#include <cmath>
 
 namespace uvvis {
 
@@ -138,12 +139,24 @@ bool Simulator::setOption(const QString& key, const QJsonValue& value, QString* 
         setTimeScale(value.toDouble(1.0));
         return true;
     }
-    if (error) *error = QStringLiteral("unknown simulator option %1 (options: sample, time_scale)").arg(key);
+    if (key == "kinetics") {
+        m_kineticsTau = value.toDouble(0);
+        m_kineticsT0 = now();
+        return true;
+    }
+    if (error) *error = QStringLiteral("unknown simulator option %1 (options: sample, time_scale, kinetics)").arg(key);
     return false;
+}
+
+double Simulator::sampleAmount() const {
+    if (!m_sample) return 0;
+    if (m_kineticsTau <= 0) return 1;
+    return 1 - std::exp(-(now() - m_kineticsT0) / m_kineticsTau);
 }
 
 QJsonValue Simulator::option(const QString& key) const {
     if (key == "sample") return m_sample;
+    if (key == "kinetics") return m_kineticsTau;
     if (key == "time_scale") return m_scale;
     return {};
 }
@@ -163,13 +176,17 @@ QString SimTransport::describe() const {
 }
 
 bool SimTransport::writeRaw(const QByteArray& bytes) {
-    if (!m_open) return false;
+    if (!m_open || m_unplugged) return false;
     m_sim->feed(bytes);
     return true;
 }
 
 QByteArray SimTransport::readRaw(int timeoutMs) {
     if (!m_open) return {};
+    if (m_unplugged) {
+        QThread::msleep(std::min(std::max(timeoutMs, 0), 50));
+        return {};
+    }
     return m_sim->take(timeoutMs);
 }
 

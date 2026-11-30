@@ -43,6 +43,9 @@ struct Capabilities {
     bool step = false, slit = false, integration = false;   // settable
     bool autoZero = false, baseline = false, gotoWavelength = false, stopScan = false;
     QString baselineKind;         // "instrument" (stored in the instrument) or "pc" (a background scan kept here)
+    // "dark": a 0 %T calibration, fine with the sample in the beam (Lambda: the vendor software did it before each
+    // scan); "blank": zeroes the absorbance of whatever is in the beam, so only with the blank in (UV-2101PC X).
+    QString autoZeroKind;
     QString scanOrdinate = kAbs;  // what a scan returns
     QStringList notes;            // what is unknown or missing
     QJsonObject toJson() const;

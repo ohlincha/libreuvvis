@@ -7,7 +7,9 @@
 #include "core/spectrum.h"
 #include "core/trafficlog.h"
 
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 #include <QMutex>
 #include <QObject>
 #include <atomic>
@@ -18,6 +20,17 @@ class QThread;
 class QTimer;
 
 namespace uvvis {
+
+// Something that adds commands to a Session (the measuring workflow: autosave, blanks, series, queue). Its commands
+// are tried before the Session's own; its state appears under "workflow" in "state".
+class SessionExtension {
+public:
+    virtual ~SessionExtension() = default;
+    virtual bool handle(const QJsonObject& request, QJsonObject* response) = 0;   // false: not one of its commands
+    virtual QJsonObject state() const = 0;
+    virtual QJsonObject help() const = 0;
+    virtual bool active() const = 0;   // a procedure (several jobs in a row) is running
+};
 
 class Session : public QObject {
     Q_OBJECT
@@ -41,7 +54,15 @@ public:
 
     TrafficLog* log() { return &m_log; }
     QJsonObject state() const;
-    bool isBusy() const { return m_busy; }
+    bool isBusy() const { return m_busy; }    // a job is running
+    bool isActive() const;                     // a job, or an extension's procedure, is running
+    void setExtension(SessionExtension* e) { m_ext = e; }
+    SessionExtension* extension() const { return m_ext; }
+    // An extension's procedure ended: becomes the "last job" result that "wait" reports; emits idle() if idle.
+    void reportResult(const QString& job, bool ok, const QString& error);
+    // The extension's procedure state changed (emits idle() when nothing is running any more).
+    void checkIdle();
+    QJsonArray readings() const;   // the result of the last read_at job
     bool isConnected() const;
     bool waitIdle(int timeoutMs);   // runs an event loop until no job is running
     Spectrum spectrum() const;      // as measured or opened
@@ -49,11 +70,13 @@ public:
     Spectrum displaySpectrum(const QString& ordinate, QString* error = nullptr) const;
     ScanParams params() const;
     QString kind() const;
+    bool isSimulated() const;       // a simulator or a dry run answers
 
 signals:
     void stateChanged();        // connection, status, job, progress
     void spectrumChanged();     // new data (also partial during a scan)
     void jobFinished(const QString& job, bool ok, const QString& error);
+    void idle();                // nothing runs any more (no job, no extension procedure)
 
 private:
     QJsonObject cmdConnect(const QJsonObject& r);
@@ -69,6 +92,7 @@ private:
     QJsonObject cmdPlan(const QJsonObject& r);
     QJsonObject cmdSim(const QJsonObject& r);
     QJsonObject cmdBackground(const QJsonObject& r);
+    QJsonObject cmdReconnect(const QJsonObject& r);
 
     void startJob(const QString& job, std::function<bool(QString*)> work);
     void pollStatus();
@@ -97,6 +121,9 @@ private:
     ScanParams m_params;
     Spectrum m_spectrum, m_background, m_partial;
     QString m_logFile;
+    QJsonArray m_readings;
+    QJsonObject m_lastConnect;      // the last successful connect request (for reconnect)
+    QSet<QString> m_approvedPorts;  // real ports the operator approved in this session
 
     std::atomic_bool m_busy{false};
     std::atomic_bool m_stop{false};
@@ -106,6 +133,7 @@ private:
     ConfirmFn m_confirm;
     QString m_logDir;
     TrafficLog m_log;
+    SessionExtension* m_ext = nullptr;
 };
 
 }  // namespace uvvis

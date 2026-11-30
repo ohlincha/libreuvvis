@@ -75,6 +75,11 @@ QString Session::kind() const {
     return m_kind;
 }
 
+bool Session::isSimulated() const {
+    QMutexLocker l(&m_mutex);
+    return m_connected && m_simulated;
+}
+
 Spectrum Session::spectrum() const {
     QMutexLocker l(&m_mutex);
     return m_job == "scan" && !m_partial.isEmpty() ? m_partial : m_spectrum;
@@ -97,24 +102,50 @@ Spectrum Session::displaySpectrum(const QString& ordinate, QString* error) const
     return out;
 }
 
+bool Session::isActive() const { return m_busy || (m_ext && m_ext->active()); }
+
+QJsonArray Session::readings() const {
+    QMutexLocker l(&m_mutex);
+    return m_readings;
+}
+
+void Session::reportResult(const QString& job, bool r, const QString& e) {
+    {
+        QMutexLocker l(&m_mutex);
+        m_lastJob = job;
+        m_lastOk = r;
+        m_lastError = e;
+    }
+    m_log.note(QStringLiteral("%1 %2%3").arg(job, r ? "done" : "failed", e.isEmpty() ? "" : ": " + e));
+    emit stateChanged();
+    checkIdle();
+}
+
+void Session::checkIdle() {
+    if (!isActive()) emit idle();
+}
+
 bool Session::waitIdle(int timeoutMs) {
-    if (!m_busy) return true;
+    if (!isActive()) return true;
     QEventLoop loop;
     QTimer timer;
     timer.setSingleShot(true);
     connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    connect(this, &Session::idle, &loop, &QEventLoop::quit);
     connect(this, &Session::jobFinished, &loop, &QEventLoop::quit);
     if (timeoutMs > 0) timer.start(timeoutMs);
-    while (m_busy) {
+    while (isActive()) {
         loop.exec();
         if (timeoutMs > 0 && !timer.isActive()) break;
     }
-    return !m_busy;
+    return !isActive();
 }
 
 QJsonObject Session::state() const {
+    const QJsonObject wf = m_ext ? m_ext->state() : QJsonObject();
     QMutexLocker l(&m_mutex);
     QJsonObject o;
+    if (m_ext) o["workflow"] = wf;
     o["version"] = LIBREUVVIS_VERSION;
     o["connected"] = m_connected;
     o["instrument"] = m_kind;
@@ -131,6 +162,16 @@ QJsonObject Session::state() const {
     QJsonObject st = m_status.toJson();
     if (m_statusTime > 0) st["age_s"] = std::round((nowEpoch() - m_statusTime) * 10) / 10;
     o["status"] = st;
+    {   // warming up: only what the drivers report (UV-2101PC self-test frames after power-on; Lambda not "Ready")
+        QJsonObject w{{"state", "unknown"}};
+        const QString self = m_status.extra.value("self_test").toString();
+        if (m_connected && m_statusTime > 0) {
+            if (!self.isEmpty() && !self.startsWith("self-test 12/12")) w = {{"state", "warming up"}, {"detail", self}};
+            else if (m_status.ready) w = {{"state", "ready"}};
+            else w = {{"state", "not ready"}, {"detail", (m_status.phase + " " + m_status.activity).trimmed()}};
+        }
+        o["warm_up"] = w;
+    }
     if (!m_statusError.isEmpty()) o["status_error"] = m_statusError;
     o["busy"] = bool(m_busy);
     o["job"] = m_job;
@@ -142,6 +183,7 @@ QJsonObject Session::state() const {
     o["spectrum"] = m_spectrum.toJson(false);
     o["background"] = m_background.toJson(false);
     o["log_file"] = m_logFile;
+    o["readings"] = m_readings;
     o["log_last_seq"] = m_log.lastSeq();
     o["untested_on_hardware"] = true;
     return o;
@@ -160,6 +202,8 @@ QJsonObject Session::commandHelp() {
         {"baseline", "UV-2101PC: the instrument's baseline (M); Lambda: a background scan kept here (a job)"},
         {"autozero", "auto zero (UV-2101PC X; Lambda 0%T calibration) (a job)"},
         {"goto", "nm=<wavelength>  (a job)"},
+        {"read_at", "nm=<wavelength>|[...]: go to each wavelength and read the live value (a job; see readings)"},
+        {"reconnect", "connect again as last time (a real port only if the operator approved it in this session)"},
         {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: no known command, the scan runs out)"},
         {"wait", "timeout=<s>: wait until the running job is done; returns its result"},
         {"spectrum", "which=current|background ordinate=A|%T|raw points=true|false"},
@@ -169,7 +213,7 @@ QJsonObject Session::commandHelp() {
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
         {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},
         {"plan", "action=connect|scan [instrument=...]: what would be sent"},
-        {"sim", "key=sample|time_scale value=...: simulator controls (simulated connections only)"},
+        {"sim", "key=sample|time_scale|unplugged value=...: simulator controls (simulated connections only)"},
         {"poll", "interval_ms=<ms>: idle status polling (0 = off)"},
     };
     QJsonObject o;
@@ -177,16 +221,31 @@ QJsonObject Session::commandHelp() {
     return o;
 }
 
+static QJsonObject mergedHelp(const SessionExtension* ext) {
+    QJsonObject o = Session::commandHelp();
+    if (ext) {
+        const QJsonObject h = ext->help();
+        for (auto it = h.begin(); it != h.end(); ++it) o[it.key()] = it.value();
+    }
+    return o;
+}
+
 QJsonObject Session::handle(const QJsonObject& r) {
     const QString cmd = r["cmd"].toString().toLower();
-    if (cmd == "help") return ok({{"commands", commandHelp()}});
+    if (m_ext) {
+        QJsonObject out;
+        if (m_ext->handle(r, &out)) return out;
+    }
+    if (cmd == "help") return ok({{"commands", mergedHelp(m_ext)}});
     if (cmd == "state" || cmd == "status" || cmd == "info") return ok({{"state", state()}});
     if (cmd == "ports") return cmdPorts();
     if (cmd == "instruments") return cmdInstruments();
     if (cmd == "connect") return cmdConnect(r);
     if (cmd == "disconnect") return cmdDisconnect();
     if (cmd == "set" || cmd == "params") return cmdSet(r);
-    if (cmd == "scan" || cmd == "baseline" || cmd == "autozero" || cmd == "goto") return cmdJob(cmd, r);
+    if (cmd == "scan" || cmd == "baseline" || cmd == "autozero" || cmd == "goto" || cmd == "read_at")
+        return cmdJob(cmd, r);
+    if (cmd == "reconnect") return cmdReconnect(r);
     if (cmd == "stop") {
         m_stop = true;
         m_log.note("stop asked");
@@ -196,7 +255,7 @@ QJsonObject Session::handle(const QJsonObject& r) {
         const bool idle = waitIdle(int(r["timeout"].toDouble(600) * 1000));
         QMutexLocker l(&m_mutex);
         QJsonObject o{{"ok", idle && m_lastOk}, {"idle", idle}, {"job", m_lastJob}};
-        if (!idle) o["error"] = "still busy with " + m_job;
+        if (!idle) o["error"] = "still busy with " + (m_job.isEmpty() ? QStringLiteral("a procedure") : m_job);
         else if (!m_lastOk) o["error"] = m_lastError;
         return o;
     }
@@ -275,7 +334,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     if (!sim && port.isEmpty()) return err("port=<serial port> (see ports), or port=sim");
     if (sim && port.startsWith("sim:") && normalizeKind(port.mid(4)) != kind)
         return err("the simulator " + port + " is for another instrument");
-    if (!sim) {
+    const bool preApproved = r["reconnect"].toBool() && m_approvedPorts.contains(port);
+    if (!sim && !preApproved) {
         const QString text =
             QStringLiteral("LibreUVVis is about to open %1 (%2) and send to the %3:\n\n• %4\n\nOnly command forms the "
                            "vendor software was seen to send are used; none switches a lamp. This software is untested "
@@ -292,6 +352,9 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
                                    "Try dry_run=true to see what would be sent.");
         }
     }
+    if (!sim) m_approvedPorts.insert(port);
+    m_lastConnect = r;
+    m_lastConnect.remove("yes");
     if (sim) port = dryRun ? QStringLiteral("dry-run") : "sim:" + kind;
     if (!m_logDir.isEmpty()) {
         const QString dir = m_logDir + "/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + "-" + kind +
@@ -424,6 +487,55 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         startJob(job, [this, nm](QString* e) { return m_driver->gotoWavelength(nm, e); });
         return ok({{"job", job}, {"started", true}});
     }
+    if (job == "read_at") {
+        QVector<double> nms;
+        if (r["nm"].isArray())
+            for (const QJsonValue& v : r["nm"].toArray()) nms << v.toDouble(NAN);
+        else
+            nms << r["nm"].toDouble(NAN);
+        if (nms.isEmpty()) return err("nm=<wavelength> or nm=[...]");
+        for (double nm : nms)
+            if (!std::isfinite(nm) || nm < caps.minNm || nm > caps.maxNm)
+                return err(QStringLiteral("wavelengths between %1 and %2 nm").arg(caps.minNm).arg(caps.maxNm));
+        if (!caps.gotoWavelength) return err("no known go-to-wavelength command for this instrument");
+        startJob(job, [this, nms](QString* e) {
+            QJsonArray out;
+            for (double nm : nms) {
+                if (m_stop) {
+                    *e = "stopped";
+                    return false;
+                }
+                if (!m_driver->gotoWavelength(nm, e)) return false;
+                InstrumentStatus st;
+                if (!m_driver->status(&st, e)) return false;
+                QJsonObject o{{"nm", nm}, {"ordinate", st.readingOrdinate},
+                              {"value", std::isfinite(st.reading) ? QJsonValue(st.reading) : QJsonValue()},
+                              {"time", QDateTime::currentDateTime().toString(Qt::ISODateWithMs)}};
+                if (st.readingOrdinate == kAbs && std::isfinite(st.reading)) o["A"] = st.reading;
+                if (st.readingOrdinate == kRaw && std::isfinite(st.reading)) {
+                    // Lambda: the PC computes A from the background (blank) scan at this wavelength
+                    const Spectrum bg = background();
+                    double b = NAN;
+                    for (int i = 0; i + 1 < bg.size(); ++i)
+                        if ((nm - bg.x[i]) * (nm - bg.x[i + 1]) <= 0) {
+                            const double t = bg.x[i] == bg.x[i + 1] ? 0 : (nm - bg.x[i]) / (bg.x[i + 1] - bg.x[i]);
+                            b = bg.y[i] + t * (bg.y[i + 1] - bg.y[i]);
+                            break;
+                        }
+                    if (std::isfinite(b) && b > 0 && st.reading > 0) o["A"] = std::log10(b / st.reading);
+                    else o["note"] = "raw: no background (blank) covering this wavelength";
+                }
+                out.append(o);
+                QMutexLocker l(&m_mutex);
+                m_status = st;
+                m_statusTime = nowEpoch();
+            }
+            QMutexLocker l(&m_mutex);
+            m_readings = out;
+            return true;
+        });
+        return ok({{"job", job}, {"started", true}});
+    }
     if (job == "autozero") {
         if (!caps.autoZero) return err("no known auto-zero command for this instrument");
         startJob(job, [this](QString* e) { return m_driver->autoZero(e); });
@@ -510,6 +622,23 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
     emit jobFinished(job, r, e);
     emit stateChanged();
     emit spectrumChanged();
+    checkIdle();
+}
+
+QJsonObject Session::cmdReconnect(const QJsonObject& r) {
+    if (m_busy) return err("busy with " + m_job);
+    QJsonObject c;
+    {
+        QMutexLocker l(&m_mutex);
+        c = m_lastConnect;
+    }
+    if (c.isEmpty()) return err("nothing to reconnect to (connect first)");
+    if (isConnected()) cmdDisconnect();
+    c["cmd"] = "connect";
+    c["reconnect"] = true;
+    if (r.contains("yes")) c["yes"] = r["yes"];
+    m_log.note("reconnecting");
+    return cmdConnect(c);
 }
 
 void Session::setProgress(int done, int total, const Spectrum& part) {
@@ -618,6 +747,12 @@ QJsonObject Session::cmdSim(const QJsonObject& r) {
         auto* st = dynamic_cast<SimTransport*>(m_io.get());
         if (!st) {
             e = "not a simulated connection";
+            return;
+        }
+        if (key == "unplugged") {
+            if (value.isBool()) st->setUnplugged(value.toBool());
+            done = true;
+            now = st->unplugged();
             return;
         }
         if (!value.isUndefined() && !value.isNull()) done = st->simulator()->setOption(key, value, &e);
