@@ -143,7 +143,7 @@ Capabilities ShimadzuDriver::capabilities() const {
         "was seen, so it is always 4).",
         "Light source change 360.0 nm (H0e10) and detector change 830.0 nm (K206c) are replayed as seen.",
         "Stop during a scan: no known command; a scan runs to its end (about 31 s for 400 nm).",
-        "Auto zero (X) and baseline (M, then U) are inferred from the screen at the time; untested on real hardware.",
+        "Auto zero (X) and baseline (M, then U) identified from the screen at the time; untested on real hardware.",
         "Lamps and the photometer on/off: never sent (commands not identified).",
     };
     return c;
