@@ -1,0 +1,13 @@
+{
+ "format": "libretap-session",
+ "version": 1,
+ "recorder": "LibreUVVis (simulator)",
+ "sources": [
+  {
+   "id": "port",
+   "kind": "api-serial",
+   "label": "simulator lambda750"
+  }
+ ],
+ "note": "synthetic: LibreUVVis and its simulator"
+}
