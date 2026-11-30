@@ -1,0 +1,179 @@
+name: Build installers
+# Installers for Linux (.deb: Debian 13, Ubuntu 24.04), Windows (Setup.exe) and macOS (universal .dmg). Each is
+# installed or deployed and tested on a clean system (a simulated scan, a GUI screenshot). A tag vX.Y.Z publishes a
+# GitHub release with whatever built; manual runs (workflow_dispatch) only keep the files as run artifacts.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  QT_VERSION: "6.8.3"
+
+jobs:
+  deb:
+    name: Linux .deb (${{ matrix.tag }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:trixie", tag: debian13 }
+          - { image: "ubuntu:24.04", tag: ubuntu24.04 }
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    steps:
+      - name: Build tools and libraries
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git cmake ninja-build g++ dpkg-dev file \
+            qt6-base-dev libqt6serialport6-dev libgl1-mesa-dev
+      - uses: actions/checkout@v4
+      - name: Version
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "LUV_VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+        env: { QT_QPA_PLATFORM: offscreen }
+      - name: Package
+        run: |
+          (cd build && cpack)
+          mkdir -p dist
+          for f in build/libreuvvis_*.deb; do mv "$f" "dist/$(basename "${f%.deb}")_${{ matrix.tag }}.deb"; done
+          dpkg-deb -I dist/*.deb
+          dpkg-deb -c dist/*.deb
+      - name: Install with apt and test
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ./dist/*.deb
+          dpkg -s libreuvvis | grep -E '^(Version|Depends|Recommends):'
+          for f in /usr/bin/LibreUVVis /usr/bin/LibreUVVisCLI /usr/share/applications/io.github.ohlincha.libreuvvis.desktop \
+                   /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.libreuvvis.png /usr/share/doc/libreuvvis/copyright; do
+            test -e "$f" || { echo "missing: $f"; exit 1; }
+          done
+          LibreUVVisCLI scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 --out s.csv | tee scan.txt
+          grep -q '"points":801' scan.txt
+          QT_QPA_PLATFORM=offscreen LIBREUVVIS_SHOT=shot.png,6 LibreUVVis --demo uv2101pc
+          test -s shot.png
+      - uses: actions/upload-artifact@v4
+        with: { name: "deb-${{ matrix.tag }}", path: dist/*.deb, if-no-files-found: error }
+
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with: { version: "${{ env.QT_VERSION }}", arch: win64_msvc2022_64, modules: qtserialport, cache: true }
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Version
+        shell: bash
+        run: echo "LUV_VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - run: cmake --install build --prefix dist/LibreUVVis
+      - name: Deploy Qt
+        run: |
+          $d = "dist\LibreUVVis"
+          foreach ($exe in "LibreUVVis.exe", "LibreUVVisCLI.exe") {
+            windeployqt --release --no-compiler-runtime --no-translations --no-system-d3d-compiler --no-opengl-sw "$d\$exe"
+            if ($LASTEXITCODE -ne 0) { throw "windeployqt $exe failed" }
+          }
+          Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" "$d\platforms\"
+          Get-ChildItem -Recurse -File $d | ForEach-Object { $_.FullName.Substring((Resolve-Path $d).Path.Length + 1) }
+          "total {0:N1} MB" -f ((Get-ChildItem -Recurse -File $d | Measure-Object Length -Sum).Sum / 1MB)
+      - name: Test the deployed folder (clean PATH, no Qt environment)
+        env: { QT_QPA_PLATFORM: offscreen }
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          Remove-Item env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
+          dist\LibreUVVis\LibreUVVisCLI.exe scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 --out s.csv | Tee-Object scan.txt
+          if (-not (Select-String -Quiet '"points":801' scan.txt)) { throw "simulated scan failed" }
+          dist\LibreUVVis\LibreUVVisCLI.exe ports
+          $env:LIBREUVVIS_SHOT = "shot.png,6"
+          $p = Start-Process dist\LibreUVVis\LibreUVVis.exe -ArgumentList "--demo uv2101pc" -Wait -PassThru -NoNewWindow
+          if (-not (Test-Path shot.png)) { throw "GUI did not run ($($p.ExitCode))" }
+      - name: Installer (Inno Setup)
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+            $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+          }
+          iscc /Qp "/DAppVersion=$env:LUV_VERSION" packaging\windows\libreuvvis.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+      - name: Install silently and test the installed program
+        env: { QT_QPA_PLATFORM: offscreen }
+        run: |
+          $app = "C:\LibreUVVis-test"
+          $p = Start-Process "dist\LibreUVVis-$env:LUV_VERSION-Windows-x64-Setup.exe" -Wait -PassThru -ArgumentList `
+                 "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=$app", "/LOG=setup.log"
+          if ($p.ExitCode -ne 0) { Get-Content setup.log; throw "setup failed ($($p.ExitCode))" }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          & "$app\LibreUVVisCLI.exe" scan --instrument lambda750 --port sim --time-scale 0.01 --start 800 --end 700 --step 1 | Tee-Object scan2.txt
+          if (-not (Select-String -Quiet '"points":101' scan2.txt)) { throw "installed simulated scan failed" }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-setup, path: "dist/LibreUVVis-*-Windows-x64-Setup.exe", if-no-files-found: error }
+
+  macos:
+    name: macOS dmg (universal)
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with: { version: "${{ env.QT_VERSION }}", modules: qtserialport, cache: true }
+      - run: brew install ninja
+      - name: Version
+        run: echo "LUV_VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+      - run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+        env: { QT_QPA_PLATFORM: offscreen }
+      - run: cmake --install build --prefix dist-mac
+      - name: Deploy Qt, sign ad hoc, test
+        run: |
+          APP=dist-mac/LibreUVVis.app
+          macdeployqt "$APP" -executable="$APP/Contents/MacOS/LibreUVVisCLI" -libpath="$QT_ROOT_DIR/lib"
+          cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" "$APP/Contents/PlugIns/platforms/"
+          install_name_tool -add_rpath @loader_path/../../Frameworks "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          lipo -archs "$APP/Contents/MacOS/LibreUVVis"
+          env -u QT_PLUGIN_PATH "$APP/Contents/MacOS/LibreUVVisCLI" scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 | tee scan.txt
+          grep -q '"points":801' scan.txt
+          env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen LIBREUVVIS_SHOT=shot.png,6 "$APP/Contents/MacOS/LibreUVVis" --demo uv2101pc
+          test -s shot.png
+      - name: dmg
+        run: |
+          mkdir -p dmg dist
+          ditto dist-mac/LibreUVVis.app dmg/LibreUVVis.app
+          ln -s /Applications dmg/Applications
+          out="dist/LibreUVVis-$LUV_VERSION-macOS-universal.dmg"
+          for i in 1 2 3; do hdiutil create -volname LibreUVVis -srcfolder dmg -ov -format UDZO "$out" && break; sleep 10; done
+          test -f "$out" && ls -l "$out"
+      - uses: actions/upload-artifact@v4
+        with: { name: macos-dmg, path: "dist/LibreUVVis-*-macOS-universal.dmg", if-no-files-found: error }
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
+    needs: [deb, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - name: Create or update the release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          ls -l files
+          tag="${GITHUB_REF#refs/tags/}"
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "LibreUVVis ${tag#v}" \
+              --notes "Installers for LibreUVVis ${tag#v}. Untested on real hardware."
+          gh release upload "$tag" files/* -R "$GITHUB_REPOSITORY" --clobber
