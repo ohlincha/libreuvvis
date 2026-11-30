@@ -46,6 +46,9 @@ else()
     install(FILES resources/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
             RENAME io.github.ohlincha.libreuvvis.svg)
   endif()
+  # Serial-port access for the logged-in user (uaccess), so the program works straight after installing
+  install(FILES packaging/linux/70-libreuvvis.rules DESTINATION lib/udev/rules.d)
+
   install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/libreuvvis RENAME copyright)
   install(FILES AGENTS.md README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/libreuvvis)
 
@@ -66,5 +69,6 @@ else()
   set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${CPACK_PACKAGE_CONTACT}")
   set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
   set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "qt6-wayland")
+  set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/postinst")
   include(CPack)
 endif()

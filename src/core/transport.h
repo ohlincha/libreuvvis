@@ -59,6 +59,8 @@ public:
     void close() override;
     bool isOpen() const override;
     QString describe() const override;
+    // Advice for the operator when a port will not open (QSerialPort::SerialPortError as int); "" if none.
+    static QString openHint(int err, const QString& portName);
 
 protected:
     bool writeRaw(const QByteArray& bytes) override;

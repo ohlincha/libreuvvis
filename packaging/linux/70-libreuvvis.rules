@@ -1,0 +1,23 @@
+# LibreUVVis: let the person logged in at the desktop use serial ports, so the program works straight after
+# installing with no group change and no logging out.
+#
+# Installed by the .deb to /usr/lib/udev/rules.d. For other installs copy it to /etc/udev/rules.d and run
+#   sudo udevadm control --reload && sudo udevadm trigger --action=change --subsystem-match=tty
+#
+# uaccess grants only the user at the local seat (the same mechanism that gives them the sound card and webcam);
+# it does not touch the 'dialout' group, and remote users are unaffected. The instruments speak plain RS-232, so
+# the rules cover USB-to-serial adapters (whichever chip) and the PC's own ports, not one particular device.
+# ModemManager is told to leave the known USB-serial chips alone: its probing writes to the port and can confuse
+# an instrument that is mid-handshake.
+
+# USB-to-serial adapters of any make (FTDI, Prolific, Silicon Labs, WCH, ...)
+SUBSYSTEM=="tty", ENV{ID_BUS}=="usb", TAG+="uaccess", GROUP="dialout", MODE="0660"
+
+# The PC's own ports (ttyS0..., and PCI/PCIe serial cards)
+SUBSYSTEM=="tty", KERNEL=="ttyS[0-9]*", TAG+="uaccess"
+
+# Keep ModemManager off the usual adapters
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="067b", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ENV{ID_MM_DEVICE_IGNORE}="1"
