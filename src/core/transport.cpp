@@ -39,6 +39,30 @@ void Transport::note(const QString& text) {
 SerialTransport::SerialTransport(const QString& portName, const SerialSettings& s) : m_portName(portName), m_settings(s) {}
 SerialTransport::~SerialTransport() { close(); }
 
+// What to tell the operator when a port will not open. The installed packages set this up (the .deb's udev
+// rule gives the person at the desktop access), so these are for ports or machines the installer did not cover.
+QString SerialTransport::openHint(int err, const QString& portName) {
+#ifdef Q_OS_WIN
+    Q_UNUSED(portName);
+    if (err == QSerialPort::DeviceNotFoundError)
+        return QStringLiteral("No such port. Check the USB-to-serial adapter in Device Manager (Ports, COM & LPT); "
+                              "Windows installs its driver by itself when the PC is online.");
+    if (err == QSerialPort::PermissionError)
+        return QStringLiteral("The port is in use by another program (the vendor software?) or not permitted.");
+#else
+    if (err == QSerialPort::PermissionError)
+        return QStringLiteral("Not permitted. The package installs a udev rule that gives the logged-in user "
+                              "access to %1; if this is not a package install, copy 70-libreuvvis.rules to "
+                              "/etc/udev/rules.d and run: sudo udevadm control --reload && sudo udevadm trigger "
+                              "--action=change --subsystem-match=tty (or, as a fallback, "
+                              "sudo usermod -aG dialout $USER and log out and in).").arg(portName);
+    if (err == QSerialPort::DeviceNotFoundError)
+        return QStringLiteral("No such port. Plug the adapter in and check that it appears as /dev/ttyUSB0 or "
+                              "/dev/ttyACM0 (dmesg | tail).");
+#endif
+    return {};
+}
+
 bool SerialTransport::open(QString* error) {
     m_port = std::make_unique<QSerialPort>();
     m_port->setPortName(m_portName);
@@ -50,7 +74,11 @@ bool SerialTransport::open(QString* error) {
     m_port->setStopBits(m_settings.stopBits == 2 ? QSerialPort::TwoStop : QSerialPort::OneStop);
     m_port->setFlowControl(m_settings.xonxoff ? QSerialPort::SoftwareControl : QSerialPort::NoFlowControl);
     if (!m_port->open(QIODevice::ReadWrite)) {
-        if (error) *error = QStringLiteral("can't open %1: %2").arg(m_portName, m_port->errorString());
+        if (error) {
+            *error = QStringLiteral("can't open %1: %2").arg(m_portName, m_port->errorString());
+            const QString hint = openHint(m_port->error(), m_portName);
+            if (!hint.isEmpty()) *error += ". " + hint;
+        }
         m_port.reset();
         return false;
     }

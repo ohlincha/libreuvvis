@@ -90,6 +90,21 @@ files: e.g. the UV-2101PC's slit, speed and stop commands.
 ## Install
 
 Installers for Windows, macOS and Linux (.deb) are on the [releases page](https://github.com/ohlincha/libreuvvis/releases).
+They are meant to work straight away: the instruments are plain RS-232 devices, so there is no instrument driver to
+install, only access to the serial port.
+
+- **Linux (.deb):** the package installs `/usr/lib/udev/rules.d/70-libreuvvis.rules`, which gives the person logged in
+  at the desktop (`uaccess`) access to USB-to-serial adapters and the PC's own serial ports, and keeps ModemManager off
+  the usual adapter chips. No group change and no logging out. Installing from source instead: copy
+  `packaging/linux/70-libreuvvis.rules` to `/etc/udev/rules.d` and run
+  `sudo udevadm control --reload && sudo udevadm trigger --action=change --subsystem-match=tty`. On a system without
+  `uaccess`, `sudo usermod -aG dialout $USER` and log out and in works too.
+- **Windows:** nothing to install for the instrument. A USB-to-serial adapter needs its own chip driver (FTDI, Prolific,
+  Silicon Labs, CH340); Windows fetches it by itself when the PC is online, and the adapter then shows up under
+  *Ports (COM & LPT)* in Device Manager. A real COM port on the PC needs nothing.
+- **macOS:** nothing to install; USB-to-serial adapters appear as `/dev/cu.*`.
+
+If a port will not open, the program says what to do.
 
 ## Build
 
