@@ -438,7 +438,7 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l == "SERV:INST:SERN?") return answer("750L0000000", 0.1);   // synthetic
     if (l == "DIAG:ACC:NAM?") return answer("RBeamAtt,SBeamAtt,60mm sphere", 0.12);
     if (l == "DIAG:MONO:POS?") return answer(num2(m_mono), 0.15);
-    if (l == "DIAG:SLIT:POS?") return answer(m_mono > 860.8 ? "20.00" : num2(m_slit + 0.01 * (m_slit >= 2)), 0.15);
+    if (l == "DIAG:SLIT:POS?") return answer(m_mono > 860.8 ? QByteArray("20.00") : num2(m_slit + 0.01 * (m_slit >= 2)), 0.15);
     if (l == "DIAG:CBM:POS?") return answer("100", 0.1);
     if (l == "DIAG:SAMP:POS?") return answer("FRONT", 0.1);
     if (l == "DIAG:IDLE:DATA?") return answer(fmt6(energyAt(m_mono, m_sample) + noise(m_rng)), 0.13);
