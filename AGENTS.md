@@ -57,7 +57,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 
 | command | arguments | notes |
 |---|---|---|
-| `state` | | `connected`, `instrument`, `status` (phase, wavelength, live reading, age), `busy`, `job`, `progress`, `last_job`/`last_ok`/`last_error`, `params`, `capabilities` (incl. `notes`: what is unknown), `log_file` |
+| `state` | | `connected`, `instrument`, `status` (phase, wavelength, live reading, age), `warm_up` (what the instrument reports), `busy`, `job`, `progress`, `last_job`/`last_ok`/`last_error`, `params`, `capabilities` (incl. `notes`: what is unknown), `log_file`, `workflow` |
 | `connect` | `instrument` (`lambda750`, `uv2101pc`), `port` (or `sim`), `dry_run`, `yes` | a job |
 | `disconnect` | | |
 | `set` | `start`, `end`, `step`, `slit`, `integration` | nm, nm, nm, nm, s; `null` = leave as it is. Scans run downward (start > end) |
@@ -72,8 +72,51 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `log` | `tail` or `since`, `max` | `entries`: `seq`, `time`, `kind` (out, in, note, error), `hex`, `text` (control bytes as `<ENQ>`, `<ACK>`, `\n`) |
 | `log_file` | `path` | also append the log there (LibreTap session format) |
 | `plan` | `action` (connect, scan), `instrument` | what would be sent |
-| `sim` | `key` (`sample`, `time_scale`, UV-2101PC: `power_on`), `value` | simulator only |
+| `sim` | `key` (`sample`, `time_scale`, `kinetics` (τ, s), `unplugged`, UV-2101PC: `power_on`), `value` | simulator only |
+| `read_at` | `nm` (a number or a list) | a job: go to each wavelength, read; result in `readings` |
 | `poll` | `interval_ms` | idle status polling (default 1500; 0 = off) |
+
+## Measuring (the workflow the operator uses)
+
+These are what the GUI's buttons send; an agent can use them too (on the operator's session, they show up on screen).
+Every measurement is autosaved to `<data root>/<yyyy-mm-dd>/<operator>/<name>_NNN.csv` (+ `.jdx`, `.json` sidecar) and
+appended to that folder's `log.csv`. Two-word commands can be typed as two words (`series start`) or with `_`.
+
+```
+LibreUVVisCLI --remote preset set --name vis           # vis 800→400, uvvis 800→200, dna 320→230, custom --start --end
+LibreUVVisCLI --remote operator set --name "Guest"
+LibreUVVisCLI --remote blank --name water              # the blank is in the beam: measure it now
+LibreUVVisCLI --remote measure --name caffeine         # waits until scanned and saved: caffeine_001
+LibreUVVisCLI --remote read --nm 260,280               # A at single wavelengths (+ ratio), saved too
+LibreUVVisCLI --remote log today                       # today's log (this operator; --all true for everyone)
+LibreUVVisCLI --remote export day                      # one CSV: wavelength + a column per spectrum
+LibreUVVisCLI --remote series start --every 30s --for 2h --wavelengths 273,350 [--start 15:30]
+LibreUVVisCLI --remote series status                   # progress, next_in_s, data; series stop
+LibreUVVisCLI --remote queue set --text "a,b,c"        # then: queue run, and queue next after each cuvette
+LibreUVVisCLI --remote workflow                        # all of it: blank (age, needed, reason), prompt, series, queue
+```
+
+| command | arguments | notes |
+|---|---|---|
+| `measure` | `name`, `prompt` (true) | No blank, or a stale one: answers `waiting: "blank"` with a `prompt`; the operator puts the blank in, then `continue` measures it and asks for the sample, `continue` again measures. `prompt=false`: an error instead |
+| `blank` | `name` (water), `prompt` (false) | measures the blank now (Lambda: background scan; UV-2101PC: baseline, then auto zero with the blank in) |
+| `continue` (`next`, `queue_next`) | `blank` (its name) | answers the current prompt: the operator pressed Enter. Only after the operator has done what the prompt says |
+| `cancel` | | drops the prompt; stops a waiting queue |
+| `read` | `nm` (260,280), `name`, `save` (true) | goes to each wavelength and reads (`read_at`); A (Lambda: from the blank) |
+| `sample` | `name` | the next file's name |
+| `series_start` | `every`, `for` or `count`, `wavelengths` or `scan=true`, `start`, `name` | runs in the session; points at missed times are skipped and counted; a dropped connection is retried (reconnect) |
+| `series_stop` / `series_status` | `data` (true) | |
+| `queue_set` / `queue_run` / `queue_skip` / `queue_status` | `names` or `text`, `fresh` | unchanged names keep their status |
+| `log_today` | `date`, `all`, `operator` | the day log, newest first |
+| `export_day` | `date`, `operator` | writes `<date>_all_spectra.csv` in the folder |
+| `operator_set` / `operators` | `name` | a new name is added to the list |
+| `preset_set` / `presets` | `name`, `start`, `end`, `step` | `sphere` (%R) is refused: not recorded yet |
+| `settings` | `data_root`, `blank_max_age_min`, `autozero_each`, `nickname_lambda750`, `nickname_uv2101pc`, `operators` | |
+| `reconnect` | | connects as last time; a real port only if the operator approved it in this session |
+
+Don't `continue` a prompt on your own: it means "the operator has put the cuvette in". Ask them, or let them press
+Enter. In-process (`LibreUVVisCLI measure ...` without `--remote`) uses a fresh session, so use `batch` for a blank and
+a measurement together; `--settings FILE --data-root DIR` keep it away from the operator's settings and data.
 
 ## Troubleshooting recipes
 

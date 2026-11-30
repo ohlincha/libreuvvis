@@ -1,63 +1,135 @@
 #pragma once
-// The main window. Every action goes through Session::handle() with the same JSON an agent would send, so the
-// operator and an agent (over the local API) drive one session and see the same state.
+// The main window, built for drive-by use: type a sample name, press Measure. Everything is autosaved and logged
+// ("Today"). A blank is asked for when needed. Time series and a sample queue are the other two modes.
+//
+// Every action goes through Session::handle() with the same JSON an agent would send (the Workflow is the
+// Session's extension), so the operator and an agent over the local API drive one session and see the same state.
 #include "core/api.h"
 #include "core/session.h"
+#include "core/workflow.h"
 
+#include <QJsonObject>
 #include <QMainWindow>
+#include <memory>
 
+class QButtonGroup;
 class QComboBox;
-class QCheckBox;
+class QDockWidget;
 class QDoubleSpinBox;
+class QFrame;
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
-class QRadioButton;
+class QStackedWidget;
+class QTableWidget;
+class QVBoxLayout;
+class Dot;
 class PlotWidget;
+class SeriesPlot;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    explicit MainWindow(const QString& serverName, QWidget* parent = nullptr);
+    MainWindow(const QString& serverName, const QString& settingsFile = {}, const QString& dataRoot = {},
+               QWidget* parent = nullptr);
+    ~MainWindow() override;
     uvvis::Session* session() { return &m_session; }
-    // For screenshots and demos: connect to a simulator and scan.
-    void runDemo(const QString& kind);
+    uvvis::Workflow* workflow() { return m_wf.get(); }
+    void setMode(int mode);   // 0 single, 1 time series, 2 queue
+    // Screenshots and demos: connect to a simulator, measure a blank and a few samples, then show `mode`.
+    void runDemo(const QString& kind, const QString& mode);
+
+protected:
+    void closeEvent(QCloseEvent* e) override;
 
 private:
-    void buildUi();
-    void refreshPorts();
-    void onConnect();
-    void onState();
+    QWidget* buildHeader();
+    QWidget* buildMain();
+    QWidget* buildToday();
+    QWidget* buildSingle();
+    QWidget* buildSeries();
+    QWidget* buildQueue();
+    void buildMenus();
+
+    QJsonObject run(QJsonObject request, bool showError = true);
+    void message(const QString& text, bool error = false);
+    void refresh();          // header and controls from the session and workflow state
+    void refreshToday();
+    void refreshQueue();
+    void refreshSeries();
     void onSpectrum();
+    void onLogged(const QJsonObject& row);
     void onLog();
-    void applyParams();
-    void job(const QString& cmd, QJsonObject extra = {});
-    void openFile();
-    void saveFile(const QString& format);
-    void showResult(const QJsonObject& r);
-    QJsonObject paramsJson() const;
+    void onBigButton();
+    void onEnter();
+    void connectDialog();
+    void pillMenu();
+    void showFile(const QString& path, const QString& kind);
+    void updateReadout();
+    void updateRatio();
+    void applyCustomParams();
+    void pasteQueue();
 
     uvvis::Session m_session;
+    std::unique_ptr<uvvis::Workflow> m_wf;
     uvvis::ApiServer m_api;
     QString m_serverInfo;
     qint64 m_logSeq = 0;
+    int m_mode = 0;
+    QString m_kind = "lambda750";   // the selected instrument (before connecting)
 
-    QComboBox* m_instrument = nullptr;
-    QComboBox* m_port = nullptr;
-    QCheckBox* m_dryRun = nullptr;
-    QPushButton* m_connect = nullptr;
-    QLabel* m_statusLabel = nullptr;
-    QLabel* m_identity = nullptr;
-    QDoubleSpinBox *m_start = nullptr, *m_end = nullptr, *m_step = nullptr, *m_slit = nullptr, *m_integration = nullptr,
-                   *m_goto = nullptr;
-    QPushButton *m_scan = nullptr, *m_baseline = nullptr, *m_autozero = nullptr, *m_stop = nullptr, *m_gotoBtn = nullptr;
-    QCheckBox* m_sample = nullptr;
-    QRadioButton *m_ordA = nullptr, *m_ordT = nullptr, *m_ordRaw = nullptr;
+    // header
+    Dot* m_dot = nullptr;
+    QLabel *m_pillName = nullptr, *m_pillModel = nullptr, *m_lamps = nullptr, *m_blankLabel = nullptr,
+           *m_saving = nullptr;
+    QComboBox* m_operator = nullptr;
+    QList<QPushButton*> m_instChips;
+
+    // main column
+    QFrame* m_sampleBox = nullptr;
+    QLineEdit* m_sample = nullptr;
+    QLabel* m_sampleNo = nullptr;
+    QPushButton* m_measure = nullptr;
+    QList<QPushButton*> m_presetChips;
+    QPushButton *m_customChip = nullptr, *m_newBlank = nullptr, *m_autoZero = nullptr, *m_ratioChip = nullptr;
+    QFrame* m_params = nullptr;
+    QDoubleSpinBox *m_start = nullptr, *m_end = nullptr, *m_step = nullptr, *m_slit = nullptr, *m_resp = nullptr;
+    QLabel* m_paramNote = nullptr;
+    QList<QPushButton*> m_modeButtons;
+    QFrame* m_prompt = nullptr;
+    QLabel* m_promptText = nullptr;
+    QLineEdit* m_promptBlank = nullptr;
+    QPushButton* m_promptGo = nullptr;
+    QLabel* m_message = nullptr;
     QProgressBar* m_progress = nullptr;
-    QLabel* m_jobLabel = nullptr;
-    QLabel* m_notes = nullptr;
+    QStackedWidget* m_stack = nullptr;
+
+    // single
+    QLabel *m_lastName = nullptr, *m_readout = nullptr;
     PlotWidget* m_plot = nullptr;
+    QFrame* m_ratioPanel = nullptr;
+    QLineEdit* m_ratioNm = nullptr;
+    QLabel* m_ratioResult = nullptr;
+    uvvis::Spectrum m_current, m_previous;
+    QJsonObject m_currentRow;
+
+    // series
+    QLineEdit *m_every = nullptr, *m_for = nullptr, *m_what = nullptr, *m_when = nullptr;
+    QLabel *m_seriesStatus = nullptr, *m_seriesTiming = nullptr, *m_seriesLegend = nullptr;
+    SeriesPlot* m_seriesPlot = nullptr;
+    int m_seriesShownPoints = -1;
+
+    // queue
+    QTableWidget* m_queue = nullptr;
+    bool m_queueSync = false;
+
+    // today
+    QVBoxLayout* m_todayList = nullptr;
+    QString m_todayKey;
+
     QPlainTextEdit* m_log = nullptr;
-    bool m_logHideIdle = false;
+    QDockWidget* m_logDock = nullptr;
+    bool m_logHideIdle = true;
 };
