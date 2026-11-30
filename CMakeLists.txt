@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreUVVis VERSION 0.1.0 LANGUAGES CXX)
+project(LibreUVVis VERSION 0.2.0 LANGUAGES CXX)
 
 # LibreUVVis: one program for the lab's UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC).
 # Layout:  src/core  library: drivers, simulators, traffic log, session, local API (Qt Core, SerialPort, Network)
@@ -40,7 +40,12 @@ if(LIBREUVVIS_GUI)
   find_package(Qt6 REQUIRED COMPONENTS Gui Widgets)
   file(GLOB GUI_SOURCES CONFIGURE_DEPENDS src/gui/*.cpp src/gui/*.h)
   qt_add_executable(libreuvvis-gui WIN32 MACOSX_BUNDLE ${GUI_SOURCES})
-  qt_add_resources(libreuvvis-gui icon PREFIX "/" BASE resources FILES resources/icon.png)
+  # the icon, the stylesheet, and the bundled fonts (Inter, JetBrains Mono: SIL Open Font License 1.1)
+  qt_add_resources(libreuvvis-gui icon PREFIX "/" BASE resources FILES resources/icon.png resources/theme.qss
+                   resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
+                   resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf
+                   resources/fonts/JetBrainsMono-SemiBold.ttf resources/fonts/Inter-OFL.txt
+                   resources/fonts/JetBrainsMono-OFL.txt)
   target_link_libraries(libreuvvis-gui PRIVATE libreuvvis_core Qt6::Gui Qt6::Widgets)
   set_target_properties(libreuvvis-gui PROPERTIES OUTPUT_NAME LibreUVVis)
 endif()
