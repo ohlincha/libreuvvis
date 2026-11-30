@@ -1,0 +1,46 @@
+{"kind":"status","t":1796053628.401,"text":"job connect started"}
+{"kind":"status","t":1796053628.401,"text":"connected to the lambda750 simulator"}
+{"kind":"status","t":1796053628.401,"text":"connecting: PerkinElmer Lambda 750/900 on simulator lambda750"}
+{"dir":"out","hex":"535953543a535441543f0a","kind":"data","src":"port","t":1796053628.406}
+{"dir":"in","hex":"52656164792c52656164790a","kind":"data","src":"port","t":1796053628.408}
+{"dir":"out","hex":"535953543a49443f0a","kind":"data","src":"port","t":1796053628.408}
+{"dir":"in","hex":"4c616d626461203930302055562f5649532f4e49520a","kind":"data","src":"port","t":1796053628.41}
+{"dir":"out","hex":"535953543a564552533f0a","kind":"data","src":"port","t":1796053628.41}
+{"dir":"in","hex":"312e36312e3030204c616d626461203930300a","kind":"data","src":"port","t":1796053628.413}
+{"dir":"out","hex":"534552563a494e53543a5345524e3f0a","kind":"data","src":"port","t":1796053628.413}
+{"dir":"in","hex":"3735304c303030303030300a","kind":"data","src":"port","t":1796053628.414}
+{"dir":"out","hex":"444941473a4143433a4e414d3f0a","kind":"data","src":"port","t":1796053628.414}
+{"dir":"in","hex":"524265616d4174742c534265616d4174742c36306d6d207370686572650a","kind":"data","src":"port","t":1796053628.416}
+{"kind":"status","t":1796053628.416,"text":"connected"}
+{"kind":"status","t":1796053628.416,"text":"job connect done"}
+{"kind":"status","t":1796053628.416,"text":"job scan started"}
+{"dir":"out","hex":"535953543a535441543f0a","kind":"data","src":"port","t":1796053628.421}
+{"dir":"in","hex":"52656164792c52656164790a","kind":"data","src":"port","t":1796053628.423}
+{"dir":"out","hex":"5245473a5343414e3a4d4f4445204d4f4e4f0a","kind":"data","src":"port","t":1796053628.423}
+{"dir":"in","hex":"4f4b3a205245470a","kind":"data","src":"port","t":1796053628.425}
+{"dir":"out","hex":"5245473a5343414e3a535441203830302e3030303030300a","kind":"data","src":"port","t":1796053628.425}
+{"dir":"in","hex":"4f4b3a205245470a","kind":"data","src":"port","t":1796053628.428}
+{"dir":"out","hex":"5245473a5343414e3a494e5420312e3030303030300a","kind":"data","src":"port","t":1796053628.428}
+{"dir":"in","hex":"4f4b3a205245470a","kind":"data","src":"port","t":1796053628.43}
+{"dir":"out","hex":"5245473a5343414e3a454e44203739302e3030303030300a","kind":"data","src":"port","t":1796053628.43}
+{"dir":"in","hex":"4f4b3a205245470a","kind":"data","src":"port","t":1796053628.432}
+{"dir":"out","hex":"5245473a5343414e3a454e0a","kind":"data","src":"port","t":1796053628.432}
+{"dir":"in","hex":"4f4b3a205245470a","kind":"data","src":"port","t":1796053628.442}
+{"dir":"out","hex":"5245473a5343414e3a52554e0a","kind":"data","src":"port","t":1796053628.442}
+{"dir":"in","hex":"4f4b3a205245470a","kind":"data","src":"port","t":1796053628.446}
+{"dir":"out","hex":"5245473a5343414e3a444154413f0a","kind":"data","src":"port","t":1796053628.446}
+{"dir":"in","hex":"4552524f523a203131302c2022456e64206f662064617461220a","kind":"data","src":"port","t":1796053628.448}
+{"dir":"out","hex":"5245473a5343414e3a444154413f0a","kind":"data","src":"port","t":1796053628.509}
+{"dir":"in","hex":"302e3231313433302c302e3231313538372c302e3231313732382c302e3231313639382c302e3231313836332c302e3231323130382c302e3231323339362c302e3231323437320a","kind":"data","src":"port","t":1796053628.511}
+{"dir":"out","hex":"5245473a5343414e3a444154413f0a","kind":"data","src":"port","t":1796053628.511}
+{"dir":"in","hex":"302e3231323634380a","kind":"data","src":"port","t":1796053628.513}
+{"dir":"out","hex":"5245473a5343414e3a444154413f0a","kind":"data","src":"port","t":1796053628.513}
+{"dir":"in","hex":"302e3231323932320a","kind":"data","src":"port","t":1796053628.515}
+{"dir":"out","hex":"5245473a5343414e3a444154413f0a","kind":"data","src":"port","t":1796053628.515}
+{"dir":"in","hex":"302e3231323938350a","kind":"data","src":"port","t":1796053628.517}
+{"dir":"out","hex":"5245473a4d4f4e4f3a504f53203830302e3030303030300a","kind":"data","src":"port","t":1796053628.517}
+{"dir":"in","hex":"4f4b3a205245470a","kind":"data","src":"port","t":1796053628.519}
+{"dir":"out","hex":"5245473a4d4f4e4f3a454e0a","kind":"data","src":"port","t":1796053628.519}
+{"dir":"in","hex":"4f4b3a205245470a","kind":"data","src":"port","t":1796053628.528}
+{"kind":"status","t":1796053628.528,"text":"job scan done"}
+{"kind":"status","t":1796053628.528,"text":"disconnected"}

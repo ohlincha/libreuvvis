@@ -1,0 +1,17 @@
+{
+ "format": "libretap-session",
+ "version": 1,
+ "recorder": "LibreUVVis (simulator, as a tap)",
+ "sources": [
+  {
+   "id": "tap",
+   "kind": "serial-tap",
+   "names": {
+    "a": "Instrument",
+    "b": "PC"
+   },
+   "baud": 9600,
+   "format": "8N1"
+  }
+ ]
+}

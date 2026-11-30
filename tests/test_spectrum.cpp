@@ -1,0 +1,128 @@
+// Spectra and files: .SPC (synthetic fixture), CSV, JCAMP-DX, A <-> %T, A from a background.
+#include "core/spectrum.h"
+
+#include <QTemporaryDir>
+#include <QtEndian>
+#include <QtTest>
+#include <cstring>
+
+using namespace uvvis;
+
+class TestSpectrum : public QObject {
+    Q_OBJECT
+private slots:
+    void spcFixture() {
+        Spectrum s;
+        QString e;
+        QVERIFY2(readShimadzuSpc(TEST_DATA "/synthetic.SPC", &s, &e), qPrintable(e));
+        QCOMPARE(s.size(), 21);
+        QCOMPARE(s.x.first(), 800.0);
+        QCOMPARE(s.x.last(), 790.0);
+        QCOMPARE(s.x[1], 799.5);
+        QVERIFY(std::abs(s.y[0] - 0.1) < 1e-6);
+        QVERIFY(std::abs(s.y[20] - 0.3) < 1e-6);
+        QCOMPARE(s.ordinate, kAbs);
+        QCOMPARE(s.title, QStringLiteral("synthetic"));
+        QCOMPARE(s.time, QDateTime(QDate(2026, 1, 2), QTime(9, 15, 7)));
+        QCOMPARE(s.meta["scale_top"].toDouble(), 2.5);
+    }
+
+    void spcRejects() {
+        QFile f(TEST_DATA "/synthetic.SPC");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray good = f.readAll();
+        Spectrum s;
+        QString e;
+        QVERIFY(parseShimadzuSpc(good, &s, &e));
+        QVERIFY(!parseShimadzuSpc(good.left(100), &s, &e));
+        QVERIFY(!parseShimadzuSpc(good + "xxxx", &s, &e));   // size must be 0x78 + 4n
+        QByteArray b = good;
+        b[0] = 7;
+        QVERIFY(!parseShimadzuSpc(b, &s, &e));
+        b = good;
+        qToLittleEndian<quint16>(5000, reinterpret_cast<uchar*>(b.data()) + 0x76);
+        QVERIFY(!parseShimadzuSpc(b, &s, &e));
+    }
+
+    void csvRoundTrip() {
+        QTemporaryDir d;
+        Spectrum s;
+        s.x = {800, 799.5, 799};
+        s.y = {0.5, NAN, -0.01};
+        s.instrument = "uv2101pc";
+        s.title = "t";
+        s.meta["start_nm"] = 800.0;
+        QString e;
+        QVERIFY(writeCsv(s, d.filePath("a.csv"), &e));
+        Spectrum r;
+        QVERIFY2(readCsv(d.filePath("a.csv"), &r, &e), qPrintable(e));
+        QCOMPARE(r.size(), 3);
+        QCOMPARE(r.x[1], 799.5);
+        QVERIFY(std::isnan(r.y[1]));
+        QCOMPARE(r.y[2], -0.01);
+        QCOMPARE(r.instrument, QStringLiteral("uv2101pc"));
+        QCOMPARE(r.ordinate, kAbs);
+        // the Lambda vendor CSV style: semicolons, comma decimals
+        QFile f(d.filePath("v.csv"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("nm; %T\n500,0; 45,5\n499,0; 46,25\n");
+        f.close();
+        QVERIFY(readCsv(d.filePath("v.csv"), &r, &e));
+        QCOMPARE(r.ordinate, kPercentT);
+        QCOMPARE(r.y[1], 46.25);
+        QCOMPARE(r.x[0], 500.0);
+    }
+
+    void jcamp() {
+        Spectrum s;
+        s.x = {800, 799};
+        s.y = {0.25, 0.5};
+        s.ordinate = kAbs;
+        const QString j = QString::fromUtf8(toJcamp(s));
+        for (const char* k : {"##TITLE=", "##JCAMP-DX=4.24", "##DATA TYPE=UV/VIS SPECTRUM", "##XUNITS=NANOMETERS",
+                              "##YUNITS=ABSORBANCE", "##NPOINTS=2", "##FIRSTX=800.0000", "##LASTX=799.0000",
+                              "##XYPOINTS=(XY..XY)", "800.0000, 0.25", "##END="})
+            QVERIFY2(j.contains(k), k);
+        Spectrum t;
+        QVERIFY(s.convertedTo(kPercentT, &t));
+        QVERIFY(QString::fromUtf8(toJcamp(t)).contains("##YUNITS=TRANSMITTANCE"));
+    }
+
+    void ordinates() {
+        Spectrum s;
+        s.x = {500, 400};
+        s.y = {0, 1};
+        Spectrum t, a;
+        QVERIFY(s.convertedTo(kPercentT, &t));
+        QCOMPARE(t.y[0], 100.0);
+        QCOMPARE(t.y[1], 10.0);
+        QVERIFY(t.convertedTo(kAbs, &a));
+        QVERIFY(std::abs(a.y[1] - 1.0) < 1e-12);
+        s.ordinate = kRaw;
+        QString e;
+        QVERIFY(!s.convertedTo(kAbs, &a, &e));
+        QVERIFY(e.contains("background"));
+    }
+
+    void absorbanceFromBackground() {
+        Spectrum bg, smp, a;
+        bg.x = smp.x = {1000, 999, 998};
+        bg.y = {0.2, 0.2, 0.0};
+        smp.y = {0.1, 0.02, 0.0};
+        bg.ordinate = smp.ordinate = kRaw;
+        QString e;
+        QVERIFY(absorbanceFromRatio(bg, smp, &a, &e));
+        QCOMPARE(a.ordinate, kAbs);
+        QVERIFY(std::abs(a.y[0] - std::log10(2.0)) < 1e-12);
+        QVERIFY(std::abs(a.y[1] - 1.0) < 1e-12);
+        QVERIFY(std::isnan(a.y[2]));   // no light: no number
+        smp.x[1] = 998.5;
+        QVERIFY(!absorbanceFromRatio(bg, smp, &a, &e));
+        smp.x.removeLast();
+        smp.y.removeLast();
+        QVERIFY(!absorbanceFromRatio(bg, smp, &a, &e));
+    }
+};
+
+QTEST_GUILESS_MAIN(TestSpectrum)
+#include "test_spectrum.moc"
