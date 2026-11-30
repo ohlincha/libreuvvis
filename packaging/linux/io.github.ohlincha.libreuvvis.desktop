@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LibreUVVis
+GenericName=UV/Vis Spectrophotometer
+Comment=Scan with a PerkinElmer Lambda 750/900 or a Shimadzu UV-2101PC; read .SPC files
+Exec=LibreUVVis %f
+Icon=io.github.ohlincha.libreuvvis
+Terminal=false
+Categories=Science;Chemistry;Physics;
+Keywords=UV-Vis;spectrophotometer;absorbance;spectroscopy;Lambda;Shimadzu;
+StartupWMClass=LibreUVVis

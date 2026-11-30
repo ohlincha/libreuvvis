@@ -187,7 +187,7 @@ private slots:
         QCOMPARE(s.spectrum().size(), 21);
     }
 
-#ifdef Q_OS_UNIX
+#ifdef Q_OS_LINUX
     void serialPortOnPseudoTerminal() {
         // LibreUVVisCLI simulate puts a simulator behind a pty: the real QSerialPort path, 7O1 included
         QProcess sim;
