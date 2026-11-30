@@ -1,0 +1,109 @@
+#pragma once
+// Shimadzu UV-2101PC over RS-232 (9600 7O1, RTS and DTR on). Protocol: protocols/shimadzu-uv-2101pc.md.
+//
+// Link layer (seen in the vendor program's traffic):
+//   PC: ENQ   instrument: ACK   PC: <payload><checksum>NUL   instrument: ACK
+//   then, for a command with an answer:  instrument: ENQ, PC: ACK, one or more <payload><checksum>NUL (each ACKed
+//   by the PC), EOT (ACKed);  without an answer: instrument: EOT when the action is done (ACKed).
+//   checksum = (sum(payload) & 0x3F) | 0x40.  Bit 7 of received bytes is parity and is stripped.
+#include "core/driver.h"
+
+#include <QByteArray>
+#include <QVector>
+#include <deque>
+#include <random>
+
+namespace uvvis {
+
+namespace shimadzu {
+
+constexpr char NUL = 0x00, EOT = 0x04, ENQ = 0x05, ACK = 0x06, ESC = 0x1b;
+
+char checksum(const QByteArray& payload);
+QByteArray frame(const QByteArray& payload);           // payload + checksum + NUL
+
+struct Token {
+    enum Type { Enq, Ack, Eot, Esc, Frame, BadFrame } type;
+    QByteArray payload;   // Frame/BadFrame: the payload without checksum
+};
+
+// Splits a byte stream into link-layer tokens. Keeps partial frames between feeds.
+class Parser {
+public:
+    QVector<Token> feed(const QByteArray& bytes);
+    void reset() { m_buf.clear(); }
+
+private:
+    QByteArray m_buf;
+};
+
+// Hex wavelength in tenths of a nm, 4 digits ("1f40" = 800.0 nm). The PC wrote W lower case and L/M upper case.
+QByteArray wavelengthHex(double nm, bool upperCase);
+bool parseWavelengthHex(const QByteArray& hex4, double* nm);
+// A signed 24-bit value in 6 hex digits ("FFFF23" = -221). value / 65536 = absorbance (seen for L scan data).
+bool parseSigned24(const QByteArray& hex6, qint32* value);
+inline double toAbsorbance(qint32 v) { return v / 65536.0; }
+QByteArray signed24Hex(qint32 v);
+
+// Command forms the vendor program was seen to send (exact payloads, or W/L/M with wavelengths in range).
+bool checkPayload(const QByteArray& payload, QString* why);
+
+}  // namespace shimadzu
+
+class ShimadzuDriver : public Driver {
+public:
+    QString kind() const override { return QStringLiteral("uv2101pc"); }
+    QString displayName() const override { return QStringLiteral("Shimadzu UV-2101PC"); }
+    SerialSettings serialSettings() const override;
+    Capabilities capabilities() const override;
+    QStringList connectPlan() const override;
+    QStringList scanPlan(const ScanParams& p) const override;
+    bool checkCommand(const QByteArray& command, QString* why) const override;
+
+    bool connectInstrument(QJsonObject* identity, QString* error) override;
+    bool status(InstrumentStatus* st, QString* error) override;
+    bool validate(const ScanParams& p, QString* error) const override;
+    bool scan(const ScanParams& p, Spectrum* out, const ProgressFn& progress, const std::atomic_bool& stop,
+              QString* error) override;
+    bool autoZero(QString* error) override;
+    bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error) override;
+    bool gotoWavelength(double nm, QString* error) override;
+    void pump() override;
+
+    // One transaction: optional ESC, ENQ/ACK, the frame, then answers until EOT. Frames are passed to onFrame
+    // as they arrive (and collected in replies). quietMs: the longest silence allowed while waiting.
+    bool command(const QByteArray& payload, QVector<QByteArray>* replies, int quietMs, QString* error,
+                 bool esc = false, const std::function<void(const QByteArray&)>& onFrame = {});
+
+private:
+    bool nextToken(shimadzu::Token* t, int timeoutMs);
+    void ackUnsolicited(const shimadzu::Token& t);
+    bool query(const QByteArray& payload, QByteArray* answer, QString* error);
+    shimadzu::Parser m_parser;
+    std::deque<shimadzu::Token> m_tokens;
+};
+
+// Answers like the UV-2101PC did in the recording; spectra are synthetic (a band near 520 nm with a sample in).
+class ShimadzuSimulator : public Simulator {
+public:
+    ShimadzuSimulator();
+    QString kind() const override { return QStringLiteral("uv2101pc"); }
+    double absorbanceAt(double nm) const;   // what the simulated sample gives (without noise)
+
+protected:
+    void onBytes(const QByteArray& bytes) override;
+
+private:
+    struct Item { QByteArray bytes; double delay; };
+    void handle(const QByteArray& payload);
+    void reply(const QVector<QByteArray>& frames, double firstDelay, double between = 0.012);
+    void sendNext();
+    shimadzu::Parser m_parser;
+    std::deque<Item> m_script;     // waiting for the PC's ACK between items
+    bool m_waitAck = false;
+    int m_wl = 8000;               // tenths of nm
+    bool m_baseline = false;
+    std::mt19937 m_rng{2101};
+};
+
+}  // namespace uvvis
