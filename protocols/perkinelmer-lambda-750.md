@@ -1,157 +1,195 @@
 # PerkinElmer Lambda 750 / 900: serial protocol
 
-What the vendor software (UV WinLab) and a PerkinElmer Lambda 750 UV/Vis/NIR spectrophotometer say to each other
-over RS-232. It was worked out by listening only: a passive tap in the serial cable and
-[LibreTap](https://github.com/ohlincha/libretap), during initialisation, a power cycle, and the UV/Vis and NIR
-wavelength calibrations (one instrument, 29 November 2026). Nothing was sent to the instrument.
+What the vendor software (UV WinLab, through its server process that owns the port) and a PerkinElmer Lambda 750
+UV/Vis/NIR spectrophotometer say to each other over RS-232. It was worked out by listening only: a passive tap in the
+serial cable and [LibreTap](https://github.com/ohlincha/libretap) (29 November 2026: initialisation, a power cycle,
+the UV/Vis and NIR wavelength calibrations), and on 30 November a cold start, setting changes and sample scans,
+recorded both with the tap and with Tick on the instrument PC (Tick records the vendor program's own serial calls
+and the screen). Nothing was sent to the instrument by anything else.
 
 The 750's firmware calls itself **Lambda 900** (version 1.61.00), so the Lambda 900 very likely speaks the same
 protocol. Only a 750 has been recorded so far.
 
-**Status.** *Seen* means it appears in the recordings. *Inferred* means it was concluded from the traffic and has
-not been confirmed by trying it. No command here has been sent to an instrument by anything other than the vendor
-software.
+**Status.** *Seen* means it appears in the recordings. *Inferred* means it was concluded from the traffic or the
+screen and has not been confirmed by trying it. LibreUVVis implements this protocol (`src/core/lambda.cpp`) but is
+**untested on the real instrument**.
 
-## 1. Physical link
+## 1. Physical link (seen)
 
-- RS-232, 9600 baud, 8N1, no handshake seen. The instrument has a DB-25 port; the PC side uses a DB-25 to DB-9 cable.
-- All printable ASCII, measurement data included.
-- Line-oriented: every message ends in `\n` (0x0A).
+- RS-232, **9600 baud, 8N1**. The vendor program sets RTS on, DTR on, and XON/XOFF flow control (0x11/0x13); neither
+  0x11 nor 0x13 ever appeared, so it is configured but never used.
+- The instrument has a DB-25 port; the PC side uses a DB-25 to DB-9 cable.
+- All printable ASCII, measurement data included. Every message ends in LF (0x0A); **no CR** anywhere.
 
-## 2. Identity
+## 2. Identity (seen)
 
-| Query | Answer (seen) |
+| Query | Answer |
 |---|---|
 | `SYST:ID?` | `Lambda 900 UV/VIS/NIR` |
 | `SYST:VERS?` | `1.61.00 Lambda 900` |
-| `SERV:INST:SERN?` | serial number, e.g. `750L…` on a 750 |
+| `SERV:INST:SERN?` | serial number, beginning `750L` on a 750 |
 | `DIAG:ACC:NAM?` | fitted accessories, e.g. `RBeamAtt,SBeamAtt,60mm sphere` |
-| `SERV:UVLA:LIFET?` | deuterium lamp hours, e.g. `2704.0` |
+| `SERV:UVLA:LIFET?` | deuterium lamp hours, e.g. `2704.1` |
 | `SERV:VISLA:LIFET?` | tungsten lamp hours, e.g. `4111.1` |
 
-`SYST:ID?` cannot tell a 750 from a 900. The serial number's prefix (`750L`) can, as far as is known.
+`SYST:ID?` cannot tell a 750 from a 900; the serial number's prefix can, as far as is known.
 
-## 3. Message shape
+## 3. Message shape (seen)
 
-Strict request/response, one line each, and the PC always starts. No checksums, framing bytes or length fields.
+Strict request/response, one line each, and the PC always starts, with one exception: errors can arrive
+unasked (section 8). No checksums, framing bytes or length fields.
 
 From the PC:
-- `NODE:SUB?` is a query. The answer is the bare value.
-- `NODE:SUB <value>` is a set. The answer is `OK: <FAMILY>`, e.g. `OK: REG`.
-- `NODE:SUB:EN` applies the values staged so far.
+- `NODE:SUB?` is a query; the answer is the bare value. Some queries take an argument: `REG:FILT:MOD? STA` → `auto`.
+- `NODE:SUB <value>` stages a setting; the answer is `OK: <FAMILY>` (`OK: REG`, `OK: SYST`, `OK: SERV`) within ms.
+- `NODE:SUB:EN` applies what was staged. **`:EN` answers only when the hardware has arrived**: 9 s for an 800 →
+  500 nm move, 17 s for 1000 nm; the PC sends nothing meanwhile. Silence after `:EN` means working, not hung.
+- `DEF` resets a field to its default: `REG:FILT:MOD DEF`.
 
-From the instrument:
-- `OK: REG` / `OK: SYST`;
-- a bare value: `650.00`, `on`, `auto`, `FRONT`;
-- `ERROR: <n>, "<text>"`, e.g. `ERROR: 110, "End of data"`;
-- `<phase>,<activity>` in answer to `SYST:STAT?`.
-
-**Set, then commit.** A setting takes effect only with its `:EN`:
+From the instrument: `OK: …`; a bare value (`650.00`, `on`, `FRONT`); `ERROR: <n>, "<text>"`; `<phase>,<activity>`
+in answer to `SYST:STAT?`.
 
 ```
-REG:LAMP:MOD fix
-REG:LAMP:POS UV
-REG:LAMP:EN
+REG:MONO:POS 500.000000   -> OK: REG   (2 ms)
+REG:MONO:EN               -> OK: REG   (9.07 s)
+DIAG:MONO:POS?            -> 500.00
 ```
 
-`MOD` is `fix` (an explicit value) or `auto` (from a wavelength table, section 6). `DEF` resets a field to its
-default. The query form takes ` STA`: `REG:FILT:MOD? STA` → `auto`.
+**`REG:` is what was asked for, `DIAG:` is what the hardware did** (seen): after setting the slit to 2.00 nm,
+`DIAG:SLIT:POS?` answered `2.01`.
 
-## 4. Status polling
+## 4. Start-up and status (seen)
 
-The software sends `SYST:STAT?` about every 150 ms. The answer is `<phase>,<activity>`.
+The vendor program's first bytes on the link are `SYST:STOP` twice (its standard stop, sent defensively), then
+`SYST:STAT?` about every 150 ms until `Ready`. The answer is `<phase>,<activity>`.
 
 - Phases seen: `Poweron`, `Slit calibration`, `0T calibration`, `Ready`, `Checksum error`.
-- Activities during initialisation, in this order:
-  1. Setup parameters, then Change grating, Change detector, Change average, Change beam mode (sbr).
-  2. Change lamp, Change filter, Change sample beam attenuator, Change reference beam attenuator.
-  3. Change common beam mask, Change sample beam (front).
-  4. Goto (650.00), Change multiplier gain (100).
-  5. Search for slit maximum (about 21 s), then Run slit calibration (about 21 s).
-  6. Ready, then 0%T Calibration.
-- Numbers in brackets are plain decimals: `Goto (650.00)` is 650.00 nm.
+- Activities during initialisation, in order: Setup parameters, Change grating, Change detector, Change average,
+  Change beam mode (sbr), Change lamp, Change filter, Change sample beam attenuator, Change reference beam attenuator,
+  Change common beam mask, Change sample beam (front), Goto (650.00), Change multiplier gain (100), Search for slit
+  maximum (~21 s), Run slit calibration (~21 s), Ready, 0%T Calibration. Numbers in brackets are plain decimals.
+- Then identity (section 2), the accessory probe (`SERV:IICB…`, section 10), lamp hours, the hardware tables
+  (section 6), the clock (`SYST:TIME:HOUR|MIN|SEC`, `SYST:DATE:YEAR|MON|DAY`, `…:EN`: the PC sets the instrument's
+  clock), and the calibration reports `DIAG:0TCAL?`, `DIAG:SLITCAL?`, `DIAG:UVVISCAL?`, `DIAG:NIRCAL?`.
 
-At power-on the instrument and the software go through this once. A recording started after power-on misses it.
+**Idle loop** (seen), about every 1.2 s: `DIAG:IDLE:DATA?` (a live reading), `DIAG:MONO:POS?`, `DIAG:SLIT:POS?`,
+`DIAG:CBM:POS?`. `SYST:STAT?` is polled only during initialisation.
 
-## 5. Command families
+Once, after a power cut while the software was polling, the instrument reported a `Checksum error` phase for about
+15 s after power-on, then initialised normally. Cause unknown.
 
-- **`SYST:`** identity and housekeeping.
-  - `ID?`, `VERS?`, `STAT?`, `STOP`.
-  - The clock: `SYST:DATE:DAY|MON|YEAR` and `SYST:TIME:HOUR|MIN|SEC`, applied with `SYST:DATE:EN` / `SYST:TIME:EN`.
-    The software sets the instrument's clock from the PC.
-- **`REG:`** all settings and scan control (table below).
-- **`DIAG:`** the actual hardware state.
-  - Positions: `DIAG:MONO:POS?`, `DIAG:SLIT:POS?`, `DIAG:CBM:POS?`, `DIAG:SAMP:POS?`.
-  - One reading when idle: `DIAG:IDLE:DATA?`.
-  - Calibration validity: `DIAG:0TCAL?`, `DIAG:SLITCAL?`, `DIAG:UVVISCAL?`, `DIAG:NIRCAL?`.
-- **`SERV:`** service data: `SERV:INST:SERN?`, `SERV:UVLA:LIFET?`, `SERV:VISLA:LIFET?`.
+## 5. Command families (seen)
 
-`REG:` subsystems (all seen):
+- **`SYST:`** `ID?`, `VERS?`, `STAT?`, `STOP`, the clock.
+- **`REG:`** settings and scan control:
 
 | Subsystem | Meaning | Example |
 |---|---|---|
-| LAMP | lamp select | `REG:LAMP:POS UV` |
-| UVLA / VISLA | deuterium / tungsten lamp on/off | `REG:UVLA:STAT on`, `REG:UVLA:EN` |
-| GRAT | grating | `REG:GRAT:POS UVVIS` (or `NIR`) |
-| DET | detector | `REG:DET:POS PMT` |
-| FILT | order-sorting filter | `REG:FILT:POS 2` |
-| SLIT | slit width (nm) | `REG:SLIT:POS 0.150000` |
-| AVER | integration time (s) | `REG:AVER:TIME 0.040000` |
-| PBS | PbS detector gain | `REG:PBS:GAIN 1` |
-| MPLIER | photomultiplier gain | `REG:MPLIER:GAIN 111` |
-| BEAM | beam mode | `REG:BEAM:MOD DB` (double beam) / `SBR` (single beam, reference) |
-| CBM | common beam mask (%) | `REG:CBM:POS 100` |
+| LAMP | lamp selection (table) | `REG:LAMP:MOD auto`, `REG:LAMP:EN` |
+| UVLA / VISLA | deuterium / tungsten lamp | `REG:UVLA:STAT? STA` → `on`; `REG:UVLA:EN` |
+| GRAT | grating | `REG:GRAT:DEP:POS[2]  UVVIS` |
+| DET | detector | `REG:DET:DEP:POS[2]  PMT` (PBS above 860.8 nm) |
+| FILT | order-sorting filter | `REG:FILT:MOD DEF` |
+| SLIT | slit width (nm) | `REG:SLIT:DEP:POS[2]  2.000000` |
+| AVER | response (integration) time (s) | `REG:AVER:DEP:TIME[1]  0.200000` |
+| PBS | PbS detector gain | `REG:PBS:MOD fix`, `REG:PBS:GAIN 1` |
+| MPLIER | photomultiplier gain | `REG:MPLIER:GAIN 30` |
+| BEAM | beam mode | `REG:BEAM:MOD DB` (double beam) |
+| CBM | common beam mask (%) | `REG:CBM:MOD fix`, `REG:CBM:POS 100` |
 | SAMP | sample position | `REG:SAMP:POS front` |
-| SBATT / RBATT | sample / reference beam attenuator (%) | `REG:SBATT:POS 100` |
-| MONO | monochromator | `REG:MONO:POS 1352.000000`, `REG:MONO:EN` |
+| SBATT / RBATT | sample / reference beam attenuator (%) | `REG:SBATT:MOD fix`, `REG:SBATT:POS 100` |
+| MONO | monochromator | `REG:MONO:POS 500.000000`, `REG:MONO:EN`, `REG:MONO:IN` |
+| 0TCAL | 0 %T (auto zero) | `REG:0TCAL:MOD MEASURE`, `REG:0TCAL:EN`, `REG:0TCAL:SAVE` |
 | SCAN | scanning | section 7 |
-| UVVISCAL | UV/Vis wavelength calibration | section 8 |
+| UVVISCAL | wavelength calibration | section 9 |
+
+- **`DIAG:`** the actual hardware state: `DIAG:MONO:POS?`, `DIAG:SLIT:POS?`, `DIAG:CBM:POS?`, `DIAG:SAMP:POS?`,
+  `DIAG:IDLE:DATA?`, and calibration reports `DIAG:0TCAL?`, `DIAG:SLITCAL?`, `DIAG:UVVISCAL?`, `DIAG:NIRCAL?`.
+- **`SERV:`** service: `SERV:INST:SERN?`, lamp hours, and `SERV:IICB:…` (section 10).
 
 ## 6. Wavelength tables (DEP)
 
-With `MOD auto`, a subsystem switches at wavelength thresholds from an indexed table: `NUM` entries, numbered from
-1. Note the **two spaces** before the value in the indexed form. The tables the software loaded:
+With `MOD auto`, a subsystem switches by itself at wavelength thresholds from a table: `NUM`, then `WAV[i]` and
+`POS[i]` (or `TIME[i]`) pairs in **descending** wavelength, then `:EN`. Entry *i* applies from `WAV[i]` down to
+`WAV[i+1]`. Note the **two spaces** before the value in the indexed form (seen). The PC loads the tables at connect;
+the instrument then changes grating, detector, lamp and filter during a scan **with no command from the PC** (seen:
+a scan across 860.8 nm and one across 319.2 nm carried no commands at all).
+
+| table | NUM | entries (seen) |
+|---|---|---|
+| `REG:SLIT:DEP` | 2 | 3350 → `servo` (the PbS/NIR slit) · 860.8 → `2.000000` (the PMT/UV-Vis slit, nm) |
+| `REG:GRAT:DEP` | 2 | 3350 → `NIR` · 860.8 → `UVVIS` |
+| `REG:DET:DEP` | 2 | 3350 → `PBS` · 860.8 → `PMT` |
+| `REG:AVER:DEP` | 2 | 3350 → `TIME 0.200000` · 860.8 → `TIME 0.200000` (s) |
+| `REG:LAMP:DEP` | 3 | 3350 → `vis` · 319.2 → `uv` · 150 → `vis` |
+| `REG:FILT:DEP` | 10 | 3350, 2680.8, 1670.4, 1190.4, 810.4, 690.4, 562.4, 379.2, 319.2, 150 → 10 … 1 (set with `DEF`) |
 
 ```
-REG:GRAT:DEP:NUM 2
-REG:GRAT:DEP:WAV[1]  3350.000000   REG:GRAT:DEP:POS[1]  NIR
-REG:GRAT:DEP:WAV[2]  860.800000    REG:GRAT:DEP:POS[2]  UVVIS
-REG:LAMP:DEP:NUM 3
-REG:LAMP:DEP:WAV[1]  3350.000000   REG:LAMP:DEP:POS[1]  vis
-REG:LAMP:DEP:WAV[2]  319.200000    REG:LAMP:DEP:POS[2]  uv
-REG:LAMP:DEP:WAV[3]  150.000000    REG:LAMP:DEP:POS[3]  vis
+REG:SLIT:MOD auto
 REG:SLIT:DEP:NUM 2
-REG:SLIT:DEP:WAV[1]  3350.000000   REG:SLIT:DEP:POS[1]  servo
-REG:SLIT:DEP:WAV[2]  860.800000    REG:SLIT:DEP:POS[2]  2.000000
-REG:AVER:DEP:NUM 2
-REG:AVER:DEP:WAV[1]  3350.000000   REG:AVER:DEP:TIME[1]  0.200000
-REG:AVER:DEP:WAV[2]  860.800000    REG:AVER:DEP:TIME[2]  0.200000
+REG:SLIT:DEP:WAV[1]  3350.000000
+REG:SLIT:DEP:POS[1]  servo
+REG:SLIT:DEP:WAV[2]  860.800000
+REG:SLIT:DEP:POS[2]  2.000000
+REG:SLIT:EN
 ```
 
-This reads as follows (inferred):
-- range 150 to 3350 nm;
-- the grating changes between UV/Vis and NIR at 860.8 nm;
-- the lamp changes between deuterium (UV) and tungsten (Vis) at 319.2 nm.
+- **Slit (seen):** the operator changed 2.00 → 1.9 nm; the two slit blocks differed only in `POS[2]`, and
+  `DIAG:SLIT:POS?` then read `1.90`. Above 860.8 nm the servo slit reads 12.94–20.00 (it opens for constant energy).
+- Read back: `REG:FILT:DEP:WAV? STA` → the whole list, comma-separated.
+- The vendor's result files echo the same tables (`3350/servo 860,8/5`), which independently confirms them.
 
-## 7. Scanning and data
+## 7. Scanning and data (seen)
 
 ```
+REG:0TCAL:MOD MEASURE, REG:0TCAL:EN, REG:0TCAL:SAVE      auto zero before the scans
 REG:SCAN:MODE MONO
-REG:SCAN:STA  676.000000     start (nm)
-REG:SCAN:INT    0.100000     step (nm)
-REG:SCAN:END  636.000000     end (nm)
-REG:SCAN:RUN                 (REG:SCAN:EN was also seen in the same place)
-REG:SCAN:DATA?               polled repeatedly
+REG:SCAN:STA 800.000000      start (nm)
+REG:SCAN:INT 1.000000        data interval (nm)
+REG:SCAN:END 250.000000      end wavelength (a parameter, not "stop")
+REG:SCAN:EN                  blocking: drives to the start
+REG:SCAN:RUN                 go
+REG:SCAN:DATA?               polled; one or more values per answer
+...                          ERROR: 110, "End of data"
+REG:MONO:POS 800.000000, REG:MONO:EN      park at the start again
 ```
 
-- **Data:** `REG:SCAN:DATA?` returns comma-separated ASCII decimals in batches of varying size (1 to 18 values
-  seen), e.g. `0.002874,0.000181,0.000699,0.000194,-0.000362`. The scan ends with `ERROR: 110, "End of data"`.
-- **Number of points:** (STA − END) / INT + 1, e.g. 676 → 636 nm at 0.1 nm gives 401. The scans seen ran downward.
-- **Idle:** `DIAG:IDLE:DATA?` gives one reading when idle.
-- **Unknown:** what the values are (absorbance, %T or raw signal). That needs a sample scan next to the vendor
-  software's saved result file.
+- **Answers:** `REG:SCAN:DATA?` returns **one or more comma-separated values** (whatever is buffered, 1 to 18 seen),
+  or `ERROR: 110, "End of data"`, which means **either nothing ready yet or finished**: count the values. Counted
+  that way every scan is exact: 800 → 250 nm at 1 nm gives 551 values; 1000 → 700 nm gives 301; a stopped one gave
+  421 of 551. About one point per 0.2–0.25 s (response time 0.2 s).
+- **The instrument sends no wavelengths.** The axis is `STA − i·INT`, i = 0 … (STA − END)/INT; the PC does not poll
+  the monochromator during a scan. All scans seen ran downward.
+- **The values are a linear, transmission-like energy, not absorbance.** The PC computes
+  **A = log10(E_background / E_sample)** from a background scan and a sample scan. Verified against the operator's
+  cursor readings on a water sample: 972.5 nm → 0.246 A on screen, 0.2462 from the wire; 820.77 nm → 0.050353 on
+  screen, 0.050420 from the wire; the computed band peaks at 970.0 nm (A = 0.2480), the water overtone band. A
+  background shown as 100 %T read 0.225 → 0.089 on the wire.
+- **Settings are not reliably kept:** the vendor sent `SCAN:STA` and `SCAN:END` again before scans and `SCAN:INT` only
+  once; set all three before every scan.
+- **Saturation is silent:** with the detector saturated below 300 nm there was no error, no status change and no
+  gain change; the values just fell to about 0 and slightly below (min −7.2e-05). Software must flag it.
+- `DIAG:IDLE:DATA?` gives one reading of the same kind when idle; turning it into the displayed live A needs the
+  stored background (the PC holds it).
 
-## 8. Wavelength calibration
+## 8. Stop and errors (seen)
+
+| code | text | meaning |
+|---|---|---|
+| `110` | End of data | no data ready / finished; also after an abort |
+| `111` | Manual stop | a run or a blocking `:EN` was stopped |
+| `-241` | Hardware missing | nothing at the probed accessory address (section 10) |
+
+**Stop** (the vendor's Stop button):
+
+```
+SYST:STOP -> OK: SYST -> ERROR: 111, "Manual stop" (unasked) -> SYST:STOP -> OK: SYST -> ERROR: 110, "End of data"
+```
+
+Errors are pushed **unasked**; a program that only reads answers to its own queries will misread them.
+`REG:0TCAL:EN` stopped this way answered `ERROR: 111`, then `OK: REG` when sent again.
+
+## 9. Wavelength calibration (seen)
 
 **UV/Vis**, started when the software reports the wavelength out of range:
 
@@ -162,54 +200,57 @@ REG:UVVISCAL:MOD SEARCH2PEAKS
 REG:UVVISCAL:EN
 ```
 
-- **Two scans** around the deuterium line at 656.1 nm: coarse, 676.00 → 636.00 nm at 0.10 nm (401 points); fine,
-  657.10 → 655.79 nm at 0.01 nm (132 points).
-- **Results:** `REG:UVVISCAL:OFF` holds the fitted offset. `REG:UVVISCAL:SAVE` stores a finished calibration in the
-  instrument.
-- **Report:** `DIAG:UVVISCAL?` answers semicolon-separated:
+Two scans around the deuterium line at 656.1 nm: coarse 676.00 → 636.00 nm at 0.10 nm (401 points), fine 657.10 →
+655.79 nm at 0.01 nm (132 points). `REG:UVVISCAL:SAVE` stores the result. `DIAG:UVVISCAL?` answers
+semicolon-separated:
 
 ```
-Date: 2026/11/29 15:38:57;Factor: 0.00995176;Offset: -1857;D2-Peak 656.1 Pass 1: pass(Peak:656.30nm,Energy:0.569E,Slit:1.00nm,Gain:91);D2-Peak 656.1 Pass 2: pass(Peak:656.43nm,Energy:0.639E,Slit:0.10nm,Gain:155);Peak 0.0 Pass 1: pass(Peak:0.33nm,Energy:0.303E,Slit:1.00nm,Gain:39);Peak 0.0 Pass 2: pass(Peak:0.33nm,Energy:0.534E,Slit:0.10nm,Gain:65);
+Date: 2026/11/29 15:38:57;Factor: 0.00995176;Offset: -1857;D2-Peak 656.1 Pass 1: pass(Peak:656.30nm,Energy:0.569E,Slit:1.00nm,Gain:91);D2-Peak 656.1 Pass 2: pass(...);Peak 0.0 Pass 1: pass(...);Peak 0.0 Pass 2: pass(...);
 ```
 
-**NIR** (the recording ends before `DIAG:NIRCAL?`):
+**NIR:** `REG:MONO:POS 1352.000000`, `REG:MONO:EN`, then a scan 1313.60 → 1311.76 nm at 0.04 nm (47 points)
+around 1312.2 nm = 2 × 656.1 nm, the second order of the same line (inferred). The report:
+`Date: …;Factor: …;Offset: …;Old Peak One: …;New Peak One: …;Old Peak Two: 1310.92;New Peak Two: 1312.20;`.
 
-```
-REG:MONO:POS 1352.000000
-REG:MONO:EN
-DIAG:MONO:POS?
-REG:MONO:POS 1313.600000
-REG:SCAN:STA 1313.600000
-REG:SCAN:INT    0.040000
-REG:SCAN:END 1311.760000
-REG:SCAN:EN
-```
+Other reports: `DIAG:0TCAL?` → `Date: …;0T sample 1979,1978,…;0T reference 1978,…`; `DIAG:SLITCAL?` →
+`Date: …;Calibration: pass;Gain 44;Energy 0.553E;Steps 127`.
 
-That is 47 points around 1312.2 nm = 2 × 656.1 nm, the second order of the same deuterium line (inferred).
+## 10. Hazards
 
-## 9. Notes for software
+- **The lamps can be switched over the link.** The vendor software sends `REG:UVLA:EN`, `REG:VISLA:EN` and
+  `REG:LAMP:MOD …` + `REG:LAMP:EN` at connect, although its user interface has no lamp button. The deuterium lamp is a
+  UV source (eye injury through an open sample compartment; ozone). LibreUVVis never sends any `LAMP`, `UVLA` or
+  `VISLA` command, not even the status queries.
+- **`SERV:IICB:…` writes raw bytes to an internal I²C bus** (`SERV:IICB:TERM DEFAULT`, `BASEADDR 3`, `SUBADDR 0`,
+  `DATA 36` → `ERROR: -241, "Hardware missing"`: the vendor's accessory probe). Off limits.
+- Moving parts (monochromator, slits, filter wheel, detector and grating changeover, attenuators, beam mask, sample
+  position) all move on `:EN`. Not dangerous to a person, but don't send anything with the compartment open.
 
-- Poll `SYST:STAT?` and wait for `Ready` before scanning. Initialisation takes about a minute.
-- Every set needs its `:EN`; check each `OK: …`.
-- Treat `ERROR: 110, "End of data"` as the normal end of `REG:SCAN:DATA?`, not as a failure.
-- Once, after a power cut while the software was polling, the instrument reported a `Checksum error` phase for
-  about 15 s after power-on, then initialised normally. This happened once and the cause is not known.
+## 11. What LibreUVVis sends
 
-## 10. Not yet known
+Only these forms, checked line by line before writing (`lambda::checkLine`):
+`SYST:STAT?`, `SYST:ID?`, `SYST:VERS?`, `SYST:STOP`, `SERV:INST:SERN?`, the `DIAG:` queries of sections 4 and 9,
+`REG:SCAN:MODE MONO|STA|INT|END|EN|RUN|DATA?`, `REG:MONO:POS|EN`, `REG:0TCAL:MOD MEASURE|EN|SAVE`, and the slit and
+response-time tables exactly as in section 6 with only `SLIT:DEP:POS[2]` (0.05–5 nm) and `AVER:DEP:TIME[1|2]`
+(0.04–5 s) varied. Wavelengths 175–3300 nm, data interval 0.01–5 nm. Not: lamps, I²C, the clock, the grating,
+detector, filter, gain, beam, attenuator and sample tables (left as the vendor software loaded them).
 
-- Sample scans, and what the data values mean (section 7).
-- Deliberate setting changes, one at a time, to confirm the value formats and ranges of each `REG:` field.
-- The full NIR calibration and its `DIAG:NIRCAL?` report.
+## 12. Not known yet
+
+- A saved vendor result file from a recorded scan, to tie the wire values to the file's ordinates directly.
+- Deliberate changes of the other settings one at a time (gains, attenuators, beam mode).
+- What `REG:FILT:…DEF` selects, `REG:MONO:IN`, and the meaning of `-241` beyond "nothing there".
+- Whether the instrument keeps the tables over a power cycle (if not, a scan after power-on without the vendor
+  software may run with defaults).
 - Whether a Lambda 900 answers identically (very likely, from the firmware name).
-- **Safety:** the tungsten and deuterium lamps (`REG:VISLA`, `REG:UVLA`) are inside the instrument. Moving parts
-  (monochromator, grating, filters, attenuators, sample position) are driven by `REG:` commands. Don't send anything
-  while the sample compartment is open, and send nothing that the vendor software has not been seen to send.
 
 ## Recording notes
 
-For anyone repeating the capture with a two-adapter tap:
 - Start recording **before** switching the instrument and the software on; the handshake happens once.
-- Work out which adapter carries which side from the traffic: the side that sends `SYST:STAT?` is the PC.
+- Work out which tap line is which from the content: the side that sends `SYST:STAT?` and `REG:` lines is the PC.
+  A timing heuristic (who answers quickly) gets it backwards here, because the PC polls again ~4 ms after each
+  answer while the instrument takes ~250 ms.
 - After a serial port is reopened, some USB-serial adapters replay their last received line thousands of times
-  (about 1 MB within 2 s, impossible at 9600 baud). That is not instrument traffic. LibreTap 0.1.6 and later set
-  such bytes aside and say so.
+  (about 1 MB within 2 s, impossible at 9600 baud). That is not instrument traffic.
+- `LibreUVVisCLI check-recording <session> --instrument lambda750` reads a LibreTap or Tick session, lists the PC's
+  commands (and which of them LibreUVVis may send) and reconstructs the scans.

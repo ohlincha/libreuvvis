@@ -5,6 +5,7 @@
 #include <QDeadlineTimer>
 #include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
 #include <cmath>
 
 namespace uvvis {
