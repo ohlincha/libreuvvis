@@ -136,18 +136,25 @@ Capabilities ShimadzuDriver::capabilities() const {
     c.notes = {
         "Scans run downward (start > end); the instrument answers in absorbance (value/65536).",
         "Data interval: not settable (no known command); 0.5 nm was seen. The axis is spread evenly from start to end.",
-        "Slit (bandwidth) and scan speed: no known command (probably in the setup block H0e10 K206c (0 #01 &0, "
-        "which is replayed as seen).",
+        "Slit: fixed at 1.0 nm. S5 (sent at connect, as seen) is probably slit 1.0 nm; other slits would need "
+        "S<n> forms that were never seen, so they are not sent.",
+        "Scan speed: no known command (the trailing 4 of the L command may be speed or sampling interval; only 4 "
+        "was seen, so it is always 4).",
+        "Light source change 360.0 nm (H0e10) and detector change 830.0 nm (K206c) are replayed as seen.",
         "Stop during a scan: no known command; a scan runs to its end (about 31 s for 400 nm).",
-        "Auto zero (X) and baseline (M...) inferred from the screen at the time; untested on real hardware.",
+        "Auto zero (X) and baseline (M, then U) are inferred from the screen at the time; untested on real hardware.",
+        "Lamps and the photometer on/off: never sent (commands not identified).",
     };
     return c;
 }
 
 QStringList ShimadzuDriver::connectPlan() const {
-    return {"Y, Z (handshake: answers Y1, Z1)", "V2, J1, S5 (as the vendor program after start-up)",
+    return {"(waits for the self-test frames I<step>0 to finish, if the photometer was just switched on)",
+            "Y, Z (handshake: answers Y1, Z1)",
+            "V2, J1, S5 (as the vendor program after start-up; S5 probably slit 1.0 nm)",
             "W, V, J1 (read wavelength and mode)",
-            "H0e10, K206c, (0, #01, &0 (the vendor program's setup block, values as seen; meaning unknown)",
+            "H0e10, K206c, (0, #01, &0 (the vendor program's setup block, values as seen: light source change 360.0 nm, "
+            "detector change 830.0 nm, three unknown)",
             "then idle polling: ?, R, W"};
 }
 
@@ -174,9 +181,21 @@ bool ShimadzuDriver::nextToken(Token* t, int timeoutMs) {
     return true;
 }
 
+QString shimadzu::selfTestStep(const QByteArray& f) {
+    // I<step><result>: steps B..M in the order the vendor program's screen lists them; result 0 = passed (seen)
+    static const char* names[] = {"LSI initialization", "ROM check", "RAM check", "filter motor", "slit motor",
+                                  "light source motor", "scan motor", "WI lamp energy", "WI maximum position",
+                                  "D2 lamp energy", "D2 maximum position", "wavelength origin search"};
+    if (f.size() != 3 || f[0] != 'I' || f[1] < 'B' || f[1] > 'M') return {};
+    return QStringLiteral("self-test %1/12 %2: %3").arg(f[1] - 'A').arg(names[f[1] - 'B'],
+                                                         f[2] == '0' ? QStringLiteral("passed") : "result " + QString(QChar(f[2])));
+}
+
 void ShimadzuDriver::ackUnsolicited(const Token& t) {
     if (t.type == Token::Frame) {
-        m_io->note("instrument sent " + QString::fromLatin1(t.payload) + " on its own");
+        const QString st = selfTestStep(t.payload);
+        if (!st.isEmpty()) m_selfTest = QString::fromLatin1(t.payload);
+        m_io->note(st.isEmpty() ? "instrument sent " + QString::fromLatin1(t.payload) + " on its own" : "instrument: " + st);
         m_io->send(QByteArray(1, ACK));
     } else if (t.type == Token::Enq || t.type == Token::Eot) {
         m_io->send(QByteArray(1, ACK));
@@ -251,7 +270,27 @@ bool ShimadzuDriver::query(const QByteArray& payload, QByteArray* answer, QStrin
 }
 
 bool ShimadzuDriver::connectInstrument(QJsonObject* id, QString* error) {
-    pump();
+    // After Photometer On, the instrument runs a 12-step self-test (about 270 s), reporting I<B..M><result>; the
+    // vendor program sent Y only after IM0. If a self-test is running, wait for its end.
+    m_selfTest.clear();
+    QDeadlineTimer settle(1000);
+    while (!settle.hasExpired()) pump();
+    if (!m_selfTest.isEmpty() && m_selfTest[1] != QChar('M')) {
+        m_io->note("self-test in progress: waiting for it to finish before the handshake");
+        QDeadlineTimer dl(400000);
+        while (!dl.hasExpired() && m_selfTest[1] != QChar('M')) pump();
+        if (m_selfTest[1] != QChar('M')) {
+            if (error) *error = "the self-test did not finish (last " + m_selfTest + ")";
+            return false;
+        }
+    }
+    if (!m_selfTest.isEmpty()) {
+        (*id)["self_test"] = m_selfTest;
+        if (m_selfTest[2] != QChar('0')) {
+            if (error) *error = "the self-test reported " + selfTestStep(m_selfTest.toLatin1()) + "; not connecting";
+            return false;
+        }
+    }
     QByteArray a;
     if (!query("Y", &a, error)) return false;
     (*id)["Y"] = QString::fromLatin1(a);
@@ -280,7 +319,8 @@ bool ShimadzuDriver::status(InstrumentStatus* st, QString* error) {
     QByteArray a;
     if (!query("?", &a, error)) return false;
     st->phase = QString::fromLatin1(a);
-    st->ready = (a == "?0");   // ?0 throughout the recording, while idle (inferred: ready)
+    st->ready = (a == "?0");
+    if (!m_selfTest.isEmpty()) st->extra["self_test"] = selfTestStep(m_selfTest.toLatin1());   // ?0 throughout the recording, while idle (inferred: ready)
     st->activity = st->ready ? "idle" : "status " + QString::fromLatin1(a.mid(1));
     if (!query("R", &a, error)) return false;
     qint32 v;
@@ -399,6 +439,15 @@ double ShimadzuSimulator::absorbanceAt(double nm) const {
     double a = m_baseline ? 0.0 : 0.003 + 0.000025 * (800 - nm) / 10;   // a small slope before the baseline
     if (m_sample) a += 0.85 * std::exp(-0.5 * std::pow((nm - 520) / 35, 2)) + 0.12 * std::exp(-(nm - 190) / 60);
     return a;
+}
+
+bool ShimadzuSimulator::setOption(const QString& key, const QJsonValue& value, QString* error) {
+    if (key == "power_on") {
+        if (value.toBool())   // unsolicited frames without ENQ, about 22 s apart (seen: 270 s for all twelve)
+            for (char step = 'B'; step <= 'M'; ++step) send(frame(QByteArray("I") + step + '0'), 22.5);
+        return true;
+    }
+    return Simulator::setOption(key, value, error);
 }
 
 void ShimadzuSimulator::sendNext() {

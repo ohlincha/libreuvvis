@@ -45,6 +45,9 @@ bool parseSigned24(const QByteArray& hex6, qint32* value);
 inline double toAbsorbance(qint32 v) { return v / 65536.0; }
 QByteArray signed24Hex(qint32 v);
 
+// "self-test 3/12 RAM check: passed" for an I<step><result> frame; empty for anything else.
+QString selfTestStep(const QByteArray& frame);
+
 // Command forms the vendor program was seen to send (exact payloads, or W/L/M with wavelengths in range).
 bool checkPayload(const QByteArray& payload, QString* why);
 
@@ -81,6 +84,7 @@ private:
     bool query(const QByteArray& payload, QByteArray* answer, QString* error);
     shimadzu::Parser m_parser;
     std::deque<shimadzu::Token> m_tokens;
+    QString m_selfTest;   // last I<step><result> frame
 };
 
 // Answers like the UV-2101PC did in the recording; spectra are synthetic (a band near 520 nm with a sample in).
@@ -89,6 +93,8 @@ public:
     ShimadzuSimulator();
     QString kind() const override { return QStringLiteral("uv2101pc"); }
     double absorbanceAt(double nm) const;   // what the simulated sample gives (without noise)
+    // "power_on": true starts the 12-step self-test as after Photometer On (I B0 .. I M0, about 270 s).
+    bool setOption(const QString& key, const QJsonValue& value, QString* error) override;
 
 protected:
     void onBytes(const QByteArray& bytes) override;
