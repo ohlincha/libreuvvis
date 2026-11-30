@@ -9,6 +9,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDockWidget>
@@ -28,7 +29,11 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QRegularExpression>
+#include <QSpinBox>
+#include <QTimeEdit>
+#include <QButtonGroup>
 #include <QScrollArea>
 #include <QShortcut>
 #include <QStackedWidget>
@@ -557,26 +562,70 @@ QWidget* MainWindow::buildSeries() {
     auto* v = new QVBoxLayout(c);
     v->setContentsMargins(20, 20, 20, 16);
     v->setSpacing(16);
-    auto* g = new QGridLayout;
-    g->setHorizontalSpacing(14);
-    g->setVerticalSpacing(6);
     WorkflowSettings& s = m_wf->settings();
-    m_every = new QLineEdit(s.value("gui/series_every", "30 s").toString());
-    m_every->setToolTip("e.g. 30 s, 5 min");
-    m_for = new QLineEdit(s.value("gui/series_for", "2 h").toString());
-    m_for->setToolTip("How long (2 h, 90 min) or how many points (240 points)");
-    m_what = new QLineEdit(s.value("gui/series_what", "A at 520, 450 nm").toString());
-    m_what->setToolTip("Wavelengths (A at 273, 350 nm), or \"full scan\" for a whole spectrum each time");
-    m_when = new QLineEdit(s.value("gui/series_when", "now").toString());
-    m_when->setToolTip("now, or a time today such as 15:30");
-    const QStringList labels{"Every", "For", "Measure", "Start"};
-    QList<QLineEdit*> edits{m_every, m_for, m_what, m_when};
-    for (int i = 0; i < 4; ++i) {
-        g->addWidget(label(labels[i], "muted"), 0, i);
-        g->addWidget(edits[i], 1, i);
-        g->setColumnStretch(i, 1);
-    }
-    v->addLayout(g);
+    m_seriesForm = new QWidget;
+    auto* g = new QGridLayout(m_seriesForm);
+    g->setContentsMargins(0, 0, 0, 0);
+    g->setHorizontalSpacing(12);
+    g->setVerticalSpacing(10);
+    auto unitBox = [](const QStringList& units, const QString& cur) {
+        auto* b = new QComboBox;
+        b->addItems(units);
+        b->setCurrentText(cur);
+        return b;
+    };
+    // Measure every
+    m_everyN = new QSpinBox;
+    m_everyN->setRange(1, 9999);
+    m_everyN->setValue(s.value("gui/series_every_n", 30).toInt());
+    m_everyUnit = unitBox({"seconds", "minutes", "hours"}, s.value("gui/series_every_unit", "seconds").toString());
+    g->addWidget(label("Measure every", "muted"), 0, 0);
+    auto* r0 = new QHBoxLayout; r0->addWidget(m_everyN); r0->addWidget(m_everyUnit); r0->addStretch(1);
+    g->addLayout(r0, 0, 1);
+    // Stop after
+    m_forN = new QSpinBox;
+    m_forN->setRange(1, 99999);
+    m_forN->setValue(s.value("gui/series_for_n", 2).toInt());
+    m_forUnit = unitBox({"minutes", "hours", "measurements"}, s.value("gui/series_for_unit", "hours").toString());
+    g->addWidget(label("Stop after", "muted"), 1, 0);
+    auto* r1 = new QHBoxLayout; r1->addWidget(m_forN); r1->addWidget(m_forUnit); r1->addStretch(1);
+    g->addLayout(r1, 1, 1);
+    // What
+    m_whatScan = new QRadioButton("Whole spectrum (the range above)");
+    m_whatWl = new QRadioButton("Absorbance at");
+    m_wavelengths = new QLineEdit(s.value("gui/series_wavelengths", "520, 450").toString());
+    m_wavelengths->setPlaceholderText("e.g. 520, 450");
+    m_wavelengths->setMaximumWidth(180);
+    (s.value("gui/series_scan", false).toBool() ? m_whatScan : m_whatWl)->setChecked(true);
+    auto* gw = new QButtonGroup(m_seriesForm); gw->addButton(m_whatScan); gw->addButton(m_whatWl);
+    g->addWidget(label("Each time", "muted"), 2, 0);
+    auto* r2 = new QHBoxLayout; r2->addWidget(m_whatScan); r2->addSpacing(18); r2->addWidget(m_whatWl);
+    r2->addWidget(m_wavelengths); r2->addWidget(label("nm", "muted")); r2->addStretch(1);
+    g->addLayout(r2, 2, 1);
+    // Start
+    m_whenNow = new QRadioButton("Now");
+    m_whenAt = new QRadioButton("At");
+    m_atTime = new QTimeEdit(QTime::currentTime().addSecs(3600));
+    m_atTime->setDisplayFormat("HH:mm");
+    m_whenNow->setChecked(true);
+    auto* gs = new QButtonGroup(m_seriesForm); gs->addButton(m_whenNow); gs->addButton(m_whenAt);
+    g->addWidget(label("Start", "muted"), 3, 0);
+    auto* r3 = new QHBoxLayout; r3->addWidget(m_whenNow); r3->addSpacing(18); r3->addWidget(m_whenAt);
+    r3->addWidget(m_atTime); r3->addStretch(1);
+    g->addLayout(r3, 3, 1);
+    g->setColumnStretch(1, 1);
+    m_seriesSummary = label("", "mono");
+    g->addWidget(m_seriesSummary, 4, 1);
+    for (QObject* o : std::initializer_list<QObject*>{m_everyN, m_forN})
+        connect(qobject_cast<QSpinBox*>(o), qOverload<int>(&QSpinBox::valueChanged), this, [this] { updateSeriesSummary(); });
+    for (QComboBox* b : {m_everyUnit, m_forUnit})
+        connect(b, &QComboBox::currentIndexChanged, this, [this] { updateSeriesSummary(); });
+    for (QRadioButton* b : {m_whatScan, m_whatWl, m_whenNow, m_whenAt})
+        connect(b, &QRadioButton::toggled, this, [this] { updateSeriesSummary(); });
+    connect(m_wavelengths, &QLineEdit::textChanged, this, [this] { updateSeriesSummary(); });
+    connect(m_atTime, &QTimeEdit::timeChanged, this, [this] { m_whenAt->setChecked(true); updateSeriesSummary(); });
+    updateSeriesSummary();
+    v->addWidget(m_seriesForm);
     auto* st = new QHBoxLayout;
     m_seriesStatus = label("Not started", "title");
     m_seriesTiming = label("", "mono");
@@ -848,24 +897,29 @@ void MainWindow::onBigButton() {
             return;
         }
         WorkflowSettings& st = m_wf->settings();
-        st.setValue("gui/series_every", m_every->text());
-        st.setValue("gui/series_for", m_for->text());
-        st.setValue("gui/series_what", m_what->text());
-        st.setValue("gui/series_when", m_when->text());
+        st.setValue("gui/series_every_n", m_everyN->value());
+        st.setValue("gui/series_every_unit", m_everyUnit->currentText());
+        st.setValue("gui/series_for_n", m_forN->value());
+        st.setValue("gui/series_for_unit", m_forUnit->currentText());
+        st.setValue("gui/series_scan", m_whatScan->isChecked());
+        st.setValue("gui/series_wavelengths", m_wavelengths->text());
         m_wf->setSampleName(m_sample->text());
-        QJsonObject r{{"cmd", "series_start"}, {"every", m_every->text()}, {"start", m_when->text()}, {"prompt", true}};
-        const QString f = m_for->text().trimmed().toLower();
-        static const QRegularExpression count(QStringLiteral("^(\\d+)\\s*(points?|x|times)?$"));
-        const auto cm = count.match(f);
-        if (cm.hasMatch() && !cm.captured(2).isEmpty()) r["count"] = cm.captured(1).toInt();
-        else r["for"] = f;
-        const QString what = m_what->text().toLower();
-        if (what.contains("scan") || what.contains("spectr")) r["scan"] = true;
-        QVector<double> wl;
-        if (parseWavelengths(m_what->text(), &wl)) {
-            QJsonArray a;
-            for (double x : wl) a.append(x);
-            r["wavelengths"] = a;
+        static const char* eu[] = {"s", "min", "h"};
+        const QString every = QStringLiteral("%1 %2").arg(m_everyN->value()).arg(eu[m_everyUnit->currentIndex()]);
+        const QString start = m_whenNow->isChecked() ? QStringLiteral("now") : m_atTime->time().toString("HH:mm");
+        QJsonObject r{{"cmd", "series_start"}, {"every", every}, {"start", start}, {"prompt", true}};
+        if (m_forUnit->currentIndex() == 2) r["count"] = m_forN->value();
+        else r["for"] = QStringLiteral("%1 %2").arg(m_forN->value()).arg(m_forUnit->currentIndex() == 0 ? "min" : "h");
+        if (m_whatScan->isChecked()) r["scan"] = true;
+        else {
+            QVector<double> wl;
+            if (!parseWavelengths(m_wavelengths->text(), &wl) || wl.isEmpty()) {
+                QMessageBox::warning(this, "Time series", "Give one or more wavelengths, e.g. 520, 450");
+                return;
+            }
+            QJsonArray arr;
+            for (double x : wl) arr.append(x);
+            r["wavelengths"] = arr;
         }
         m_seriesShownPoints = -1;
         run(r);
@@ -1133,7 +1187,7 @@ void MainWindow::refreshSeries() {
     } else status = "Not started";
     m_seriesStatus->setText(status);
     m_seriesTiming->setText(timing);
-    for (QLineEdit* e : {m_every, m_for, m_what, m_when}) e->setEnabled(!s.running && !s.waitingToStart);
+    m_seriesForm->setEnabled(!s.running && !s.waitingToStart);
 
     if (s.points == m_seriesShownPoints) return;
     m_seriesShownPoints = s.points;
@@ -1365,9 +1419,12 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
     if (mode == "series") {
         m_session.handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", 900}});
         m_session.handle({{"cmd", "sample"}, {"name", "dye_kinetics"}});
-        m_every->setText("1 s");
-        m_for->setText("60 points");
-        m_what->setText("A at 520, 450 nm");
+        m_everyN->setValue(1);
+        m_everyUnit->setCurrentIndex(0);
+        m_forN->setValue(60);
+        m_forUnit->setCurrentIndex(2);
+        m_whatWl->setChecked(true);
+        m_wavelengths->setText("520, 450");
         setMode(1);
         onBigButton();
     } else if (mode == "queue") {
@@ -1383,4 +1440,21 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         setMode(0);
     }
     refresh();
+}
+
+void MainWindow::updateSeriesSummary() {
+    if (!m_seriesSummary) return;
+    static const int mul[] = {1, 60, 3600};
+    const qint64 every = qint64(m_everyN->value()) * mul[m_everyUnit->currentIndex()];
+    qint64 count, total;
+    if (m_forUnit->currentIndex() == 2) { count = m_forN->value(); total = every * (count - 1); }
+    else { total = qint64(m_forN->value()) * (m_forUnit->currentIndex() == 0 ? 60 : 3600); count = total / every + 1; }
+    QDateTime begin = QDateTime::currentDateTime();
+    if (m_whenAt->isChecked()) {
+        begin.setTime(m_atTime->time());
+        if (begin < QDateTime::currentDateTime()) begin = begin.addDays(1);
+    }
+    const QString what = m_whatScan->isChecked() ? QStringLiteral("spectra") : QStringLiteral("readings");
+    m_seriesSummary->setText(QStringLiteral("→ %1 %2, from %3 to about %4, each saved as it comes in")
+                                 .arg(count).arg(what, begin.toString("HH:mm"), begin.addSecs(total).toString("HH:mm")));
 }
