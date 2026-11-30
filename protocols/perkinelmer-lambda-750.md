@@ -167,6 +167,11 @@ REG:MONO:POS 800.000000, REG:MONO:EN      park at the start again
   background shown as 100 %T read 0.225 → 0.089 on the wire.
 - **Settings are not reliably kept:** the vendor sent `SCAN:STA` and `SCAN:END` again before scans and `SCAN:INT` only
   once; set all three before every scan.
+- **Nothing is sent when the operator types a value** (seen): the slit was edited in UV WinLab's Table Builder at
+  09:29:12-14 and the link stayed silent; the whole `REG:SLIT:DEP` block went out at 09:29:43.9-45.2, inside the
+  start-of-run sequence (autozero, `SCAN:END`, `SCAN:EN`, the changed setting, then `SCAN:RUN` at 09:29:56). So the
+  vendor stages settings in the method and applies them when a run starts. To see what a setting sends, change it
+  **and start a scan**.
 - **Saturation is silent:** with the detector saturated below 300 nm there was no error, no status change and no
   gain change; the values just fell to about 0 and slightly below (min −7.2e-05). Software must flag it.
 - `DIAG:IDLE:DATA?` gives one reading of the same kind when idle; turning it into the displayed live A needs the
