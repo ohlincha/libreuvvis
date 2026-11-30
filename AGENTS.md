@@ -83,7 +83,7 @@ Every measurement is autosaved to `<data root>/<yyyy-mm-dd>/<operator>/<name>_NN
 appended to that folder's `log.csv`. Two-word commands can be typed as two words (`series start`) or with `_`.
 
 ```
-LibreUVVisCLI --remote preset set --name vis           # vis 800→400, uvvis 800→200, dna 320→230, custom --start --end
+LibreUVVisCLI --remote preset set --name vis           # vis 800→400, uvvis 800→200, custom --start --end
 LibreUVVisCLI --remote operator set --name "Guest"
 LibreUVVisCLI --remote blank --name water              # the blank is in the beam: measure it now
 LibreUVVisCLI --remote measure --name caffeine         # waits until scanned and saved: caffeine_001

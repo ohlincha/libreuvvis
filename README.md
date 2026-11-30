@@ -35,7 +35,7 @@ Made for drive-by users: walk up, choose who you are, type a sample name, press 
 logging by hand.
 
 - **Measure**: the sample name shows the next number (`caffeine` → `caffeine_004`); a range chip (Vis 400–800,
-  UV–Vis 200–800, DNA 230–320, or Custom… for start, end, data interval, slit, response time); the plot shows the
+  UV–Vis 200–800, or Custom… for start, end, data interval, slit, response time); the plot shows the
   spectrum in amber with the previous one faint behind it, a λmax marker, and the visible spectrum under the axis.
 - **Blank**: asked for on the first Measure (put the blank in, press Enter; then the sample, press Enter). It is
   reused until the range or settings change, or it is older than an hour (configurable); then it is asked for again.

@@ -31,7 +31,7 @@ struct Preset {
     QString tooltip;
     QJsonObject toJson() const;
 };
-QVector<Preset> rangePresets();   // vis, uvvis, dna, then sphere (%R, disabled: not recorded yet)
+QVector<Preset> rangePresets();   // vis, uvvis, then sphere (%R, disabled: not recorded yet)
 QString presetFor(const ScanParams& p);   // the preset id these parameters match, or "custom"
 
 // ---- blanks

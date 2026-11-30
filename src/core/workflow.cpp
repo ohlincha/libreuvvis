@@ -33,7 +33,6 @@ QVector<Preset> rangePresets() {
     QVector<Preset> v;
     v.append({"vis", QStringLiteral("Vis 400–800"), 800, 400, 1, true, "Visible: 800 → 400 nm"});
     v.append({"uvvis", QStringLiteral("UV–Vis 200–800"), 800, 200, 1, true, "UV and visible: 800 → 200 nm"});
-    v.append({"dna", QStringLiteral("DNA 230–320"), 320, 230, 1, true, "Nucleic acids: 320 → 230 nm (A260/A280)"});
     v.append({"sphere", QStringLiteral("%R (sphere)"), 800, 400, 1, false,
               "%R (sphere): not yet recorded. Reflectance with Banshee's integrating sphere needs the vendor "
               "software's commands for it, which have not been recorded; LibreUVVis sends nothing it has not seen."});
@@ -281,7 +280,7 @@ QJsonObject Workflow::help() const {
         {"log_today", "[date=yyyy-mm-dd] [all=true]: the day's log (this operator, or everyone)"},
         {"operator_set", "name=<who is measuring> (added to the list if new)"},
         {"operators", "the operator list"},
-        {"preset_set", "name=vis|uvvis|dna|custom [start= end= step=]"},
+        {"preset_set", "name=vis|uvvis|custom [start= end= step=]"},
         {"presets", "the range presets"},
         {"export_day", "[date=] : all of the day's spectra as one sheet (wavelength + one column each)"},
         {"settings", "[data_root=] [blank_max_age_min=] [autozero_each=] [nickname_lambda750=] [nickname_uv2101pc=]"},
@@ -1149,7 +1148,7 @@ QJsonObject Workflow::cmdPreset(const QJsonObject& r) {
             set["step"] = p.stepNm;
             found = true;
         }
-        if (!found) return err("name=vis|uvvis|dna|custom");
+        if (!found) return err("name=vis|uvvis|custom");
     }
     QJsonObject resp = m_session->handle(set);
     if (!resp["ok"].toBool()) return resp;
