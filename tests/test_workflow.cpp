@@ -1,0 +1,593 @@
+// The measuring workflow: autosave naming and the counter, the day log and the one-sheet export, blank staleness,
+// series scheduling (with a fake clock), the queue state machine, dropped connections, and the API/CLI commands,
+// all driven against the simulators.
+#include "core/api.h"
+#include "core/datastore.h"
+#include "core/session.h"
+#include "core/workflow.h"
+
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace uvvis;
+
+static void touch(const QString& path) {
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("x");
+}
+
+static QJsonObject readJson(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    return QJsonDocument::fromJson(f.readAll()).object();
+}
+
+static int dataRows(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return -1;
+    int n = 0;
+    bool header = false;
+    for (const QByteArray& l : f.readAll().split('\n')) {
+        if (l.isEmpty() || l.startsWith('#')) continue;
+        if (!header) { header = true; continue; }
+        ++n;
+    }
+    return n;
+}
+
+static QJsonObject runCli(const QStringList& args, int timeoutMs = 60000) {
+    QProcess p;
+    QEventLoop loop;
+    QObject::connect(&p, &QProcess::finished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+    p.start(CLI_PATH, args);
+    loop.exec();
+    if (p.state() != QProcess::NotRunning) {
+        p.kill();
+        p.waitForFinished();
+    }
+    const QList<QByteArray> lines = p.readAllStandardOutput().trimmed().split('\n');
+    return QJsonDocument::fromJson(lines.last()).object();
+}
+
+// A session + workflow on a simulator, with a fake clock that tests move by hand.
+struct Rig {
+    QTemporaryDir dir;
+    Session session;
+    std::unique_ptr<Workflow> wf;
+    QDateTime clock = QDateTime(QDate(2026, 12, 1), QTime(14, 0, 0));
+    explicit Rig(const QString& kind) {
+        session.setSimTimeScale(0.005);
+        session.setPollInterval(0);
+        wf = std::make_unique<Workflow>(&session, dir.filePath("settings.ini"), dir.filePath("data"));
+        wf->setClock([this] { return clock; });
+        wf->setTickInterval(0);
+        wf->setRetryDelay(0);
+        const QJsonObject r = session.handle({{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}});
+        if (!r["ok"].toBool()) qWarning() << r;
+        session.waitIdle(30000);
+    }
+    QJsonObject h(QJsonObject r) {
+        const QJsonObject o = session.handle(r);
+        session.waitIdle(60000);
+        return o;
+    }
+    void advance(int s) { clock = clock.addSecs(s); }
+    QString folder() const { return wf->currentFolder(); }
+};
+
+class TestWorkflow : public QObject {
+    Q_OBJECT
+private slots:
+    // ---------------------------------------------------------------- naming, counter, log, export
+    void names() {
+        QCOMPARE(sanitizeSampleName("caffeine"), QStringLiteral("caffeine"));
+        QCOMPARE(sanitizeSampleName(" caffeine 2/3 "), QStringLiteral("caffeine_2-3"));
+        QCOMPARE(sanitizeSampleName("a:b*c?\"<>|"), QStringLiteral("a-bc"));
+        QCOMPARE(sanitizeSampleName(""), QStringLiteral("sample"));
+        QCOMPARE(sanitizeSampleName("../x"), QStringLiteral("x"));
+        QCOMPARE(sanitizeSampleName("CON"), QStringLiteral("CON_"));
+        QCOMPARE(operatorFolderName("Jöns Svensson"), QStringLiteral("jons-svensson"));
+        QCOMPARE(operatorFolderName("Guest"), QStringLiteral("guest"));
+        QCOMPARE(operatorFolderName("  "), QStringLiteral("guest"));
+        QCOMPARE(DataStore::numbered("caffeine", 4), QStringLiteral("caffeine_004"));
+        QCOMPARE(DataStore::numbered("x", 1234), QStringLiteral("x_1234"));
+    }
+
+    void counterContinuesAndNeverOverwrites() {
+        QTemporaryDir d;
+        const QString dir = d.path();
+        QCOMPARE(DataStore::nextNumber(dir, "caffeine"), 1);
+        touch(dir + "/caffeine_001.csv");
+        touch(dir + "/caffeine_007.jdx");
+        touch(dir + "/caffeine_extra_010.csv");   // another name
+        touch(dir + "/Caffeine_003_series.csv");   // case-insensitive, any suffix
+        touch(dir + "/caffeine2_050.csv");
+        QCOMPARE(DataStore::nextNumber(dir, "caffeine"), 8);
+        QCOMPARE(DataStore::nextNumber(dir, "caffeine2"), 51);
+        DataStore store(d.path());
+        Spectrum s;
+        s.x = {500, 400};
+        s.y = {0.1, 0.2};
+        DataStore::Saved a, b;
+        QString e;
+        QVERIFY2(store.saveMeasurement(dir, "caffeine", s, {{"k", 1}}, &a, &e), qPrintable(e));
+        QVERIFY(store.saveMeasurement(dir, "caffeine", s, {}, &b, &e));
+        QCOMPARE(a.name, QStringLiteral("caffeine_008"));
+        QCOMPARE(b.name, QStringLiteral("caffeine_009"));
+        for (const char* ext : {".csv", ".jdx", ".json"}) QVERIFY(QFile::exists(dir + "/caffeine_008" + ext));
+        const QJsonObject side = readJson(dir + "/caffeine_008.json");
+        QCOMPARE(side["k"].toInt(), 1);
+        QCOMPARE(side["name"].toString(), QStringLiteral("caffeine_008"));
+        QCOMPARE(side["files"].toArray().size(), 3);
+        // a stray sidecar with the next number is not overwritten either
+        touch(dir + "/caffeine_010.json");
+        DataStore::Saved c;
+        QVERIFY(store.saveMeasurement(dir, "caffeine", s, {}, &c, &e));
+        QCOMPARE(c.name, QStringLiteral("caffeine_011"));
+        // a sidecar-only record (a baseline kept in the instrument)
+        DataStore::Saved bl;
+        QVERIFY(store.saveMeasurement(dir, "blank_water", Spectrum(), {}, &bl, &e, false));
+        QVERIFY(QFile::exists(dir + "/blank_water_001.json"));
+        QVERIFY(!QFile::exists(dir + "/blank_water_001.csv"));
+        // reserving a number with a file of its own
+        DataStore::Saved r;
+        QVERIFY(store.reserve(dir, "caffeine", "_series.csv", &r, &e));
+        QCOMPARE(r.name, QStringLiteral("caffeine_012"));
+        QVERIFY(QFile::exists(dir + "/caffeine_012_series.csv"));
+    }
+
+    void dayLogAndExport() {
+        QTemporaryDir d;
+        DataStore store(d.path());
+        const QDate day(2026, 12, 1);
+        const QString f = store.folder(day, "Test Person");
+        QVERIFY(f.endsWith("/2026-12-01/test-person"));
+        Spectrum a, b;
+        a.x = {500, 450, 400};
+        a.y = {0.1, 0.5, 0.2};
+        b.x = {450, 400, 350};
+        b.y = {0.3, 0.4, 0.9};
+        DataStore::Saved sa, sb;
+        QString e;
+        QVERIFY(store.saveMeasurement(f, "x", a, {}, &sa, &e));
+        QVERIFY(store.saveMeasurement(f, "y", b, {}, &sb, &e));
+        QVERIFY(DataStore::appendLog(f, {{"time", "2026-12-01T10:00:00"}, {"name", "x_001"}, {"kind", "spectrum"},
+                                         {"file", "x_001.csv"}, {"note", "comma, and \"quotes\""}}, &e));
+        QVERIFY(DataStore::appendLog(f, {{"time", "2026-12-01T10:05:00"}, {"name", "blank_water_001"}, {"kind", "blank"},
+                                         {"file", "blank_water_001.json"}}, &e));
+        QVERIFY(DataStore::appendLog(f, {{"time", "2026-12-01T10:10:00"}, {"name", "y_001"}, {"kind", "spectrum"},
+                                         {"file", "y_001.csv"}, {"lambda_max_nm", 350.0}}, &e));
+        const QList<QJsonObject> rows = store.dayLog(day, "Test Person");
+        QCOMPARE(rows.size(), 3);
+        QCOMPARE(rows[0]["name"].toString(), QStringLiteral("y_001"));   // newest first
+        QCOMPARE(rows[0]["lambda_max_nm"].toDouble(), 350.0);
+        QCOMPARE(rows[2]["note"].toString(), QStringLiteral("comma, and \"quotes\""));
+        QCOMPARE(store.dayLog(day).size(), 3);   // all operators
+        QString path;
+        int cols = 0;
+        QVERIFY2(store.exportDay(day, "Test Person", &path, &cols, &e), qPrintable(e));
+        QCOMPARE(cols, 2);   // the blank is left out
+        QFile out(path);
+        QVERIFY(out.open(QIODevice::ReadOnly));
+        const QList<QByteArray> lines = out.readAll().trimmed().split('\n');
+        QCOMPARE(lines[0], QByteArray("wavelength_nm,x_001,y_001"));
+        QCOMPARE(lines.size(), 5);   // 350, 400, 450, 500
+        QCOMPARE(lines[1], QByteArray("350,,0.9"));
+        QCOMPARE(lines[4], QByteArray("500,0.1,"));
+        // a second export doesn't overwrite the first
+        QString path2;
+        QVERIFY(store.exportDay(day, "Test Person", &path2, &cols, &e));
+        QVERIFY(path2 != path);
+    }
+
+    // ---------------------------------------------------------------- blanks
+    void blankStaleness() {
+        const QDateTime t0(QDate(2026, 12, 1), QTime(9, 0));
+        ScanParams p;
+        p.startNm = 800;
+        p.endNm = 400;
+        p.stepNm = 1;
+        BlankInfo b;
+        QCOMPARE(blankStaleReason(b, "uv2101pc", p, t0, 60), QStringLiteral("no blank yet"));
+        b.valid = true;
+        b.name = "water";
+        b.time = t0;
+        b.instrument = "uv2101pc";
+        b.params = p;
+        QVERIFY(blankStaleReason(b, "uv2101pc", p, t0.addSecs(59 * 60), 60).isEmpty());
+        QVERIFY(blankStaleReason(b, "uv2101pc", p, t0.addSecs(61 * 60), 60).contains("older than 60 min"));
+        QVERIFY(blankStaleReason(b, "uv2101pc", p, t0.addSecs(600 * 60), 0).isEmpty());   // no age limit
+        QVERIFY(blankStaleReason(b, "lambda750", p, t0, 60).contains("another instrument"));
+        ScanParams q = p;
+        q.endNm = 200;
+        QCOMPARE(blankStaleReason(b, "uv2101pc", q, t0, 60), QStringLiteral("the range changed"));
+        q = p;
+        q.slitNm = 2;
+        QCOMPARE(blankStaleReason(b, "uv2101pc", q, t0, 60), QStringLiteral("the settings changed"));
+        q = p;
+        q.stepNm = 0.5;
+        QCOMPARE(blankStaleReason(b, "uv2101pc", q, t0, 60), QStringLiteral("the settings changed"));
+    }
+
+    // ---------------------------------------------------------------- series scheduling (pure)
+    void seriesSchedule() {
+        SeriesSchedule s;
+        s.start = QDateTime(QDate(2026, 12, 1), QTime(12, 0));
+        s.everyS = 30;
+        s.total = 5;
+        QCOMPARE(s.end(), s.start.addSecs(120));
+        int missed = -1;
+        QCOMPARE(s.slotNow(0, s.start.addSecs(-1)), -1);
+        QCOMPARE(s.slotNow(0, s.start, &missed), 0);
+        QCOMPARE(missed, 0);
+        QCOMPARE(s.slotNow(1, s.start.addSecs(29)), -1);
+        QCOMPARE(s.slotNow(1, s.start.addSecs(30)), 1);
+        QCOMPARE(s.slotNow(1, s.start.addSecs(95), &missed), 3);   // slots 1 and 2 were missed
+        QCOMPARE(missed, 2);
+        QCOMPARE(s.slotNow(4, s.start.addSecs(3600), &missed), 4);   // the last one is always measured
+        QCOMPARE(missed, 0);
+        QCOMPARE(s.slotNow(1, s.start.addSecs(3600), &missed), 4);
+        QCOMPARE(missed, 3);
+        QCOMPARE(s.slotNow(5, s.start.addSecs(3600)), -1);   // over
+
+        double v = 0;
+        QVERIFY(parseDuration("30 s", &v) && v == 30);
+        QVERIFY(parseDuration("2 h", &v) && v == 7200);
+        QVERIFY(parseDuration("5min", &v) && v == 300);
+        QVERIFY(parseDuration("1:30", &v) && v == 90);
+        QVERIFY(parseDuration("90", &v) && v == 90);
+        QVERIFY(parseDuration("0,5 h", &v) && v == 1800);
+        QVERIFY(!parseDuration("soon", &v));
+        QVector<double> wl;
+        QVERIFY(parseWavelengths("A at 273, 350 nm", &wl));
+        QCOMPARE(wl, (QVector<double>{273, 350}));
+        QVERIFY(!parseWavelengths("full scan", &wl));
+        const QDateTime now(QDate(2026, 12, 1), QTime(14, 0));
+        QDateTime t;
+        QVERIFY(parseStartTime("now", now, &t) && t == now);
+        QVERIFY(parseStartTime("15:30", now, &t) && t == QDateTime(QDate(2026, 12, 1), QTime(15, 30)));
+        QVERIFY(parseStartTime("09:00", now, &t) && t == QDateTime(QDate(2026, 12, 2), QTime(9, 0)));   // tomorrow
+        QVERIFY(!parseStartTime("whenever", now, &t));
+    }
+
+    // ---------------------------------------------------------------- settings
+    void settingsAndOperators() {
+        QTemporaryDir d;
+        {
+            QFile f(d.filePath("operators.txt"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("# names\nPerson One\n\nPerson Two\n");
+        }
+        WorkflowSettings s(d.filePath("settings.ini"));
+        QCOMPARE(s.operators(), (QStringList{"Guest", "Person One", "Person Two"}));
+        QCOMPARE(s.currentOperator(), QStringLiteral("Guest"));
+        QCOMPARE(s.nickname("lambda750"), QStringLiteral("Banshee"));
+        QCOMPARE(s.nickname("uv2101pc"), QStringLiteral("Frankie"));
+        QCOMPARE(s.blankMaxAgeMin(), 60);
+        s.setCurrentOperator("Someone New");
+        QVERIFY(s.operators().contains("Someone New"));
+        s.setNickname("uv2101pc", "Frank");
+        WorkflowSettings s2(d.filePath("settings.ini"));
+        QCOMPARE(s2.currentOperator(), QStringLiteral("Someone New"));
+        QCOMPARE(s2.nickname("uv2101pc"), QStringLiteral("Frank"));
+    }
+
+    void presets() {
+        Rig rig("uv2101pc");
+        QJsonObject r = rig.h({{"cmd", "preset_set"}, {"name", "dna"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(rig.session.params().startNm, 320.0);
+        QCOMPARE(rig.session.params().endNm, 230.0);
+        QCOMPARE(r["preset"].toString(), QStringLiteral("dna"));
+        r = rig.h({{"cmd", "preset_set"}, {"name", "sphere"}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY(r["error"].toString().contains("not yet recorded"));
+        r = rig.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 700}, {"end", 300}});
+        QVERIFY(r["ok"].toBool());
+        QCOMPARE(r["preset"].toString(), QStringLiteral("custom"));
+    }
+
+    // ---------------------------------------------------------------- measure, blank, autosave
+    void measureWithBlankPrompt() {
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        rig.h({{"cmd", "operator_set"}, {"name", "Test Person"}});
+        rig.h({{"cmd", "sample"}, {"name", "caffeine"}});
+        // without a blank, measure asks for one (or refuses, without prompts)
+        QJsonObject r = rig.h({{"cmd", "measure"}, {"prompt", false}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY(r["error"].toString().contains("blank"));
+        r = rig.h({{"cmd", "measure"}});
+        QVERIFY(r["ok"].toBool());
+        QCOMPARE(r["waiting"].toString(), QStringLiteral("blank"));
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("blank"));
+        r = rig.h({{"cmd", "continue"}, {"blank", "buffer"}});   // the blank is in
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(rig.wf->blank().valid);
+        QCOMPARE(rig.wf->blank().name, QStringLiteral("buffer"));
+        QVERIFY(rig.wf->blank().autoZeroed);   // UV-2101PC: auto zero with the blank in
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("sample"));
+        r = rig.h({{"cmd", "continue"}});   // the sample is in
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(!rig.wf->hasPrompt());
+        const QString f = rig.folder();
+        QVERIFY(f.endsWith("/2026-12-01/test-person"));
+        for (const char* ext : {".csv", ".jdx", ".json"}) QVERIFY2(QFile::exists(f + "/caffeine_001" + ext), ext);
+        QVERIFY(QFile::exists(f + "/blank_buffer_001.json"));
+        const QJsonObject side = readJson(f + "/caffeine_001.json");
+        QCOMPARE(side["operator"].toString(), QStringLiteral("Test Person"));
+        QCOMPARE(side["instrument"].toObject()["kind"].toString(), QStringLiteral("uv2101pc"));
+        QCOMPARE(side["instrument"].toObject()["nickname"].toString(), QStringLiteral("Frankie"));
+        QCOMPARE(side["blank"].toObject()["name"].toString(), QStringLiteral("buffer"));
+        QCOMPARE(side["software"].toString(), QStringLiteral("LibreUVVis " LIBREUVVIS_VERSION));
+        QVERIFY(side.contains("started") && side.contains("finished") && side.contains("params"));
+        QVERIFY(std::abs(side["lambda_max_nm"].toDouble() - 520) < 3);
+        // the blank is reused: the next measure starts right away
+        r = rig.h({{"cmd", "measure"}});
+        QVERIFY(r["started"].toBool());
+        QVERIFY(QFile::exists(f + "/caffeine_002.csv"));
+        QJsonObject wst = rig.session.state()["workflow"].toObject();
+        QCOMPARE(wst["next_name"].toString(), QStringLiteral("caffeine_003"));
+        QCOMPARE(wst["last_measurement"].toObject()["name"].toString(), QStringLiteral("caffeine_002"));
+        // the day log
+        r = rig.h({{"cmd", "log_today"}});
+        const QJsonArray e = r["entries"].toArray();
+        QCOMPARE(e.size(), 3);
+        QCOMPARE(e[0].toObject()["name"].toString(), QStringLiteral("caffeine_002"));
+        QCOMPARE(e[0].toObject()["blank"].toString(), QStringLiteral("buffer"));
+        QCOMPARE(e[2].toObject()["kind"].toString(), QStringLiteral("blank"));
+        // stale: an hour later, and after a range change
+        rig.advance(61 * 60);
+        r = rig.h({{"cmd", "measure"}});
+        QCOMPARE(r["waiting"].toString(), QStringLiteral("blank"));
+        QVERIFY(r["reason"].toString().contains("older"));
+        rig.h({{"cmd", "cancel"}});
+        QVERIFY(!rig.wf->hasPrompt());
+        rig.h({{"cmd", "blank"}});   // measure a new blank now
+        QVERIFY(rig.wf->blankReason().isEmpty());
+        rig.h({{"cmd", "preset_set"}, {"name", "uvvis"}});
+        QCOMPARE(rig.wf->blankReason(), QStringLiteral("the range changed"));
+        // one sheet
+        r = rig.h({{"cmd", "export_day"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(r["spectra"].toInt(), 2);
+    }
+
+    void lambdaMeasureAndRead() {
+        Rig rig("lambda750");
+        rig.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 700}, {"end", 400}, {"step", 2}});
+        QJsonObject r = rig.h({{"cmd", "blank"}, {"name", "water"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(QFile::exists(rig.folder() + "/blank_water_001.csv"));   // the background scan (raw)
+        QVERIFY(!rig.wf->blank().autoZeroed);
+        rig.h({{"cmd", "sample"}, {"name", "dye"}});
+        r = rig.h({{"cmd", "measure"}});
+        QVERIFY(r["started"].toBool());
+        const QJsonObject side = readJson(rig.folder() + "/dye_001.json");
+        QCOMPARE(side["ordinate"].toString(), QStringLiteral("A"));   // A from the blank
+        QVERIFY(side["auto_zero_before"].toBool());                   // Lambda: 0 %T before each scan
+        QVERIFY(std::abs(side["lambda_max_nm"].toDouble() - 520) < 4);
+        // single wavelengths and their ratio
+        r = rig.h({{"cmd", "read"}, {"nm", "520, 600"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        const QJsonArray rd = rig.session.readings();
+        QCOMPARE(rd.size(), 2);
+        QVERIFY(std::abs(rd[0].toObject()["A"].toDouble() - 0.62) < 0.05);
+        const QJsonObject rs = readJson(rig.folder() + "/dye_002.json");
+        QVERIFY(rs["ratio"].toDouble() > 5);
+        // outside the blank: a new blank is asked for
+        r = rig.h({{"cmd", "read"}, {"nm", 300}, {"prompt", false}});
+        QVERIFY(!r["ok"].toBool());
+    }
+
+    // ---------------------------------------------------------------- time series with a fake clock
+    void seriesWithFakeClock() {
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        rig.h({{"cmd", "blank"}});
+        QJsonObject r = rig.h({{"cmd", "series_start"}, {"every", "30 s"}, {"count", 5}, {"wavelengths", "520"},
+                               {"name", "kin"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(rig.wf->series().running);
+        // measuring between points is refused
+        QVERIFY(!rig.session.handle({{"cmd", "measure"}})["ok"].toBool());
+        const QString file = rig.wf->series().file;
+        QVERIFY(file.endsWith("/kin_001_series.csv"));
+        rig.wf->tick();   // slot 0 is due now
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().points, 1);
+        rig.advance(10);
+        rig.wf->tick();   // not yet
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().points, 1);
+        rig.advance(20);
+        rig.wf->tick();
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().points, 2);
+        QCOMPARE(rig.wf->series().next, 2);
+        r = rig.h({{"cmd", "series_status"}});
+        QCOMPARE(r["series"].toObject()["done"].toInt(), 2);
+        QCOMPARE(r["series"].toObject()["next_in_s"].toInt(), 30);
+        // the program was busy for a while: slots 2 and 3 pass, slot 4 (the last) is measured
+        rig.advance(95);
+        rig.wf->tick();
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().missed, 2);
+        QCOMPARE(rig.wf->series().points, 3);
+        QVERIFY(!rig.wf->series().running);
+        QCOMPARE(dataRows(file), 3);
+        const QJsonObject side = readJson(file.left(file.size() - 11) + ".json");
+        QCOMPARE(side["points"].toInt(), 3);
+        QCOMPARE(side["end_reason"].toString(), QStringLiteral("done"));
+        // A at 520 nm, as a series of readings
+        QVERIFY(std::abs(rig.wf->series().data[0].values[0] - 0.85) < 0.05);
+        QVERIFY(!rig.session.handle({{"cmd", "series_stop"}})["ok"].toBool());
+    }
+
+    void seriesFullScansAndStop() {
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 600}, {"end", 450}});
+        rig.h({{"cmd", "blank"}});
+        QJsonObject r = rig.h({{"cmd", "series_start"}, {"every", 60}, {"for", "10 min"}, {"scan", true},
+                               {"wavelengths", QJsonArray{520}}, {"name", "kin"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(rig.wf->series().schedule.total, 10);
+        rig.wf->tick();
+        rig.session.waitIdle(30000);
+        rig.advance(60);
+        rig.wf->tick();
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().points, 2);
+        QVERIFY(QFile::exists(rig.folder() + "/kin_001_t0001_001.csv"));
+        QVERIFY(QFile::exists(rig.folder() + "/kin_001_t0002_001.csv"));
+        r = rig.h({{"cmd", "series_stop"}});
+        QVERIFY(r["ok"].toBool());
+        QVERIFY(!rig.wf->series().running);
+        QCOMPARE(dataRows(rig.wf->series().file), 2);
+        // a wavelength outside the range is refused
+        r = rig.h({{"cmd", "series_start"}, {"every", 60}, {"count", 3}, {"wavelengths", "300"}});
+        QVERIFY(!r["ok"].toBool());
+    }
+
+    void seriesSurvivesDroppedConnection() {
+        Rig rig("lambda750");
+        rig.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 600}, {"end", 450}, {"step", 5}});
+        rig.h({{"cmd", "blank"}});
+        QJsonObject r = rig.h({{"cmd", "series_start"}, {"every", 10}, {"count", 4}, {"wavelengths", "520"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        rig.wf->tick();
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().points, 1);
+        // the cable is pulled
+        QVERIFY(rig.session.handle({{"cmd", "sim"}, {"key", "unplugged"}, {"value", true}})["ok"].toBool());
+        rig.advance(10);
+        rig.wf->tick();
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().points, 1);
+        QCOMPARE(rig.wf->series().failures, 1);
+        QVERIFY(!rig.wf->series().lastError.isEmpty());
+        QVERIFY(rig.wf->series().running);   // it goes on
+        rig.wf->tick();   // reconnect (a fresh simulator: plugged in again)
+        rig.session.waitIdle(30000);
+        QVERIFY(rig.session.isConnected());
+        rig.wf->tick();   // the same slot again
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().points, 2);
+        QCOMPARE(rig.wf->series().failures, 0);
+        rig.advance(10);
+        rig.wf->tick();
+        rig.session.waitIdle(30000);
+        rig.advance(10);
+        rig.wf->tick();
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().points, 4);
+        QVERIFY(!rig.wf->series().running);
+        // the log records the reconnect
+        bool reconnected = false;
+        for (const auto& e : rig.session.log()->tail(5000)) reconnected = reconnected || e.text.contains("reconnecting");
+        QVERIFY(reconnected);
+    }
+
+    // ---------------------------------------------------------------- the queue
+    void queueStateMachine() {
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        QJsonObject r = rig.h({{"cmd", "queue_set"}, {"text", "a\nb\tc"}});
+        QCOMPARE(r["queue"].toObject()["items"].toArray().size(), 3);
+        r = rig.h({{"cmd", "queue_run"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(rig.wf->queueRunning());
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("blank"));   // no blank yet: that first
+        QVERIFY(!rig.session.handle({{"cmd", "measure"}})["ok"].toBool());
+        rig.h({{"cmd", "queue_next"}});
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("queue"));
+        QCOMPARE(rig.wf->prompt().sample, QStringLiteral("a"));
+        QCOMPARE(rig.wf->queue()[0].status, QStringLiteral("insert cuvette, press Enter"));
+        QCOMPARE(rig.wf->queue()[1].status, QStringLiteral("waiting"));
+        rig.h({{"cmd", "next"}});
+        QCOMPARE(rig.wf->queue()[0].status, QStringLiteral("done"));
+        QCOMPARE(rig.wf->queue()[0].file, QStringLiteral("a_001"));
+        QCOMPARE(rig.wf->prompt().sample, QStringLiteral("b"));
+        r = rig.h({{"cmd", "queue_skip"}});
+        QVERIFY(r["ok"].toBool());
+        QCOMPARE(rig.wf->queue()[1].status, QStringLiteral("skipped"));
+        QCOMPARE(rig.wf->prompt().sample, QStringLiteral("c"));
+        // the cable is pulled before c: it fails, the program reconnects and asks again
+        rig.session.handle({{"cmd", "sim"}, {"key", "unplugged"}, {"value", true}});
+        rig.h({{"cmd", "continue"}});
+        QVERIFY(rig.wf->queue()[2].status.startsWith("failed"));
+        QVERIFY(rig.session.isConnected());
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("queue"));
+        QVERIFY(rig.wf->prompt().text.contains("try again"));
+        rig.h({{"cmd", "continue"}});
+        QCOMPARE(rig.wf->queue()[2].status, QStringLiteral("done"));
+        QVERIFY(!rig.wf->queueRunning());
+        QVERIFY(!rig.wf->hasPrompt());
+        QVERIFY(QFile::exists(rig.folder() + "/a_001.csv"));
+        QVERIFY(QFile::exists(rig.folder() + "/c_001.csv"));
+        QVERIFY(!QFile::exists(rig.folder() + "/b_001.csv"));
+        // statuses are kept for unchanged names; run again does only what is left
+        r = rig.h({{"cmd", "queue_set"}, {"names", QJsonArray{"a", "b", "c", "d"}}});
+        QCOMPARE(rig.wf->queue()[0].status, QStringLiteral("done"));
+        QCOMPARE(rig.wf->queue()[3].status, QStringLiteral("waiting"));
+        rig.h({{"cmd", "queue_run"}});
+        QCOMPARE(rig.wf->prompt().sample, QStringLiteral("d"));
+        rig.h({{"cmd", "cancel"}});
+        QVERIFY(!rig.wf->queueRunning());
+        QCOMPARE(rig.wf->queue()[3].status, QStringLiteral("waiting"));
+        // an hour later the blank is stale: the queue asks for it before the next sample
+        rig.advance(3 * 3600);
+        rig.h({{"cmd", "queue_run"}});
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("blank"));
+    }
+
+    // ---------------------------------------------------------------- the local API and the command line
+    void apiAndCli() {
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        ApiServer api(&rig.session);
+        QString e;
+        const QString name = "libreuvvis-test-wf-" + QString::number(QCoreApplication::applicationPid());
+        QVERIFY2(api.listen(name, &e), qPrintable(e));
+        QJsonObject r = runCli({"--server", name, "blank", "--name", "water"});
+        QVERIFY2(r["ok"].toBool(), qPrintable(QJsonDocument(r).toJson()));
+        // measure waits for the whole procedure (scan and autosave), not just the first job
+        r = runCli({"--server", name, "measure", "--name", "remote"});
+        QVERIFY2(r["ok"].toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QCOMPARE(r["job"].toString(), QStringLiteral("measure"));
+        QVERIFY(QFile::exists(rig.folder() + "/remote_001.csv"));
+        r = runCli({"--server", name, "log", "today"});
+        QVERIFY(r["ok"].toBool());
+        QCOMPARE(r["entries"].toArray().size(), 2);
+        r = runCli({"--server", name, "operator", "set", "--name", "Agent Test"});
+        QCOMPARE(r["operator"].toString(), QStringLiteral("Agent Test"));
+        r = runCli({"--server", name, "queue", "set", "--text", "x,y"});
+        QCOMPARE(r["queue"].toObject()["items"].toArray().size(), 2);
+        r = runCli({"--server", name, "series", "status"});
+        QVERIFY(r["ok"].toBool());
+        QVERIFY(!r["series"].toObject()["running"].toBool());
+        r = runCli({"--server", name, "help"});
+        // the CLI in-process: a batch with its own settings and data folder
+        QTemporaryDir d;
+        QFile b(d.filePath("steps.json"));
+        QVERIFY(b.open(QIODevice::WriteOnly));
+        b.write(R"([{"cmd":"connect","instrument":"uv2101pc","port":"sim"},{"cmd":"preset_set","name":"vis"},
+                    {"cmd":"blank"},{"cmd":"measure","name":"cli"},{"cmd":"export_day"}])");
+        b.close();
+        r = runCli({"batch", d.filePath("steps.json"), "--time-scale", "0.005", "--settings", d.filePath("s.ini"),
+                    "--data-root", d.filePath("data")});
+        QVERIFY2(r["ok"].toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QVERIFY(r["path"].toString().endsWith("_all_spectra.csv"));
+        QVERIFY(QFile::exists(QFileInfo(r["path"].toString()).absolutePath() + "/cli_001.csv"));
+    }
+};
+
+QTEST_MAIN(TestWorkflow)
+#include "test_workflow.moc"

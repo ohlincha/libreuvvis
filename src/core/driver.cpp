@@ -62,6 +62,7 @@ QJsonObject Capabilities::toJson() const {
     o["auto_zero"] = autoZero;
     o["baseline"] = baseline;
     o["baseline_kind"] = baselineKind;
+    o["auto_zero_kind"] = autoZeroKind;
     o["goto"] = gotoWavelength;
     o["stop_scan"] = stopScan;
     o["scan_ordinate"] = scanOrdinate;

@@ -5,6 +5,7 @@
 #include <QElapsedTimer>
 #include <QJsonValue>
 #include <QString>
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -97,6 +98,10 @@ protected:
     void send(const QByteArray& bytes, double delay = 0);
     double now() const;   // simulated seconds since start
     bool m_sample = false;
+    // How much of the sample is "there": 1, or with the kinetics option (time constant τ, simulated s) rising as
+    // 1 - exp(-t/τ) from when it was set. Simulator only, for demos of time series.
+    double sampleAmount() const;
+    double m_kineticsTau = 0, m_kineticsT0 = 0;
 
 private:
     struct Pending { double due; QByteArray bytes; };
@@ -117,6 +122,9 @@ public:
     bool isSimulated() const override { return true; }
     bool isDryRun() const override { return m_dryRun; }
     Simulator* simulator() const { return m_sim.get(); }
+    // Simulates a pulled cable: writes fail and nothing arrives (tests of dropped connections).
+    void setUnplugged(bool on) { m_unplugged = on; }
+    bool unplugged() const { return m_unplugged; }
 
 protected:
     bool writeRaw(const QByteArray& bytes) override;
@@ -126,6 +134,7 @@ private:
     std::unique_ptr<Simulator> m_sim;
     bool m_dryRun;
     bool m_open = false;
+    std::atomic_bool m_unplugged{false};
 };
 
 }  // namespace uvvis

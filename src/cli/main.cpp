@@ -9,6 +9,7 @@
 #include "core/recording.h"
 #include "core/session.h"
 #include "core/spectrum.h"
+#include "core/workflow.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -55,10 +56,16 @@ UNTESTED ON REAL HARDWARE. Output: one JSON object per line.
   check-recording PATH --instrument K [--swap] [--compare FILE.SPC] [--save-scans DIR]
                                check recorded traffic (LibreTap/Tick session or a LibreUVVis log) with the
                                parsers and the allowlist; lists the scans in it
-  serve [--name N] [--log-dir D] [--time-scale X]
+  serve [--name N] [--log-dir D] [--time-scale X] [--settings FILE] [--data-root DIR]
                                a headless session on a local socket (as the GUI has)
   simulate --instrument K [--time-scale X]
                                (Linux/macOS) a simulated instrument behind a pseudo-terminal; prints its path
+
+Measuring (autosaved to ~/LibreUVVis/<date>/<operator>/<name>_NNN.csv, with a day log):
+  measure --name caffeine      blank --name water        read --nm 260,280
+  series start --every 30s --for 2h --wavelengths 273,350 [--start 15:30]   series stop|status
+  queue set --text "a,b,c"     queue run     queue next    queue status
+  log today     operator set --name NAME     preset set --name vis|uvvis|dna     export day
 
 Session commands (state, connect, set, scan, baseline, autozero, goto, stop, wait, spectrum, save, open, log,
 plan, sim, ...; "help" lists them) run
@@ -105,12 +112,21 @@ static QJsonObject parseArgs(const QStringList& a, int from, QStringList* positi
     return o;
 }
 
-static const QSet<QString> kJobs = {"connect", "scan", "baseline", "autozero", "goto"};
+static const QSet<QString> kJobs = {"connect", "scan", "baseline", "autozero", "goto", "read_at", "reconnect",
+                                    "measure", "blank", "read", "continue", "next", "queue_next"};
+
+// The measuring workflow (autosave, blanks, series, queue) on a session; --settings FILE and --data-root DIR
+// choose where its settings and data go (default: the program's settings, ~/LibreUVVis).
+static std::unique_ptr<Workflow> attachWorkflow(Session* s, const QJsonObject& args) {
+    auto w = std::make_unique<Workflow>(s, args["settings"].toString(), args["data_root"].toString());
+    return w;
+}
 
 // ---- local session: connect if asked, run the command, wait, save
 static int runLocal(const QString& cmd, QJsonObject args) {
     Session s;
     s.setPollInterval(0);
+    auto wf = attachWorkflow(&s, args);
     if (args.contains("time_scale")) s.setSimTimeScale(args["time_scale"].toDouble(1));
     if (args.contains("log_dir")) s.setLogDir(args["log_dir"].toString());
     if (args.contains("log_file")) s.handle({{"cmd", "log_file"}, {"path", args["log_file"]}});
@@ -193,9 +209,11 @@ static int runBatch(const QString& file, const QString& server, bool remote, con
     const QJsonDocument d = QJsonDocument::fromJson(f.readAll());
     if (!d.isArray()) return fail("batch: a JSON array of {\"cmd\": ...} objects");
     std::unique_ptr<Session> s;
+    std::unique_ptr<Workflow> wf;
     if (!remote) {
         s = std::make_unique<Session>();
         s->setPollInterval(0);
+        wf = attachWorkflow(s.get(), opts);
         if (opts.contains("time_scale")) s->setSimTimeScale(opts["time_scale"].toDouble(1));
     }
     int rc = 0;
@@ -222,6 +240,7 @@ static int runBatch(const QString& file, const QString& server, bool remote, con
         }
     }
     if (s && s->isConnected()) s->handle({{"cmd", "disconnect"}});
+    wf.reset();
     return rc;
 }
 
@@ -321,7 +340,15 @@ int main(int argc, char** argv) {
         print({{"ok", true}, {"version", LIBREUVVIS_VERSION}});
         return 0;
     }
-    const QString cmd = a[0];
+    QString cmd = a[0];
+    // two words: "series start", "queue next", "log today", "operator set", "preset set", "export day"
+    static const QSet<QString> two = {"series_start", "series_stop", "series_status", "queue_set", "queue_run",
+                                      "queue_next", "queue_status", "queue_skip", "log_today", "operator_set",
+                                      "preset_set", "export_day", "sample_set"};
+    if (a.size() > 1 && two.contains(cmd + "_" + a[1])) {
+        cmd += "_" + a[1];
+        a.removeAt(1);
+    }
     QStringList pos;
     const QJsonObject args = parseArgs(a, 1, &pos);
 
@@ -357,6 +384,7 @@ int main(int argc, char** argv) {
     }
     if (cmd == "serve") {
         Session s;
+        auto wf = attachWorkflow(&s, args);
         if (args.contains("time_scale")) s.setSimTimeScale(args["time_scale"].toDouble(1));
         QString logDir = args["log_dir"].toString();
         if (logDir.isEmpty())

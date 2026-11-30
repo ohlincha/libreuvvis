@@ -124,6 +124,7 @@ Capabilities LambdaDriver::capabilities() const {
     c.slit = true;
     c.integration = true;
     c.autoZero = true;
+    c.autoZeroKind = "dark";
     c.baseline = true;
     c.baselineKind = "pc";
     c.gotoWavelength = true;
@@ -411,7 +412,7 @@ double LambdaSimulator::energyAt(double nm, bool withSample) const {
     double e = 0.22 * std::exp(-std::pow((nm - 700) / 500, 2)) * (1 - std::exp(-(nm - 240) / 25));
     if (nm < 240) e = 0;
     if (withSample)
-        e *= std::pow(10.0, -(0.6 * std::exp(-0.5 * std::pow((nm - 520) / 30, 2)) +
+        e *= std::pow(10.0, -(sampleAmount() * 0.6 * std::exp(-0.5 * std::pow((nm - 520) / 30, 2)) +
                               0.25 * std::exp(-0.5 * std::pow((nm - 970) / 35, 2)) + 0.02));
     return e;
 }
