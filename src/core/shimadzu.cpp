@@ -322,7 +322,7 @@ bool ShimadzuDriver::status(InstrumentStatus* st, QString* error) {
     st->phase = QString::fromLatin1(a);
     st->ready = (a == "?0");
     if (!m_selfTest.isEmpty()) st->extra["self_test"] = selfTestStep(m_selfTest.toLatin1());   // ?0 throughout the recording, while idle (inferred: ready)
-    st->activity = st->ready ? "idle" : "status " + QString::fromLatin1(a.mid(1));
+    st->activity = st->ready ? QStringLiteral("idle") : "status " + QString::fromLatin1(a.mid(1));
     if (!query("R", &a, error)) return false;
     qint32 v;
     if (a.startsWith('R') && parseSigned24(a.mid(1), &v)) {

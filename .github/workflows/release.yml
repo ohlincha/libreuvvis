@@ -26,7 +26,7 @@ jobs:
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git cmake ninja-build g++ dpkg-dev file \
-            qt6-base-dev libqt6serialport6-dev libgl1-mesa-dev
+            qt6-base-dev libgl1-mesa-dev && (apt-get install -y -qq qt6-serialport-dev || apt-get install -y -qq libqt6serialport6-dev)
       - uses: actions/checkout@v4
       - name: Version
         run: |
