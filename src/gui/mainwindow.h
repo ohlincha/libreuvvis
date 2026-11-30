@@ -19,6 +19,10 @@ class QDoubleSpinBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
+class QSpinBox;
+class QRadioButton;
+class QTimeEdit;
+class QComboBox;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
@@ -116,7 +120,14 @@ private:
     QJsonObject m_currentRow;
 
     // series
-    QLineEdit *m_every = nullptr, *m_for = nullptr, *m_what = nullptr, *m_when = nullptr;
+    QSpinBox *m_everyN = nullptr, *m_forN = nullptr;
+    QComboBox *m_everyUnit = nullptr, *m_forUnit = nullptr;
+    QRadioButton *m_whatScan = nullptr, *m_whatWl = nullptr, *m_whenNow = nullptr, *m_whenAt = nullptr;
+    QLineEdit* m_wavelengths = nullptr;
+    QTimeEdit* m_atTime = nullptr;
+    QLabel* m_seriesSummary = nullptr;
+    QWidget* m_seriesForm = nullptr;
+    void updateSeriesSummary();
     QLabel *m_seriesStatus = nullptr, *m_seriesTiming = nullptr, *m_seriesLegend = nullptr;
     SeriesPlot* m_seriesPlot = nullptr;
     int m_seriesShownPoints = -1;
