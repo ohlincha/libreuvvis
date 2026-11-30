@@ -67,6 +67,12 @@ changeover wavelengths `H0e10` / `K206c` (360.0 / 830.0 nm) - the same Advanced 
 auto zero `X`, baseline `M`. Scan speed and ordinate were not isolated. Plan: one setting at a time on the
 instrument with Tick recording, then add it here.
 
+## How to capture the rest
+
+The vendor software sends nothing when a value is typed: it stages the method and applies it at the start of a run
+(seen for the slit, 30 November 09:29). So each setting to be identified needs a change **followed by a short scan**
+(a few nm is enough), not just an edit. Budget a minute per setting.
+
 ## Still to pull out of the recordings
 
 - The Filter "Settings..." dialog, the Accessory page and the Processing/Results/Output pages were never opened
