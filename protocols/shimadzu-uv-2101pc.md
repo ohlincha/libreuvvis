@@ -124,7 +124,7 @@ then the idle loop.
 | 1 | `V2` | – | unknown |
 | 1 | `S5`, `H0e10`, `K206c`, `(0`, `#01`, `&0` | – | setup (section 6) |
 | 1 | `L1F400FA04` | `L` frames | **sample scan 800.0 → 400.0 nm** (section 7) |
-| 1 | `X` | – (EOT after 2.4 s) | inferred: **auto zero** (section 8) |
+| 1 | `X` | – (EOT after 2.4 s) | **auto zero** (section 8; from the screen and the R values) |
 | 1 | `M1F400FA0` | `M` frames | **baseline scan** 800.0 → 400.0 nm (section 8) |
 | 1 | `U` | `U4000` | sent after the baseline; ends it (inferred) |
 
@@ -178,10 +178,10 @@ PC:  U  ->  U4000
   while the `M` frames arrive. The instrument reports only positions and keeps the baseline itself; the `R` values
   afterwards sit around zero. `U` → `U4000` follows the baseline (meaning of `U4000` unknown). Inferred from the
   screen.
-- `X`: at the moment `X` was sent, the mouse pointer was on the **Auto Zero** button and the button took the focus
-  (screen tiles); the Baseline button was clicked about 5 s later, after `X` had finished. So `X` is read as
-  **auto zero** (inferred). Another reading of the same session is that `X` belongs to the baseline sequence; one
-  recording with Auto Zero pressed on its own would settle it.
+- `X` is **auto zero** (from the screen and the traffic): the mouse pointer is on the Auto Zero button at 377.9 s,
+  `X` goes out at 378.2 s, and the instrument's own `R` value drops right after it from `0000B3` (+0.0027 A) to −39
+  (−0.0006 A), the display from 0.004 A to −0.001 A. The zeroing happens in the instrument, not in the PC. Baseline is
+  a separate button pressed about 6 s later (display: "Slewing - Stand By", then the position reports).
 
 ## 9. The vendor's files (.SPC)
 
