@@ -1,0 +1,131 @@
+#pragma once
+// Byte transports for the drivers: a real serial port, or an instrument simulator. Blocking API, used from the
+// session's worker thread only. Every byte goes through the traffic log.
+#include <QByteArray>
+#include <QElapsedTimer>
+#include <QJsonValue>
+#include <QString>
+#include <memory>
+#include <vector>
+
+class QSerialPort;
+
+namespace uvvis {
+
+class TrafficLog;
+
+struct SerialSettings {
+    int baud = 9600;
+    int dataBits = 8;
+    char parity = 'N';     // 'N', 'O', 'E'
+    int stopBits = 1;
+    bool rts = true;
+    bool dtr = true;
+    bool xonxoff = false;  // software flow control (the Lambda's vendor program enables it; never exercised)
+    QString describe() const;   // "9600 8N1, RTS DTR on"
+};
+
+class Transport {
+public:
+    virtual ~Transport() = default;
+    virtual bool open(QString* error) = 0;
+    virtual void close() = 0;
+    virtual bool isOpen() const = 0;
+    virtual QString describe() const = 0;
+    virtual bool isSimulated() const { return false; }
+    virtual bool isDryRun() const { return false; }
+
+    void setLog(TrafficLog* log) { m_log = log; }
+    TrafficLog* log() const { return m_log; }
+
+    bool send(const QByteArray& bytes);         // logged as "out"
+    QByteArray receive(int timeoutMs);          // waits up to timeoutMs for some bytes; logged as "in"
+    void note(const QString& text);
+
+protected:
+    virtual bool writeRaw(const QByteArray& bytes) = 0;
+    virtual QByteArray readRaw(int timeoutMs) = 0;
+
+private:
+    TrafficLog* m_log = nullptr;
+};
+
+class SerialTransport : public Transport {
+public:
+    SerialTransport(const QString& portName, const SerialSettings& settings);
+    ~SerialTransport() override;
+    bool open(QString* error) override;
+    void close() override;
+    bool isOpen() const override;
+    QString describe() const override;
+
+protected:
+    bool writeRaw(const QByteArray& bytes) override;
+    QByteArray readRaw(int timeoutMs) override;
+
+private:
+    QString m_portName;
+    SerialSettings m_settings;
+    std::unique_ptr<QSerialPort> m_port;
+};
+
+// ---- simulators
+
+// Base class of the instrument simulators. They answer as the instruments did in the recordings, with the recorded
+// timing (scaled by timeScale: 1 = real time, 0.01 = a hundred times faster). The simulated clock is
+// elapsed real time / timeScale.
+class Simulator {
+public:
+    virtual ~Simulator() = default;
+    virtual QString kind() const = 0;
+    void setTimeScale(double s) { m_scale = s > 0 ? s : 1e-6; }
+    double timeScale() const { return m_scale; }
+
+    void feed(const QByteArray& fromPc);   // bytes the PC sent
+    QByteArray takeDue();                   // bytes the instrument has sent by now
+    int msUntilNext() const;                // real ms until the next scheduled bytes, -1 if none
+    QByteArray take(int timeoutMs);         // blocking: waits until something is due or the timeout
+
+    // Simulation controls (not part of any protocol): e.g. "sample" true/false puts a sample in the beam.
+    virtual bool setOption(const QString& key, const QJsonValue& value, QString* error);
+    virtual QJsonValue option(const QString& key) const;
+    QByteArray received() const { return m_received; }   // everything the PC sent (for tests)
+
+protected:
+    virtual void onBytes(const QByteArray& bytes) = 0;
+    // Schedules bytes `delay` simulated seconds after the previously scheduled output (or now, if later).
+    void send(const QByteArray& bytes, double delay = 0);
+    double now() const;   // simulated seconds since start
+    bool m_sample = false;
+
+private:
+    struct Pending { double due; QByteArray bytes; };
+    std::vector<Pending> m_queue;
+    double m_lastDue = 0;
+    double m_scale = 1.0;
+    QElapsedTimer m_clock;
+    QByteArray m_received;
+};
+
+class SimTransport : public Transport {
+public:
+    SimTransport(std::unique_ptr<Simulator> sim, bool dryRun);
+    bool open(QString* error) override;
+    void close() override { m_open = false; }
+    bool isOpen() const override { return m_open; }
+    QString describe() const override;
+    bool isSimulated() const override { return true; }
+    bool isDryRun() const override { return m_dryRun; }
+    Simulator* simulator() const { return m_sim.get(); }
+
+protected:
+    bool writeRaw(const QByteArray& bytes) override;
+    QByteArray readRaw(int timeoutMs) override;
+
+private:
+    std::unique_ptr<Simulator> m_sim;
+    bool m_dryRun;
+    bool m_open = false;
+};
+
+}  // namespace uvvis

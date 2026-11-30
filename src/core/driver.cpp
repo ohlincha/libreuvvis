@@ -1,0 +1,112 @@
+#include "core/driver.h"
+
+#include "core/lambda.h"
+#include "core/shimadzu.h"
+
+#include <QJsonArray>
+
+namespace uvvis {
+
+static QJsonValue num(double v) { return std::isfinite(v) ? QJsonValue(v) : QJsonValue(); }
+
+QJsonObject ScanParams::toJson() const {
+    QJsonObject o;
+    o["start"] = startNm;
+    o["end"] = endNm;
+    o["step"] = num(stepNm);
+    o["slit"] = num(slitNm);
+    o["integration"] = num(integrationS);
+    return o;
+}
+
+ScanParams ScanParams::fromJson(const QJsonObject& o, const ScanParams& base) {
+    ScanParams p = base;
+    auto get = [&o](const char* k, double& v) {
+        if (!o.contains(k)) return;
+        const QJsonValue j = o[k];
+        if (j.isNull() || (j.isString() && (j.toString() == "" || j.toString() == "none" || j.toString() == "null")))
+            v = NAN;
+        else if (j.isString())
+            v = j.toString().toDouble();
+        else
+            v = j.toDouble();
+    };
+    get("start", p.startNm);
+    get("end", p.endNm);
+    get("step", p.stepNm);
+    get("slit", p.slitNm);
+    get("integration", p.integrationS);
+    return p;
+}
+
+QJsonObject InstrumentStatus::toJson() const {
+    QJsonObject o;
+    o["ready"] = ready;
+    o["phase"] = phase;
+    o["activity"] = activity;
+    o["wavelength_nm"] = num(wavelengthNm);
+    o["reading"] = num(reading);
+    o["reading_ordinate"] = readingOrdinate;
+    o["slit_nm"] = num(slitNm);
+    if (!extra.isEmpty()) o["extra"] = extra;
+    return o;
+}
+
+QJsonObject Capabilities::toJson() const {
+    QJsonObject o;
+    o["min_nm"] = minNm;
+    o["max_nm"] = maxNm;
+    o["step"] = step;
+    o["slit"] = slit;
+    o["integration"] = integration;
+    o["auto_zero"] = autoZero;
+    o["baseline"] = baseline;
+    o["baseline_kind"] = baselineKind;
+    o["goto"] = gotoWavelength;
+    o["stop_scan"] = stopScan;
+    o["scan_ordinate"] = scanOrdinate;
+    o["notes"] = QJsonArray::fromStringList(notes);
+    return o;
+}
+
+bool Driver::autoZero(QString* error) {
+    if (error) *error = QStringLiteral("%1: no known auto-zero command").arg(displayName());
+    return false;
+}
+
+bool Driver::baseline(const ScanParams&, const ProgressFn&, const std::atomic_bool&, QString* error) {
+    if (error) *error = QStringLiteral("%1: no known baseline command").arg(displayName());
+    return false;
+}
+
+bool Driver::gotoWavelength(double, QString* error) {
+    if (error) *error = QStringLiteral("%1: no known go-to-wavelength command").arg(displayName());
+    return false;
+}
+
+QStringList driverKinds() { return {QStringLiteral("lambda750"), QStringLiteral("uv2101pc")}; }
+
+QString normalizeKind(const QString& k0) {
+    const QString k = k0.toLower().remove('-').remove('_').remove(' ');
+    if (k == "lambda750" || k == "lambda900" || k == "lambda" || k == "pe750" || k == "perkinelmer" || k == "pe")
+        return QStringLiteral("lambda750");
+    if (k == "uv2101pc" || k == "uv2101" || k == "uv2100" || k == "shimadzu" || k == "uv2101pc")
+        return QStringLiteral("uv2101pc");
+    return {};
+}
+
+std::unique_ptr<Driver> makeDriver(const QString& kind) {
+    const QString k = normalizeKind(kind);
+    if (k == "lambda750") return std::make_unique<LambdaDriver>();
+    if (k == "uv2101pc") return std::make_unique<ShimadzuDriver>();
+    return nullptr;
+}
+
+std::unique_ptr<Simulator> makeSimulator(const QString& kind) {
+    const QString k = normalizeKind(kind);
+    if (k == "lambda750") return std::make_unique<LambdaSimulator>();
+    if (k == "uv2101pc") return std::make_unique<ShimadzuSimulator>();
+    return nullptr;
+}
+
+}  // namespace uvvis

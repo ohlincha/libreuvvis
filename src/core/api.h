@@ -1,0 +1,52 @@
+#pragma once
+// The local API: a Session served over a local socket (QLocalServer: a Unix socket, or a named pipe on Windows), so
+// an agent can drive and watch the same session the operator sees in the GUI (or a headless `LibreUVVisCLI serve`).
+// Protocol: one JSON object per line each way. Request {"cmd": ..., ...}; response {"ok": ..., ...}.
+// A job command with "wait": true, and the "wait" command, are answered when the job has finished.
+#include <QJsonObject>
+#include <QList>
+#include <QObject>
+#include <QString>
+
+class QLocalServer;
+class QLocalSocket;
+
+namespace uvvis {
+
+class Session;
+
+QString defaultServerName();   // "libreuvvis-<user>"
+
+class ApiServer : public QObject {
+    Q_OBJECT
+public:
+    ApiServer(Session* session, QObject* parent = nullptr);
+    ~ApiServer() override;
+    bool listen(const QString& name, QString* error);
+    QString serverName() const;
+
+private:
+    void onConnection();
+    void onReadyRead(QLocalSocket* s);
+    void reply(QLocalSocket* s, const QJsonObject& o);
+    void onJobFinished();
+    QJsonObject waitResult() const;
+
+    Session* m_session;
+    QLocalServer* m_server;
+    struct Waiter { QLocalSocket* socket; qint64 deadlineMs; };
+    QList<Waiter> m_waiters;
+};
+
+// Blocking client (for the command line and tests).
+class ApiClient {
+public:
+    explicit ApiClient(const QString& name = defaultServerName()) : m_name(name) {}
+    // Sends one request and waits for the answer (timeoutMs; requests that wait get their own timeout + 10 s).
+    bool request(const QJsonObject& req, QJsonObject* resp, QString* error, int timeoutMs = 15000);
+
+private:
+    QString m_name;
+};
+
+}  // namespace uvvis

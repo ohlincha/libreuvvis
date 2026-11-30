@@ -1,0 +1,111 @@
+#pragma once
+// A session: one instrument connection (or simulator), its traffic log, the scan parameters and the spectra.
+// The GUI, the local API server (for agents) and the command line all drive the same Session through handle(),
+// which takes and returns JSON. Instrument I/O runs on a worker thread; handle() never blocks on the instrument
+// (long actions run as jobs; poll "state" or use "wait").
+#include "core/driver.h"
+#include "core/spectrum.h"
+#include "core/trafficlog.h"
+
+#include <QJsonObject>
+#include <QMutex>
+#include <QObject>
+#include <atomic>
+#include <functional>
+#include <memory>
+
+class QThread;
+class QTimer;
+
+namespace uvvis {
+
+class Session : public QObject {
+    Q_OBJECT
+public:
+    explicit Session(QObject* parent = nullptr);
+    ~Session() override;
+
+    // The one entry point: {"cmd": "...", ...} -> {"ok": true|false, ...}. See commandHelp().
+    QJsonObject handle(const QJsonObject& request);
+    static QJsonObject commandHelp();
+
+    // Who approves the first bytes to a real instrument. GUI: a dialog for the operator. Without one, "connect"
+    // needs "yes": true (whoever passes it confirms that the operator agreed).
+    using ConfirmFn = std::function<bool(const QString& title, const QString& text)>;
+    void setConfirm(ConfirmFn f) { m_confirm = std::move(f); }
+    // Folder for traffic logs: each connection writes <dir>/<date>-<instrument>/events.jsonl (LibreTap format).
+    void setLogDir(const QString& dir) { m_logDir = dir; }
+    void setPollInterval(int ms);   // idle status polling while connected (default 1500 ms, 0 = off)
+    // Simulator speed for "sim" connections (1 = recorded timing). Tests use small values.
+    void setSimTimeScale(double s) { m_simScale = s; }
+
+    TrafficLog* log() { return &m_log; }
+    QJsonObject state() const;
+    bool isBusy() const { return m_busy; }
+    bool isConnected() const;
+    bool waitIdle(int timeoutMs);   // runs an event loop until no job is running
+    Spectrum spectrum() const;      // as measured or opened
+    Spectrum background() const;    // Lambda: the last background scan
+    Spectrum displaySpectrum(const QString& ordinate, QString* error = nullptr) const;
+    ScanParams params() const;
+    QString kind() const;
+
+signals:
+    void stateChanged();        // connection, status, job, progress
+    void spectrumChanged();     // new data (also partial during a scan)
+    void jobFinished(const QString& job, bool ok, const QString& error);
+
+private:
+    QJsonObject cmdConnect(const QJsonObject& r);
+    QJsonObject cmdDisconnect();
+    QJsonObject cmdSet(const QJsonObject& r);
+    QJsonObject cmdJob(const QString& job, const QJsonObject& r);
+    QJsonObject cmdSpectrum(const QJsonObject& r);
+    QJsonObject cmdSave(const QJsonObject& r);
+    QJsonObject cmdOpen(const QJsonObject& r);
+    QJsonObject cmdLog(const QJsonObject& r);
+    QJsonObject cmdPorts();
+    QJsonObject cmdInstruments();
+    QJsonObject cmdPlan(const QJsonObject& r);
+    QJsonObject cmdSim(const QJsonObject& r);
+    QJsonObject cmdBackground(const QJsonObject& r);
+
+    void startJob(const QString& job, std::function<bool(QString*)> work);
+    void pollStatus();
+    void finishJob(const QString& job, bool ok, const QString& error);
+    void setProgress(int done, int total, const Spectrum& partial);
+
+    // worker side (only touched on the worker thread)
+    QThread* m_thread = nullptr;
+    QObject* m_worker = nullptr;
+    QTimer* m_pollTimer = nullptr;
+    std::unique_ptr<Transport> m_io;
+    std::unique_ptr<Driver> m_driver;
+
+    // shared, under m_mutex
+    mutable QMutex m_mutex;
+    bool m_connected = false;
+    QString m_kind, m_port, m_transportDesc;
+    bool m_simulated = false, m_dryRun = false;
+    QJsonObject m_identity;
+    InstrumentStatus m_status;
+    double m_statusTime = 0;
+    QString m_statusError;
+    QString m_job, m_lastJob, m_lastError;
+    bool m_lastOk = true;
+    int m_done = 0, m_total = 0;
+    ScanParams m_params;
+    Spectrum m_spectrum, m_background, m_partial;
+    QString m_logFile;
+
+    std::atomic_bool m_busy{false};
+    std::atomic_bool m_stop{false};
+    std::atomic_bool m_inPoll{false};
+    int m_pollMs = 1500;
+    double m_simScale = 1.0;
+    ConfirmFn m_confirm;
+    QString m_logDir;
+    TrafficLog m_log;
+};
+
+}  // namespace uvvis

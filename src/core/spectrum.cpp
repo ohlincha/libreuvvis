@@ -1,0 +1,309 @@
+#include "core/spectrum.h"
+
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QTextStream>
+#include <QtEndian>
+#include <cmath>
+#include <cstring>
+
+namespace uvvis {
+
+static void setErr(QString* e, const QString& m) { if (e) *e = m; }
+
+bool Spectrum::convertedTo(const QString& ord, Spectrum* out, QString* error) const {
+    *out = *this;
+    if (ord == ordinate) return true;
+    out->ordinate = ord;
+    if (ordinate == kAbs && ord == kPercentT) {
+        for (double& v : out->y) v = 100.0 * std::pow(10.0, -v);
+        return true;
+    }
+    if (ordinate == kPercentT && ord == kAbs) {
+        for (double& v : out->y) v = v > 0 ? -std::log10(v / 100.0) : NAN;
+        return true;
+    }
+    setErr(error, QStringLiteral("can't convert %1 to %2 (a raw Lambda scan needs a background scan first)")
+                      .arg(ordinate, ord));
+    *out = *this;
+    return false;
+}
+
+QJsonObject Spectrum::toJson(bool withPoints) const {
+    QJsonObject o;
+    o["ordinate"] = ordinate;
+    o["instrument"] = instrument;
+    o["title"] = title;
+    if (time.isValid()) o["time"] = time.toString(Qt::ISODate);
+    o["points"] = size();
+    if (!x.isEmpty()) {
+        o["first_nm"] = x.first();
+        o["last_nm"] = x.last();
+    }
+    o["meta"] = meta;
+    if (withPoints) {
+        QJsonArray xs, ys;
+        for (double v : x) xs.append(v);
+        for (double v : y) ys.append(std::isfinite(v) ? QJsonValue(v) : QJsonValue());
+        o["x"] = xs;
+        o["y"] = ys;
+    }
+    return o;
+}
+
+bool Spectrum::fromJson(const QJsonObject& o, Spectrum* out) {
+    Spectrum s;
+    s.ordinate = o["ordinate"].toString(kAbs);
+    s.instrument = o["instrument"].toString();
+    s.title = o["title"].toString();
+    s.time = QDateTime::fromString(o["time"].toString(), Qt::ISODate);
+    s.meta = o["meta"].toObject();
+    const QJsonArray xs = o["x"].toArray(), ys = o["y"].toArray();
+    if (xs.size() != ys.size()) return false;
+    for (int i = 0; i < xs.size(); ++i) {
+        s.x.append(xs[i].toDouble());
+        s.y.append(ys[i].isNull() ? NAN : ys[i].toDouble());
+    }
+    *out = s;
+    return true;
+}
+
+bool absorbanceFromRatio(const Spectrum& bg, const Spectrum& sample, Spectrum* out, QString* error) {
+    if (bg.size() != sample.size() || bg.isEmpty()) {
+        setErr(error, QStringLiteral("background has %1 points, sample %2").arg(bg.size()).arg(sample.size()));
+        return false;
+    }
+    for (int i = 0; i < bg.size(); ++i)
+        if (std::abs(bg.x[i] - sample.x[i]) > 1e-6) {
+            setErr(error, QStringLiteral("background and sample wavelengths differ at point %1").arg(i));
+            return false;
+        }
+    *out = sample;
+    out->ordinate = kAbs;
+    for (int i = 0; i < bg.size(); ++i) {
+        const double b = bg.y[i], s = sample.y[i];
+        out->y[i] = (b > 0 && s > 0) ? std::log10(b / s) : NAN;   // NaN where the signal is gone (saturation)
+    }
+    out->meta["computed"] = QStringLiteral("A = log10(background/sample)");
+    return true;
+}
+
+// ---- CSV
+static QString yName(const QString& ord) {
+    if (ord == kAbs) return QStringLiteral("absorbance");
+    if (ord == kPercentT) return QStringLiteral("transmittance_percent");
+    return QStringLiteral("raw_signal");
+}
+
+QByteArray toCsv(const Spectrum& s) {
+    QByteArray b;
+    b += "# LibreUVVis " LIBREUVVIS_VERSION "\n";
+    if (!s.instrument.isEmpty()) b += "# instrument: " + s.instrument.toUtf8() + "\n";
+    if (!s.title.isEmpty()) b += "# title: " + s.title.toUtf8() + "\n";
+    if (s.time.isValid()) b += "# time: " + s.time.toString(Qt::ISODate).toUtf8() + "\n";
+    for (auto it = s.meta.begin(); it != s.meta.end(); ++it) {
+        QString v = it.value().isString() ? it.value().toString() : QString::number(it.value().toDouble(), 'g', 10);
+        if (it.value().isBool()) v = it.value().toBool() ? "true" : "false";
+        if (it.value().isObject() || it.value().isArray()) continue;
+        b += "# " + it.key().toUtf8() + ": " + v.toUtf8() + "\n";
+    }
+    b += "wavelength_nm," + yName(s.ordinate).toUtf8() + "\n";
+    for (int i = 0; i < s.size(); ++i)
+        b += QByteArray::number(s.x[i], 'f', 4) + "," +
+             (std::isfinite(s.y[i]) ? QByteArray::number(s.y[i], 'g', 8) : QByteArray("nan")) + "\n";
+    return b;
+}
+
+static bool writeFile(const QString& path, const QByteArray& data, QString* error) {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        setErr(error, QStringLiteral("can't write %1: %2").arg(path, f.errorString()));
+        return false;
+    }
+    if (f.write(data) != data.size()) {
+        setErr(error, QStringLiteral("can't write %1: %2").arg(path, f.errorString()));
+        return false;
+    }
+    return true;
+}
+
+bool writeCsv(const Spectrum& s, const QString& path, QString* error) { return writeFile(path, toCsv(s), error); }
+
+bool readCsv(const QString& path, Spectrum* out, QString* error) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        setErr(error, QStringLiteral("can't open %1: %2").arg(path, f.errorString()));
+        return false;
+    }
+    Spectrum s;
+    s.title = QFileInfo(path).completeBaseName();
+    const QList<QByteArray> lines = f.readAll().split('\n');
+    for (QByteArray line : lines) {
+        line = line.trimmed();
+        if (line.isEmpty()) continue;
+        if (line.startsWith('#')) {
+            const int c = line.indexOf(':');
+            if (c > 0) {
+                const QString key = QString::fromUtf8(line.mid(1, c - 1)).trimmed();
+                const QString val = QString::fromUtf8(line.mid(c + 1)).trimmed();
+                if (key == "instrument") s.instrument = val;
+                else if (key == "title") s.title = val;
+                else if (key == "time") s.time = QDateTime::fromString(val, Qt::ISODate);
+                else s.meta[key] = val;
+            }
+            continue;
+        }
+        const char sep = line.contains(';') ? ';' : (line.contains('\t') ? '\t' : ',');
+        QList<QByteArray> parts = line.split(sep);
+        if (parts.size() < 2) continue;
+        bool okx = false, oky = false;
+        QByteArray xs = parts[0].trimmed(), ys = parts[1].trimmed();
+        if (sep == ';') { xs.replace(',', '.'); ys.replace(',', '.'); }   // vendor CSV: semicolons, comma decimals
+        const double xv = xs.toDouble(&okx);
+        double yv = ys.toDouble(&oky);
+        if (!okx) {   // header
+            const QByteArray h = ys.toLower();
+            if (h.contains("transm") || h.contains("%t")) s.ordinate = kPercentT;
+            else if (h.contains("raw")) s.ordinate = kRaw;
+            else s.ordinate = kAbs;
+            continue;
+        }
+        if (!oky) yv = NAN;
+        s.x.append(xv);
+        s.y.append(yv);
+    }
+    if (s.isEmpty()) {
+        setErr(error, QStringLiteral("no data in %1").arg(path));
+        return false;
+    }
+    *out = s;
+    return true;
+}
+
+// ---- JCAMP-DX 4.24 (XYPOINTS, one pair per line: simple and read by every JCAMP reader)
+QByteArray toJcamp(const Spectrum& s) {
+    QByteArray b;
+    auto line = [&b](const QString& l) { b += l.toUtf8() + "\r\n"; };
+    line("##TITLE=" + (s.title.isEmpty() ? QStringLiteral("UV/Vis spectrum") : s.title));
+    line("##JCAMP-DX=4.24");
+    line("##DATA TYPE=UV/VIS SPECTRUM");
+    line("##ORIGIN=LibreUVVis " LIBREUVVIS_VERSION);
+    line("##OWNER=");
+    if (s.time.isValid()) {
+        line("##LONG DATE=" + s.time.toString("yyyy/MM/dd HH:mm:ss"));
+    }
+    if (!s.instrument.isEmpty()) line("##SPECTROMETER/DATA SYSTEM=" + s.instrument);
+    for (auto it = s.meta.begin(); it != s.meta.end(); ++it) {
+        if (it.value().isObject() || it.value().isArray()) continue;
+        const QString v = it.value().isString() ? it.value().toString() : QString::number(it.value().toDouble(), 'g', 10);
+        line("##$" + it.key().toUpper() + "=" + v);
+    }
+    line("##XUNITS=NANOMETERS");
+    line(QStringLiteral("##YUNITS=") + (s.ordinate == kAbs ? "ABSORBANCE" : s.ordinate == kPercentT ? "TRANSMITTANCE" : "ARBITRARY UNITS"));
+    line("##XFACTOR=1");
+    line("##YFACTOR=1");
+    if (!s.isEmpty()) {
+        line("##FIRSTX=" + QString::number(s.x.first(), 'f', 4));
+        line("##LASTX=" + QString::number(s.x.last(), 'f', 4));
+        double ymin = INFINITY, ymax = -INFINITY;
+        for (double v : s.y) if (std::isfinite(v)) { ymin = std::min(ymin, v); ymax = std::max(ymax, v); }
+        if (std::isfinite(ymin)) {
+            line("##MINY=" + QString::number(ymin, 'g', 8));
+            line("##MAXY=" + QString::number(ymax, 'g', 8));
+        }
+    }
+    line("##NPOINTS=" + QString::number(s.size()));
+    line("##XYPOINTS=(XY..XY)");
+    for (int i = 0; i < s.size(); ++i)
+        line(QString::number(s.x[i], 'f', 4) + ", " +
+             (std::isfinite(s.y[i]) ? QString::number(s.y[i], 'g', 8) : QStringLiteral("?")));
+    line("##END=");
+    return b;
+}
+
+bool writeJcamp(const Spectrum& s, const QString& path, QString* error) { return writeFile(path, toJcamp(s), error); }
+
+// ---- Shimadzu .SPC
+// Little-endian, 0x78-byte header then float32 absorbance values:
+//   0x0a float32 start nm, 0x0e float32 end nm, 0x12 float32 display scale top (2.5), 0x16 float32 scale bottom (0.0)
+//   0x26.. comment (NUL-terminated), 0x64 "HH:MM\0SS\0MM/DD/YY\0", 0x76 uint16 point count, 0x78 data.
+bool parseShimadzuSpc(const QByteArray& b, Spectrum* out, QString* error) {
+    if (b.size() < 0x78) {
+        setErr(error, QStringLiteral(".SPC too short (%1 bytes)").arg(b.size()));
+        return false;
+    }
+    const auto* p = reinterpret_cast<const uchar*>(b.constData());
+    auto f32 = [p](int off) {
+        const quint32 u = qFromLittleEndian<quint32>(p + off);
+        float f;
+        std::memcpy(&f, &u, 4);
+        return double(f);
+    };
+    const int n = qFromLittleEndian<quint16>(p + 0x76);
+    if (n < 2 || b.size() != 0x78 + 4 * n) {
+        setErr(error, QStringLiteral("not a UV-2101PC .SPC file: %1 points in the header, %2 bytes").arg(n).arg(b.size()));
+        return false;
+    }
+    if (qFromLittleEndian<quint16>(p) != 1 || qFromLittleEndian<quint16>(p + 2) != 2) {
+        setErr(error, QStringLiteral("not a UV-2101PC .SPC file (unexpected header words)"));
+        return false;
+    }
+    const double start = f32(0x0a), end = f32(0x0e);
+    if (!(start > 0 && start < 2000 && end > 0 && end < 2000 && start != end)) {
+        setErr(error, QStringLiteral("not a UV-2101PC .SPC file (wavelengths %1, %2)").arg(start).arg(end));
+        return false;
+    }
+    auto cstr = [&b](int off, int max) {
+        QByteArray s = b.mid(off, max);
+        const int z = s.indexOf('\0');
+        if (z >= 0) s.truncate(z);
+        return QString::fromLatin1(s);
+    };
+    Spectrum s;
+    s.instrument = QStringLiteral("uv2101pc");
+    s.ordinate = kAbs;
+    s.title = cstr(0x27, 0x64 - 0x27).trimmed();
+    const QString hm = cstr(0x64, 6), ss = cstr(0x64 + hm.size() + 1, 3);
+    const QString date = cstr(0x64 + hm.size() + 1 + ss.size() + 1, 9);
+    QDateTime t = QDateTime::fromString(date + " " + hm + ":" + ss, "MM/dd/yy HH:mm:ss");
+    if (t.isValid() && t.date().year() < 1980) t = t.addYears(100);   // two-digit years: 07 -> 2007
+    s.time = t;
+    s.meta["start_nm"] = start;
+    s.meta["end_nm"] = end;
+    s.meta["scale_top"] = f32(0x12);
+    s.meta["scale_bottom"] = f32(0x16);
+    s.meta["source"] = QStringLiteral("Shimadzu .SPC");
+    for (int i = 0; i < n; ++i) {
+        s.x.append(start + (end - start) * i / (n - 1));
+        s.y.append(f32(0x78 + 4 * i));
+    }
+    s.meta["step_nm"] = std::abs(end - start) / (n - 1);
+    *out = s;
+    return true;
+}
+
+bool readShimadzuSpc(const QString& path, Spectrum* out, QString* error) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        setErr(error, QStringLiteral("can't open %1: %2").arg(path, f.errorString()));
+        return false;
+    }
+    if (!parseShimadzuSpc(f.readAll(), out, error)) return false;
+    if (out->title.isEmpty()) out->title = QFileInfo(path).completeBaseName();
+    return true;
+}
+
+bool readSpectrumFile(const QString& path, Spectrum* out, QString* error) {
+    const QString ext = QFileInfo(path).suffix().toLower();
+    if (ext == "spc") return readShimadzuSpc(path, out, error);
+    return readCsv(path, out, error);
+}
+
+bool saveSpectrumFile(const Spectrum& s, const QString& path, QString* error) {
+    const QString ext = QFileInfo(path).suffix().toLower();
+    if (ext == "jdx" || ext == "dx" || ext == "jcamp") return writeJcamp(s, path, error);
+    return writeCsv(s, path, error);
+}
+
+}  // namespace uvvis

@@ -1,0 +1,176 @@
+#include "core/transport.h"
+
+#include "core/trafficlog.h"
+
+#include <QSerialPort>
+#include <QThread>
+#include <algorithm>
+
+namespace uvvis {
+
+QString SerialSettings::describe() const {
+    return QStringLiteral("%1 %2%3%4, RTS %5, DTR %6%7")
+        .arg(baud)
+        .arg(dataBits)
+        .arg(QChar(parity))
+        .arg(stopBits)
+        .arg(rts ? "on" : "off")
+        .arg(dtr ? "on" : "off")
+        .arg(xonxoff ? ", XON/XOFF" : "");
+}
+
+bool Transport::send(const QByteArray& bytes) {
+    if (m_log) m_log->data("out", bytes, isDryRun());
+    return writeRaw(bytes);
+}
+
+QByteArray Transport::receive(int timeoutMs) {
+    QByteArray b = readRaw(timeoutMs);
+    if (m_log && !b.isEmpty()) m_log->data("in", b);
+    return b;
+}
+
+void Transport::note(const QString& text) {
+    if (m_log) m_log->note(text);
+}
+
+// ---- serial port
+SerialTransport::SerialTransport(const QString& portName, const SerialSettings& s) : m_portName(portName), m_settings(s) {}
+SerialTransport::~SerialTransport() { close(); }
+
+bool SerialTransport::open(QString* error) {
+    m_port = std::make_unique<QSerialPort>();
+    m_port->setPortName(m_portName);
+    m_port->setBaudRate(m_settings.baud);
+    m_port->setDataBits(m_settings.dataBits == 7 ? QSerialPort::Data7 : QSerialPort::Data8);
+    m_port->setParity(m_settings.parity == 'O'   ? QSerialPort::OddParity
+                      : m_settings.parity == 'E' ? QSerialPort::EvenParity
+                                                 : QSerialPort::NoParity);
+    m_port->setStopBits(m_settings.stopBits == 2 ? QSerialPort::TwoStop : QSerialPort::OneStop);
+    m_port->setFlowControl(m_settings.xonxoff ? QSerialPort::SoftwareControl : QSerialPort::NoFlowControl);
+    if (!m_port->open(QIODevice::ReadWrite)) {
+        if (error) *error = QStringLiteral("can't open %1: %2").arg(m_portName, m_port->errorString());
+        m_port.reset();
+        return false;
+    }
+    m_port->setRequestToSend(m_settings.rts);
+    m_port->setDataTerminalReady(m_settings.dtr);
+    m_port->clear();
+    note(QStringLiteral("opened %1 (%2)").arg(m_portName, m_settings.describe()));
+    return true;
+}
+
+void SerialTransport::close() {
+    if (m_port && m_port->isOpen()) {
+        m_port->close();
+        note(QStringLiteral("closed %1").arg(m_portName));
+    }
+    m_port.reset();
+}
+
+bool SerialTransport::isOpen() const { return m_port && m_port->isOpen(); }
+QString SerialTransport::describe() const { return m_portName + " (" + m_settings.describe() + ")"; }
+
+bool SerialTransport::writeRaw(const QByteArray& bytes) {
+    if (!isOpen()) return false;
+    if (m_port->write(bytes) != bytes.size()) return false;
+    return m_port->waitForBytesWritten(2000) || m_port->bytesToWrite() == 0;
+}
+
+QByteArray SerialTransport::readRaw(int timeoutMs) {
+    if (!isOpen()) return {};
+    if (m_port->bytesAvailable() == 0) m_port->waitForReadyRead(timeoutMs);
+    return m_port->readAll();
+}
+
+// ---- simulator base
+void Simulator::feed(const QByteArray& b) {
+    if (!m_clock.isValid()) m_clock.start();
+    m_received += b;
+    onBytes(b);
+}
+
+double Simulator::now() const { return m_clock.isValid() ? m_clock.nsecsElapsed() / 1e9 / m_scale : 0.0; }
+
+void Simulator::send(const QByteArray& bytes, double delay) {
+    if (!m_clock.isValid()) m_clock.start();
+    const double due = std::max(now(), m_lastDue) + delay;
+    m_lastDue = due;
+    m_queue.push_back({due, bytes});
+}
+
+QByteArray Simulator::takeDue() {
+    QByteArray out;
+    const double t = now();
+    auto it = m_queue.begin();
+    while (it != m_queue.end() && it->due <= t) {
+        out += it->bytes;
+        ++it;
+    }
+    m_queue.erase(m_queue.begin(), it);
+    return out;
+}
+
+int Simulator::msUntilNext() const {
+    if (m_queue.empty()) return -1;
+    const double dt = (m_queue.front().due - now()) * m_scale;
+    return dt <= 0 ? 0 : int(dt * 1000) + 1;
+}
+
+QByteArray Simulator::take(int timeoutMs) {
+    QByteArray b = takeDue();
+    if (!b.isEmpty()) return b;
+    const int next = msUntilNext();
+    if (next < 0 || next > timeoutMs) {
+        QThread::msleep(timeoutMs > 0 ? std::min(timeoutMs, 50) : 0);   // nothing due soon: short nap
+        return takeDue();
+    }
+    QThread::msleep(next);
+    return takeDue();
+}
+
+bool Simulator::setOption(const QString& key, const QJsonValue& value, QString* error) {
+    if (key == "sample") {
+        m_sample = value.toBool();
+        return true;
+    }
+    if (key == "time_scale") {
+        setTimeScale(value.toDouble(1.0));
+        return true;
+    }
+    if (error) *error = QStringLiteral("unknown simulator option %1 (options: sample, time_scale)").arg(key);
+    return false;
+}
+
+QJsonValue Simulator::option(const QString& key) const {
+    if (key == "sample") return m_sample;
+    if (key == "time_scale") return m_scale;
+    return {};
+}
+
+// ---- simulator transport
+SimTransport::SimTransport(std::unique_ptr<Simulator> sim, bool dryRun) : m_sim(std::move(sim)), m_dryRun(dryRun) {}
+
+bool SimTransport::open(QString*) {
+    m_open = true;
+    note(m_dryRun ? QStringLiteral("DRY RUN: nothing is sent to any port; the %1 simulator answers").arg(m_sim->kind())
+                  : QStringLiteral("connected to the %1 simulator").arg(m_sim->kind()));
+    return true;
+}
+
+QString SimTransport::describe() const {
+    return (m_dryRun ? QStringLiteral("dry run (simulated %1)") : QStringLiteral("simulator %1")).arg(m_sim->kind());
+}
+
+bool SimTransport::writeRaw(const QByteArray& bytes) {
+    if (!m_open) return false;
+    m_sim->feed(bytes);
+    return true;
+}
+
+QByteArray SimTransport::readRaw(int timeoutMs) {
+    if (!m_open) return {};
+    return m_sim->take(timeoutMs);
+}
+
+}  // namespace uvvis

@@ -1,0 +1,93 @@
+#pragma once
+// The instrument driver interface: one driver per instrument, blocking calls on the session's worker thread.
+//
+// Safety: a driver sends only command forms the vendor software was seen to send (protocols/<instrument>.md), with
+// parameters only inside the seen forms. Every outgoing command passes the driver's allowlist (checkCommand) right
+// before it is written; anything else is refused and logged. No driver has any lamp command.
+#include "core/spectrum.h"
+#include "core/transport.h"
+
+#include <QJsonObject>
+#include <QStringList>
+#include <atomic>
+#include <cmath>
+#include <functional>
+#include <memory>
+
+namespace uvvis {
+
+struct ScanParams {
+    double startNm = 800;
+    double endNm = 400;
+    double stepNm = NAN;          // NaN: the instrument's own (UV-2101PC: not settable)
+    double slitNm = NAN;          // NaN: leave as it is
+    double integrationS = NAN;    // NaN: leave as it is
+    QJsonObject toJson() const;
+    static ScanParams fromJson(const QJsonObject& o, const ScanParams& base);
+};
+
+struct InstrumentStatus {
+    bool ready = false;
+    QString phase;                // e.g. "Ready", "Slit calibration"; UV-2101PC: "?0"
+    QString activity;
+    double wavelengthNm = NAN;
+    double reading = NAN;         // live reading at the current wavelength
+    QString readingOrdinate;      // A or raw
+    double slitNm = NAN;
+    QJsonObject extra;
+    QJsonObject toJson() const;
+};
+
+struct Capabilities {
+    double minNm = 190, maxNm = 900;
+    bool step = false, slit = false, integration = false;   // settable
+    bool autoZero = false, baseline = false, gotoWavelength = false, stopScan = false;
+    QString baselineKind;         // "instrument" (stored in the instrument) or "pc" (a background scan kept here)
+    QString scanOrdinate = kAbs;  // what a scan returns
+    QStringList notes;            // what is unknown or missing
+    QJsonObject toJson() const;
+};
+
+using ProgressFn = std::function<void(int done, int total, const Spectrum& partial)>;
+
+class Driver {
+public:
+    virtual ~Driver() = default;
+    virtual QString kind() const = 0;          // "lambda750", "uv2101pc"
+    virtual QString displayName() const = 0;
+    virtual SerialSettings serialSettings() const = 0;
+    virtual Capabilities capabilities() const = 0;
+    // What connect() sends, for the operator's confirmation.
+    virtual QStringList connectPlan() const = 0;
+    // What a scan with these parameters sends (for dry-run listings and the confirmation dialog).
+    virtual QStringList scanPlan(const ScanParams& p) const = 0;
+
+    // Allowlist: is this exact command form one the vendor software was seen to send?
+    // (Lambda: a line without LF. UV-2101PC: a frame payload.)
+    virtual bool checkCommand(const QByteArray& command, QString* why) const = 0;
+
+    void setTransport(Transport* t) { m_io = t; }
+    Transport* transport() const { return m_io; }
+
+    virtual bool connectInstrument(QJsonObject* identity, QString* error) = 0;
+    virtual bool status(InstrumentStatus* st, QString* error) = 0;
+    virtual bool validate(const ScanParams& p, QString* error) const = 0;
+    virtual bool scan(const ScanParams& p, Spectrum* out, const ProgressFn& progress, const std::atomic_bool& stop,
+                      QString* error) = 0;
+    virtual bool autoZero(QString* error);
+    virtual bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error);
+    virtual bool gotoWavelength(double nm, QString* error);
+    virtual void disconnect() {}
+    // Handle anything the instrument sent on its own while idle (UV-2101PC frames need an ACK).
+    virtual void pump() {}
+
+protected:
+    Transport* m_io = nullptr;
+};
+
+QStringList driverKinds();                                     // {"lambda750", "uv2101pc"}
+std::unique_ptr<Driver> makeDriver(const QString& kind);       // nullptr if unknown; accepts a few aliases
+std::unique_ptr<Simulator> makeSimulator(const QString& kind);
+QString normalizeKind(const QString& kind);                     // "lambda", "pe750", "lambda900" -> "lambda750", ...
+
+}  // namespace uvvis

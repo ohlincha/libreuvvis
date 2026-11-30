@@ -1,0 +1,631 @@
+#include "core/session.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSerialPortInfo>
+#include <QThread>
+#include <QTimer>
+#include <cmath>
+
+namespace uvvis {
+
+static QJsonObject ok(QJsonObject o = {}) {
+    o["ok"] = true;
+    return o;
+}
+static QJsonObject err(const QString& m) {
+    QJsonObject o;
+    o["ok"] = false;
+    o["error"] = m;
+    return o;
+}
+static double nowEpoch() { return QDateTime::currentMSecsSinceEpoch() / 1000.0; }
+
+Session::Session(QObject* parent) : QObject(parent) {
+    m_params.startNm = 800;
+    m_params.endNm = 400;
+    m_params.stepNm = 1.0;
+    m_thread = new QThread(this);
+    m_thread->setObjectName("libreuvvis-io");
+    m_worker = new QObject;
+    m_worker->moveToThread(m_thread);
+    connect(m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
+    m_thread->start();
+    QMetaObject::invokeMethod(m_worker, [this] {
+        m_pollTimer = new QTimer(m_worker);
+        connect(m_pollTimer, &QTimer::timeout, m_worker, [this] { pollStatus(); });
+    }, Qt::BlockingQueuedConnection);
+}
+
+Session::~Session() {
+    m_stop = true;
+    QMetaObject::invokeMethod(m_worker, [this] {
+        if (m_pollTimer) m_pollTimer->stop();
+        if (m_driver) m_driver->disconnect();
+        if (m_io) m_io->close();
+        m_driver.reset();
+        m_io.reset();
+    }, Qt::BlockingQueuedConnection);
+    m_thread->quit();
+    m_thread->wait();
+}
+
+void Session::setPollInterval(int ms) {
+    m_pollMs = ms;
+    QMetaObject::invokeMethod(m_worker, [this, ms] {
+        if (!m_pollTimer) return;
+        if (ms <= 0) m_pollTimer->stop();
+        else if (m_driver) m_pollTimer->start(ms);
+    });
+}
+
+bool Session::isConnected() const {
+    QMutexLocker l(&m_mutex);
+    return m_connected;
+}
+
+QString Session::kind() const {
+    QMutexLocker l(&m_mutex);
+    return m_kind;
+}
+
+Spectrum Session::spectrum() const {
+    QMutexLocker l(&m_mutex);
+    return m_job == "scan" && !m_partial.isEmpty() ? m_partial : m_spectrum;
+}
+
+Spectrum Session::background() const {
+    QMutexLocker l(&m_mutex);
+    return m_background;
+}
+
+ScanParams Session::params() const {
+    QMutexLocker l(&m_mutex);
+    return m_params;
+}
+
+Spectrum Session::displaySpectrum(const QString& ordinate, QString* error) const {
+    Spectrum s = spectrum(), out;
+    if (ordinate.isEmpty() || s.isEmpty()) return s;
+    if (!s.convertedTo(ordinate, &out, error)) return s;
+    return out;
+}
+
+bool Session::waitIdle(int timeoutMs) {
+    if (!m_busy) return true;
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    connect(this, &Session::jobFinished, &loop, &QEventLoop::quit);
+    if (timeoutMs > 0) timer.start(timeoutMs);
+    while (m_busy) {
+        loop.exec();
+        if (timeoutMs > 0 && !timer.isActive()) break;
+    }
+    return !m_busy;
+}
+
+QJsonObject Session::state() const {
+    QMutexLocker l(&m_mutex);
+    QJsonObject o;
+    o["version"] = LIBREUVVIS_VERSION;
+    o["connected"] = m_connected;
+    o["instrument"] = m_kind;
+    if (auto d = makeDriver(m_kind)) {
+        o["instrument_name"] = d->displayName();
+        o["capabilities"] = d->capabilities().toJson();
+        o["serial_settings"] = d->serialSettings().describe();
+    }
+    o["port"] = m_port;
+    o["transport"] = m_transportDesc;
+    o["simulated"] = m_simulated;
+    o["dry_run"] = m_dryRun;
+    o["identity"] = m_identity;
+    QJsonObject st = m_status.toJson();
+    if (m_statusTime > 0) st["age_s"] = std::round((nowEpoch() - m_statusTime) * 10) / 10;
+    o["status"] = st;
+    if (!m_statusError.isEmpty()) o["status_error"] = m_statusError;
+    o["busy"] = bool(m_busy);
+    o["job"] = m_job;
+    o["progress"] = QJsonObject{{"done", m_done}, {"total", m_total}};
+    o["last_job"] = m_lastJob;
+    o["last_ok"] = m_lastOk;
+    o["last_error"] = m_lastError;
+    o["params"] = m_params.toJson();
+    o["spectrum"] = m_spectrum.toJson(false);
+    o["background"] = m_background.toJson(false);
+    o["log_file"] = m_logFile;
+    o["log_last_seq"] = m_log.lastSeq();
+    o["untested_on_hardware"] = true;
+    return o;
+}
+
+QJsonObject Session::commandHelp() {
+    const QList<QPair<QString, QString>> c = {
+        {"help", "this list"},
+        {"state", "everything at a glance: connection, instrument status, job, progress, parameters, capabilities"},
+        {"ports", "serial ports, plus sim:lambda750 and sim:uv2101pc"},
+        {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
+        {"connect", "instrument=lambda750|uv2101pc port=<name>|sim [dry_run=true] [yes=true]  (a job)"},
+        {"disconnect", "close the port"},
+        {"set", "start= end= step= slit= integration=  (nm, nm, nm, nm, s; null = leave as is)"},
+        {"scan", "measure with the parameters (a job; Lambda: shown as A when a background exists)"},
+        {"baseline", "UV-2101PC: the instrument's baseline (M); Lambda: a background scan kept here (a job)"},
+        {"autozero", "auto zero (UV-2101PC X; Lambda 0%T calibration) (a job)"},
+        {"goto", "nm=<wavelength>  (a job)"},
+        {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: no known command, the scan runs out)"},
+        {"wait", "timeout=<s>: wait until the running job is done; returns its result"},
+        {"spectrum", "which=current|background ordinate=A|%T|raw points=true|false"},
+        {"background", "clear=true to forget the Lambda background"},
+        {"save", "path=<file.csv|file.jdx> [which=current|background] [ordinate=A|%T|raw]"},
+        {"open", "path=<file.SPC|file.csv>: show a file as the current spectrum"},
+        {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
+        {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},
+        {"plan", "action=connect|scan [instrument=...]: what would be sent"},
+        {"sim", "key=sample|time_scale value=...: simulator controls (simulated connections only)"},
+        {"poll", "interval_ms=<ms>: idle status polling (0 = off)"},
+    };
+    QJsonObject o;
+    for (const auto& p : c) o[p.first] = p.second;
+    return o;
+}
+
+QJsonObject Session::handle(const QJsonObject& r) {
+    const QString cmd = r["cmd"].toString().toLower();
+    if (cmd == "help") return ok({{"commands", commandHelp()}});
+    if (cmd == "state" || cmd == "status" || cmd == "info") return ok({{"state", state()}});
+    if (cmd == "ports") return cmdPorts();
+    if (cmd == "instruments") return cmdInstruments();
+    if (cmd == "connect") return cmdConnect(r);
+    if (cmd == "disconnect") return cmdDisconnect();
+    if (cmd == "set" || cmd == "params") return cmdSet(r);
+    if (cmd == "scan" || cmd == "baseline" || cmd == "autozero" || cmd == "goto") return cmdJob(cmd, r);
+    if (cmd == "stop") {
+        m_stop = true;
+        m_log.note("stop asked");
+        return ok({{"stopping", bool(m_busy)}, {"job", m_job}});
+    }
+    if (cmd == "wait") {
+        const bool idle = waitIdle(int(r["timeout"].toDouble(600) * 1000));
+        QMutexLocker l(&m_mutex);
+        QJsonObject o{{"ok", idle && m_lastOk}, {"idle", idle}, {"job", m_lastJob}};
+        if (!idle) o["error"] = "still busy with " + m_job;
+        else if (!m_lastOk) o["error"] = m_lastError;
+        return o;
+    }
+    if (cmd == "spectrum") return cmdSpectrum(r);
+    if (cmd == "background") return cmdBackground(r);
+    if (cmd == "save") return cmdSave(r);
+    if (cmd == "open") return cmdOpen(r);
+    if (cmd == "log") return cmdLog(r);
+    if (cmd == "log_file") {
+        QString e;
+        const QString path = r["path"].toString();
+        if (!m_log.setFile(path, &e)) return err(e);
+        QMutexLocker l(&m_mutex);
+        m_logFile = path;
+        return ok({{"log_file", path}});
+    }
+    if (cmd == "plan") return cmdPlan(r);
+    if (cmd == "sim") return cmdSim(r);
+    if (cmd == "poll") {
+        setPollInterval(r["interval_ms"].toInt(1500));
+        return ok({{"interval_ms", m_pollMs}});
+    }
+    return err(QStringLiteral("unknown command '%1' (try help)").arg(cmd));
+}
+
+QJsonObject Session::cmdPorts() {
+    QJsonArray a;
+    for (const QSerialPortInfo& p : QSerialPortInfo::availablePorts()) {
+        QJsonObject o{{"name", p.portName()}, {"location", p.systemLocation()}, {"description", p.description()},
+                      {"manufacturer", p.manufacturer()}};
+        if (p.hasVendorIdentifier())
+            o["usb"] = QStringLiteral("%1:%2").arg(p.vendorIdentifier(), 4, 16, QChar('0')).arg(p.productIdentifier(), 4, 16, QChar('0'));
+        a.append(o);
+    }
+    for (const QString& k : driverKinds())
+        a.append(QJsonObject{{"name", "sim:" + k}, {"description", "simulator (nothing is sent anywhere)"}});
+    return ok({{"ports", a}});
+}
+
+QJsonObject Session::cmdInstruments() {
+    QJsonArray a;
+    for (const QString& k : driverKinds()) {
+        auto d = makeDriver(k);
+        a.append(QJsonObject{{"instrument", k}, {"name", d->displayName()},
+                             {"serial_settings", d->serialSettings().describe()},
+                             {"capabilities", d->capabilities().toJson()},
+                             {"connect_plan", QJsonArray::fromStringList(d->connectPlan())}});
+    }
+    return ok({{"instruments", a}});
+}
+
+QJsonObject Session::cmdPlan(const QJsonObject& r) {
+    QString k = normalizeKind(r["instrument"].toString());
+    if (k.isEmpty()) k = kind();
+    auto d = makeDriver(k);
+    if (!d) return err("which instrument? instrument=lambda750|uv2101pc");
+    const QString action = r["action"].toString("scan");
+    if (action == "connect")
+        return ok({{"instrument", k}, {"serial_settings", d->serialSettings().describe()},
+                   {"plan", QJsonArray::fromStringList(d->connectPlan())}});
+    const ScanParams p = ScanParams::fromJson(r, params());
+    QString e;
+    if (!d->validate(p, &e)) return err(e);
+    return ok({{"instrument", k}, {"plan", QJsonArray::fromStringList(d->scanPlan(p))}});
+}
+
+QJsonObject Session::cmdConnect(const QJsonObject& r) {
+    if (m_busy) return err("busy with " + m_job);
+    if (isConnected()) return err("already connected; disconnect first");
+    const QString kind = normalizeKind(r["instrument"].toString());
+    auto probe = makeDriver(kind);
+    if (!probe) return err("instrument=lambda750 (PerkinElmer Lambda 750/900) or instrument=uv2101pc (Shimadzu UV-2101PC)");
+    QString port = r["port"].toString();
+    const bool dryRun = r["dry_run"].toBool(false);
+    const bool sim = dryRun || port == "sim" || port.startsWith("sim:");
+    if (!sim && port.isEmpty()) return err("port=<serial port> (see ports), or port=sim");
+    if (sim && port.startsWith("sim:") && normalizeKind(port.mid(4)) != kind)
+        return err("the simulator " + port + " is for another instrument");
+    if (!sim) {
+        const QString text =
+            QStringLiteral("LibreUVVis is about to open %1 (%2) and send to the %3:\n\n• %4\n\nOnly command forms the "
+                           "vendor software was seen to send are used; none switches a lamp. This software is untested "
+                           "on real hardware.\n\nIs the instrument on, idle, with the sample compartment closed, and "
+                           "the vendor software closed?")
+                .arg(port, probe->serialSettings().describe(), probe->displayName(), probe->connectPlan().join("\n• "));
+        bool approved = false;
+        if (m_confirm) approved = m_confirm(QStringLiteral("Connect to the %1?").arg(probe->displayName()), text);
+        else approved = r["yes"].toBool(false);
+        if (!approved) {
+            m_log.note("connection to " + port + " not approved; nothing sent");
+            return err(m_confirm ? "the operator did not approve the connection; nothing was sent"
+                                 : "a real instrument: pass yes=true once the operator has agreed (nothing was sent). "
+                                   "Try dry_run=true to see what would be sent.");
+        }
+    }
+    if (sim) port = dryRun ? QStringLiteral("dry-run") : "sim:" + kind;
+    if (!m_logDir.isEmpty()) {
+        const QString dir = m_logDir + "/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + "-" + kind +
+                            (dryRun ? "-dryrun" : sim ? "-sim" : "");
+        QString e;
+        if (m_log.setFile(dir + "/events.jsonl", &e)) {
+            QFile f(dir + "/session.json");
+            if (f.open(QIODevice::WriteOnly)) {
+                QJsonObject s{{"format", "libretap-session"}, {"version", 1},
+                              {"recorder", "LibreUVVis " LIBREUVVIS_VERSION}, {"host", ""},
+                              {"started", QDateTime::currentDateTime().toOffsetFromUtc(
+                                  QDateTime::currentDateTime().offsetFromUtc()).toString(Qt::ISODateWithMs)},
+                              {"clock", "Recorder's own wall clock; event t = seconds since 1970-01-01 UTC by that clock"},
+                              {"sources", QJsonArray{QJsonObject{{"id", "port"}, {"kind", "api-serial"},
+                                                                 {"label", port + " (LibreUVVis " + kind + ")"},
+                                                                 {"process", "LibreUVVis"}}}},
+                              {"note", sim ? "simulated" : ""}};
+                f.write(QJsonDocument(s).toJson());
+            }
+            QMutexLocker l(&m_mutex);
+            m_logFile = dir + "/events.jsonl";
+        }
+    }
+    {
+        QMutexLocker l(&m_mutex);
+        m_kind = kind;
+        m_port = port;
+        m_simulated = sim;
+        m_dryRun = dryRun;
+        m_identity = {};
+        m_status = {};
+        m_statusTime = 0;
+        m_statusError.clear();
+    }
+    const double scale = r.contains("time_scale") ? r["time_scale"].toDouble(1) : m_simScale;
+    const ScanParams p = params();
+    startJob("connect", [this, kind, port, sim, dryRun, scale](QString* e) {
+        auto driver = makeDriver(kind);
+        std::unique_ptr<Transport> io;
+        if (sim) {
+            auto s = makeSimulator(kind);
+            s->setTimeScale(scale);
+            io = std::make_unique<SimTransport>(std::move(s), dryRun);
+        } else {
+            io = std::make_unique<SerialTransport>(port, driver->serialSettings());
+        }
+        io->setLog(&m_log);
+        if (!io->open(e)) return false;
+        driver->setTransport(io.get());
+        QJsonObject id;
+        m_log.note("connecting: " + driver->displayName() + " on " + io->describe());
+        if (!driver->connectInstrument(&id, e)) {
+            io->close();
+            return false;
+        }
+        m_io = std::move(io);
+        m_driver = std::move(driver);
+        {
+            QMutexLocker l(&m_mutex);
+            m_connected = true;
+            m_identity = id;
+            m_transportDesc = m_io->describe();
+        }
+        m_log.note("connected");
+        if (m_pollMs > 0) m_pollTimer->start(m_pollMs);
+        QMetaObject::invokeMethod(m_worker, [this] { pollStatus(); }, Qt::QueuedConnection);
+        return true;
+    });
+    Q_UNUSED(p);
+    return ok({{"job", "connect"}, {"started", true}, {"port", port}, {"instrument", kind}});
+}
+
+QJsonObject Session::cmdDisconnect() {
+    if (m_busy) return err("busy with " + m_job + "; stop it first");
+    QMetaObject::invokeMethod(m_worker, [this] {
+        m_pollTimer->stop();
+        if (m_driver) m_driver->disconnect();
+        if (m_io) m_io->close();
+        m_driver.reset();
+        m_io.reset();
+    }, Qt::BlockingQueuedConnection);
+    {
+        QMutexLocker l(&m_mutex);
+        m_connected = false;
+        m_status = {};
+        m_transportDesc.clear();
+    }
+    m_log.note("disconnected");
+    emit stateChanged();
+    return ok({{"connected", false}});
+}
+
+QJsonObject Session::cmdSet(const QJsonObject& r) {
+    const ScanParams p = ScanParams::fromJson(r, params());
+    const QString k = kind();
+    if (auto d = makeDriver(k)) {
+        QString e;
+        if (!d->validate(p, &e)) return err(e);
+        const Capabilities c = d->capabilities();
+        QJsonArray ignored;
+        if (!c.step && std::isfinite(p.stepNm) && r.contains("step")) ignored.append("step");
+        if (!c.slit && std::isfinite(p.slitNm)) ignored.append("slit");
+        if (!c.integration && std::isfinite(p.integrationS)) ignored.append("integration");
+        {
+            QMutexLocker l(&m_mutex);
+            m_params = p;
+        }
+        emit stateChanged();
+        QJsonObject o{{"params", p.toJson()}};
+        if (!ignored.isEmpty()) o["not_settable_on_this_instrument"] = ignored;
+        return ok(o);
+    }
+    {
+        QMutexLocker l(&m_mutex);
+        m_params = p;
+    }
+    emit stateChanged();
+    return ok({{"params", p.toJson()}});
+}
+
+QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
+    if (m_busy) return err("busy with " + m_job);
+    if (!isConnected()) return err("not connected");
+    const QString k = kind();
+    auto probe = makeDriver(k);
+    const Capabilities caps = probe->capabilities();
+    if (job == "goto") {
+        const double nm = r["nm"].toDouble(NAN);
+        if (!std::isfinite(nm)) return err("nm=<wavelength>");
+        startJob(job, [this, nm](QString* e) { return m_driver->gotoWavelength(nm, e); });
+        return ok({{"job", job}, {"started", true}});
+    }
+    if (job == "autozero") {
+        if (!caps.autoZero) return err("no known auto-zero command for this instrument");
+        startJob(job, [this](QString* e) { return m_driver->autoZero(e); });
+        return ok({{"job", job}, {"started", true}});
+    }
+    ScanParams p = ScanParams::fromJson(r, params());
+    QString e;
+    if (!probe->validate(p, &e)) return err(e);
+    {
+        QMutexLocker l(&m_mutex);
+        m_params = p;
+    }
+    auto progress = [this](int done, int total, const Spectrum& part) { setProgress(done, total, part); };
+    if (job == "baseline" && caps.baselineKind == "instrument") {
+        startJob(job, [this, p, progress](QString* e) { return m_driver->baseline(p, progress, m_stop, e); });
+    } else if (job == "baseline") {   // Lambda: a background scan, kept here
+        startJob(job, [this, p, progress](QString* e) {
+            Spectrum s;
+            if (!m_driver->scan(p, &s, progress, m_stop, e)) return false;
+            s.title = "background";
+            QMutexLocker l(&m_mutex);
+            m_background = s;
+            m_spectrum = s;
+            return true;
+        });
+    } else {
+        const QString title = r["title"].toString();
+        startJob(job, [this, p, progress, title](QString* e) {
+            Spectrum s;
+            if (!m_driver->scan(p, &s, progress, m_stop, e)) return false;
+            s.title = title.isEmpty() ? QStringLiteral("scan ") + s.time.toString("yyyy-MM-dd HH:mm:ss") : title;
+            QMutexLocker l(&m_mutex);
+            if (s.ordinate == kRaw && !m_background.isEmpty()) {
+                Spectrum a;
+                QString e2;
+                if (absorbanceFromRatio(m_background, s, &a, &e2)) {
+                    a.meta["background_time"] = m_background.time.toString(Qt::ISODate);
+                    s = a;
+                } else {
+                    s.meta["note"] = "raw: background does not match (" + e2 + "); take a new baseline";
+                }
+            }
+            m_spectrum = s;
+            return true;
+        });
+    }
+    return ok({{"job", job}, {"started", true}, {"params", p.toJson()}});
+}
+
+void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
+    m_busy = true;
+    m_stop = false;
+    {
+        QMutexLocker l(&m_mutex);
+        m_job = job;
+        m_done = m_total = 0;
+        m_partial = {};
+    }
+    m_log.note("job " + job + " started");
+    emit stateChanged();
+    QMetaObject::invokeMethod(m_worker, [this, job, work] {
+        QString e;
+        bool r = false;
+        if (job != "connect" && !m_driver) e = "not connected";
+        else r = work(&e);
+        QMetaObject::invokeMethod(this, [this, job, r, e] { finishJob(job, r, e); }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+
+void Session::finishJob(const QString& job, bool r, const QString& e) {
+    {
+        QMutexLocker l(&m_mutex);
+        m_lastJob = job;
+        m_lastOk = r;
+        m_lastError = e;
+        m_job.clear();
+        m_partial = {};
+        if (job == "connect" && !r) {
+            m_connected = false;
+        }
+    }
+    m_log.note(QStringLiteral("job %1 %2%3").arg(job, r ? "done" : "failed", e.isEmpty() ? "" : ": " + e));
+    m_busy = false;
+    emit jobFinished(job, r, e);
+    emit stateChanged();
+    emit spectrumChanged();
+}
+
+void Session::setProgress(int done, int total, const Spectrum& part) {
+    {
+        QMutexLocker l(&m_mutex);
+        m_done = done;
+        m_total = total;
+        if (!part.isEmpty()) m_partial = part;
+    }
+    emit stateChanged();
+    if (!part.isEmpty()) emit spectrumChanged();
+}
+
+void Session::pollStatus() {   // worker thread
+    if (!m_driver || m_busy || m_inPoll) return;
+    m_inPoll = true;
+    InstrumentStatus st;
+    QString e;
+    const bool r = m_driver->status(&st, &e);
+    {
+        QMutexLocker l(&m_mutex);
+        if (r) {
+            m_status = st;
+            m_statusTime = nowEpoch();
+            m_statusError.clear();
+        } else {
+            m_statusError = e;
+        }
+    }
+    m_inPoll = false;
+    emit stateChanged();
+}
+
+QJsonObject Session::cmdSpectrum(const QJsonObject& r) {
+    const QString which = r["which"].toString("current");
+    Spectrum s = which == "background" ? background() : spectrum();
+    if (s.isEmpty()) return err("no " + which + " spectrum yet");
+    const QString ord = r["ordinate"].toString();
+    if (!ord.isEmpty()) {
+        Spectrum c;
+        QString e;
+        if (!s.convertedTo(ord == "T" ? kPercentT : ord, &c, &e)) return err(e);
+        s = c;
+    }
+    return ok({{"spectrum", s.toJson(r["points"].toBool(true))}});
+}
+
+QJsonObject Session::cmdBackground(const QJsonObject& r) {
+    if (r["clear"].toBool()) {
+        QMutexLocker l(&m_mutex);
+        m_background = {};
+    }
+    return ok({{"background", background().toJson(false)}});
+}
+
+QJsonObject Session::cmdSave(const QJsonObject& r) {
+    const QString path = r["path"].toString();
+    if (path.isEmpty()) return err("path=<file.csv or file.jdx>");
+    const QString which = r["which"].toString("current");
+    Spectrum s = which == "background" ? background() : spectrum();
+    if (s.isEmpty()) return err("no " + which + " spectrum to save");
+    const QString ord = r["ordinate"].toString();
+    if (!ord.isEmpty()) {
+        Spectrum c;
+        QString e;
+        if (!s.convertedTo(ord == "T" ? kPercentT : ord, &c, &e)) return err(e);
+        s = c;
+    }
+    QString e;
+    if (!saveSpectrumFile(s, path, &e)) return err(e);
+    m_log.note("saved " + path);
+    return ok({{"path", QFileInfo(path).absoluteFilePath()}, {"points", s.size()}, {"ordinate", s.ordinate}});
+}
+
+QJsonObject Session::cmdOpen(const QJsonObject& r) {
+    const QString path = r["path"].toString();
+    Spectrum s;
+    QString e;
+    if (!readSpectrumFile(path, &s, &e)) return err(e);
+    {
+        QMutexLocker l(&m_mutex);
+        m_spectrum = s;
+    }
+    emit spectrumChanged();
+    return ok({{"spectrum", s.toJson(r["points"].toBool(false))}});
+}
+
+QJsonObject Session::cmdLog(const QJsonObject& r) {
+    const int max = r["max"].toInt(500);
+    QVector<TrafficEntry> v = r.contains("tail") ? m_log.tail(r["tail"].toInt(50))
+                                                 : m_log.since(qint64(r["since"].toDouble(0)), max);
+    QJsonArray a;
+    for (const auto& e : v) a.append(e.toJson());
+    return ok({{"entries", a}, {"last_seq", m_log.lastSeq()}, {"log_file", m_log.file()}});
+}
+
+QJsonObject Session::cmdSim(const QJsonObject& r) {
+    const QString key = r["key"].toString();
+    const QJsonValue value = r["value"];
+    if (!isConnected()) return err("not connected");
+    if (m_busy) return err("busy with " + m_job);
+    bool done = false;
+    QString e;
+    QJsonValue now;
+    QMetaObject::invokeMethod(m_worker, [&] {
+        auto* st = dynamic_cast<SimTransport*>(m_io.get());
+        if (!st) {
+            e = "not a simulated connection";
+            return;
+        }
+        if (!value.isUndefined() && !value.isNull()) done = st->simulator()->setOption(key, value, &e);
+        else done = true;
+        now = st->simulator()->option(key);
+    }, Qt::BlockingQueuedConnection);
+    if (!done) return err(e);
+    return ok({{"key", key}, {"value", now}});
+}
+
+}  // namespace uvvis

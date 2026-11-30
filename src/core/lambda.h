@@ -1,0 +1,84 @@
+#pragma once
+// PerkinElmer Lambda 750 (firmware: Lambda 900) over RS-232: 9600 8N1, RTS and DTR on, XON/XOFF configured, LF line
+// ends, ASCII. Protocol: protocols/perkinelmer-lambda-750.md.
+//   query  NODE:SUB?            -> bare value
+//   set    NODE:SUB <value>     -> "OK: REG" ; apply with NODE:SUB:EN (blocks until the hardware is there: up to ~17 s)
+//   scan   REG:SCAN:MODE MONO, STA, INT, END, EN, RUN, then REG:SCAN:DATA? polled: one or more comma-separated
+//          values, or ERROR: 110, "End of data" (nothing ready yet, or finished). Axis: STA - i*INT.
+// The values are a linear, transmission-like energy; the PC computes A = log10(E_background / E_sample).
+#include "core/driver.h"
+
+#include <QByteArray>
+#include <QVector>
+#include <random>
+
+namespace uvvis {
+
+namespace lambda {
+
+struct ErrorLine { int code = 0; QString text; };
+bool parseError(const QByteArray& line, ErrorLine* e);                   // "ERROR: 110, \"End of data\""
+bool parseStatus(const QByteArray& line, QString* phase, QString* activity);   // "Ready,Ready"
+// A REG:SCAN:DATA? answer: values appended to out; endOfData set for ERROR: 110. False for anything else.
+bool parseData(const QByteArray& line, QVector<double>* out, bool* endOfData);
+QByteArray fmt6(double v);   // 800.000000
+int pointCount(double start, double end, double step);   // (STA - END)/INT + 1, or -1 if not a whole number
+bool checkLine(const QByteArray& line, QString* why);   // the allowlist
+
+}  // namespace lambda
+
+class LambdaDriver : public Driver {
+public:
+    QString kind() const override { return QStringLiteral("lambda750"); }
+    QString displayName() const override { return QStringLiteral("PerkinElmer Lambda 750/900"); }
+    SerialSettings serialSettings() const override;
+    Capabilities capabilities() const override;
+    QStringList connectPlan() const override;
+    QStringList scanPlan(const ScanParams& p) const override;
+    bool checkCommand(const QByteArray& command, QString* why) const override;
+
+    bool connectInstrument(QJsonObject* identity, QString* error) override;
+    bool status(InstrumentStatus* st, QString* error) override;
+    bool validate(const ScanParams& p, QString* error) const override;
+    bool scan(const ScanParams& p, Spectrum* out, const ProgressFn& progress, const std::atomic_bool& stop,
+              QString* error) override;
+    bool autoZero(QString* error) override;
+    bool gotoWavelength(double nm, QString* error) override;
+    void pump() override;
+
+    // Sends one line (allowlist-checked) and reads the next line. timeoutMs: how long to wait for the answer.
+    bool ask(const QByteArray& cmd, QByteArray* answer, int timeoutMs, QString* error);
+    // A set or :EN: the answer must be "OK: ...".
+    bool set(const QByteArray& cmd, int timeoutMs, QString* error);
+
+private:
+    bool readLine(QByteArray* line, int timeoutMs);
+    QStringList slitLines(double slit) const;
+    QStringList averLines(double t) const;
+    bool sendStop(QString* error);
+    QByteArray m_rx;
+};
+
+// Answers like the Lambda 750 did in the recordings; energies are synthetic (a lamp-and-detector curve, and with a
+// sample in, a band at 520 nm and the water band at 970 nm).
+class LambdaSimulator : public Simulator {
+public:
+    QString kind() const override { return QStringLiteral("lambda750"); }
+    double energyAt(double nm, bool withSample) const;
+
+protected:
+    void onBytes(const QByteArray& bytes) override;
+
+private:
+    void handle(const QByteArray& line);
+    void answer(const QByteArray& line, double delay);
+    QByteArray m_buf;
+    double m_mono = 800, m_slit = 2.0, m_aver = 0.2;
+    double m_sta = 800, m_int = 1, m_end = 250, m_stagedMono = 800, m_stagedSlit = 2.0, m_stagedAver = 0.2;
+    bool m_running = false;
+    double m_runT0 = 0, m_dt = 0.21;
+    int m_n = 0, m_delivered = 0;
+    std::mt19937 m_rng{750};
+};
+
+}  // namespace uvvis

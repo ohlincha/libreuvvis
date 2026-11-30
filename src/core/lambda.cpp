@@ -1,0 +1,508 @@
+#include "core/lambda.h"
+
+#include "core/trafficlog.h"
+
+#include <QDeadlineTimer>
+#include <QRegularExpression>
+#include <QSet>
+#include <QThread>
+#include <cmath>
+
+namespace uvvis {
+namespace lambda {
+
+bool parseError(const QByteArray& line, ErrorLine* e) {
+    static const QRegularExpression re(R"re(^ERROR:\s*(-?\d+)\s*,\s*"?([^"]*)"?\s*$)re");
+    const auto m = re.match(QString::fromLatin1(line.trimmed()));
+    if (!m.hasMatch()) return false;
+    e->code = m.captured(1).toInt();
+    e->text = m.captured(2);
+    return true;
+}
+
+bool parseStatus(const QByteArray& line, QString* phase, QString* activity) {
+    const QByteArray l = line.trimmed();
+    if (l.isEmpty() || l.startsWith("ERROR") || l.startsWith("OK:")) return false;
+    const int c = l.indexOf(',');
+    if (c < 0) return false;
+    *phase = QString::fromLatin1(l.left(c));
+    *activity = QString::fromLatin1(l.mid(c + 1));
+    return true;
+}
+
+bool parseData(const QByteArray& line, QVector<double>* out, bool* endOfData) {
+    *endOfData = false;
+    ErrorLine e;
+    if (parseError(line, &e)) {
+        if (e.code == 110) {
+            *endOfData = true;
+            return true;
+        }
+        return false;
+    }
+    const QList<QByteArray> parts = line.trimmed().split(',');
+    QVector<double> vals;
+    for (const QByteArray& p : parts) {
+        bool ok = false;
+        const double v = p.trimmed().toDouble(&ok);
+        if (!ok) return false;
+        vals.append(v);
+    }
+    *out += vals;
+    return !vals.isEmpty();
+}
+
+QByteArray fmt6(double v) { return QByteArray::number(v, 'f', 6); }
+
+int pointCount(double start, double end, double step) {
+    if (!(step > 0)) return -1;
+    const double k = (start - end) / step;
+    const double r = std::round(k);
+    if (std::abs(k - r) > 1e-6 || r < 1) return -1;
+    return int(r) + 1;
+}
+
+static constexpr double kMinNm = 175, kMaxNm = 3300;
+
+bool checkLine(const QByteArray& line, QString* why) {
+    // Sent by the vendor software exactly like this (recordings of 2026-11-29/30). Nothing that switches a lamp
+    // (REG:LAMP, REG:UVLA, REG:VISLA), nothing from SERV:IICB (raw I2C) and no clock setting.
+    static const QSet<QByteArray> exact = {
+        "SYST:STOP", "SYST:STAT?", "SYST:ID?", "SYST:VERS?", "SERV:INST:SERN?", "DIAG:ACC:NAM?",
+        "DIAG:MONO:POS?", "DIAG:SLIT:POS?", "DIAG:CBM:POS?", "DIAG:SAMP:POS?", "DIAG:IDLE:DATA?",
+        "DIAG:0TCAL?", "DIAG:SLITCAL?", "DIAG:UVVISCAL?", "DIAG:NIRCAL?",
+        "REG:SCAN:MODE MONO", "REG:SCAN:EN", "REG:SCAN:RUN", "REG:SCAN:DATA?", "REG:MONO:EN",
+        "REG:0TCAL:MOD MEASURE", "REG:0TCAL:EN", "REG:0TCAL:SAVE",
+        "REG:SLIT:MOD auto", "REG:SLIT:DEP:NUM 2", "REG:SLIT:DEP:WAV[1]  3350.000000",
+        "REG:SLIT:DEP:POS[1]  servo", "REG:SLIT:DEP:WAV[2]  860.800000", "REG:SLIT:EN",
+        "REG:AVER:MOD auto", "REG:AVER:DEP:NUM 2", "REG:AVER:DEP:WAV[1]  3350.000000",
+        "REG:AVER:DEP:WAV[2]  860.800000", "REG:AVER:EN"};
+    if (exact.contains(line)) return true;
+    struct Form { QRegularExpression re; double lo, hi; const char* what; };
+    static const Form forms[] = {
+        {QRegularExpression(R"(^REG:SCAN:(?:STA|END) (\d+\.\d{6})$)"), kMinNm, kMaxNm, "wavelength 175 to 3300 nm"},
+        {QRegularExpression(R"(^REG:MONO:POS (\d+\.\d{6})$)"), kMinNm, kMaxNm, "wavelength 175 to 3300 nm"},
+        {QRegularExpression(R"(^REG:SCAN:INT (\d+\.\d{6})$)"), 0.01, 5, "data interval 0.01 to 5 nm"},
+        {QRegularExpression(R"(^REG:SLIT:DEP:POS\[2\]  (\d+\.\d{6})$)"), 0.05, 5, "UV/Vis slit 0.05 to 5 nm"},
+        {QRegularExpression(R"(^REG:AVER:DEP:TIME\[[12]\]  (\d+\.\d{6})$)"), 0.04, 5, "response time 0.04 to 5 s"},
+    };
+    const QString s = QString::fromLatin1(line);
+    for (const Form& f : forms) {
+        const auto m = f.re.match(s);
+        if (!m.hasMatch()) continue;
+        const double v = m.captured(1).toDouble();
+        if (v >= f.lo - 1e-9 && v <= f.hi + 1e-9) return true;
+        if (why) *why = QStringLiteral("value out of range (%1)").arg(f.what);
+        return false;
+    }
+    if (why) *why = QStringLiteral("not on the allowlist (forms the vendor software was seen to send, without lamps, I2C, clock and hardware tables)");
+    return false;
+}
+
+}  // namespace lambda
+
+using namespace lambda;
+
+// ======================================================================= driver
+
+SerialSettings LambdaDriver::serialSettings() const {
+    SerialSettings s;
+    s.baud = 9600;
+    s.dataBits = 8;
+    s.parity = 'N';
+    s.stopBits = 1;
+    s.rts = s.dtr = true;
+    s.xonxoff = true;   // as the vendor program's SetCommState; never exercised (all ASCII)
+    return s;
+}
+
+Capabilities LambdaDriver::capabilities() const {
+    Capabilities c;
+    c.minNm = kMinNm;
+    c.maxNm = kMaxNm;
+    c.step = true;
+    c.slit = true;
+    c.integration = true;
+    c.autoZero = true;
+    c.baseline = true;
+    c.baselineKind = "pc";
+    c.gotoWavelength = true;
+    c.stopScan = true;
+    c.scanOrdinate = kRaw;
+    c.notes = {
+        "A scan returns the instrument's linear energy; take a baseline (background scan, blank in the beam) first, "
+        "then sample scans are shown as A = log10(E_background/E_sample).",
+        "Slit: the UV/Vis (PMT) slit below 860.8 nm, through the slit table; the NIR slit stays servo.",
+        "Integration: the response time table (same value both sides of 860.8 nm).",
+        "Scan speed: no separate command known (it follows from data interval and response time).",
+        "Lamps, grating, detector, filter and attenuator tables are left as the vendor software set them.",
+        "Detector saturation is silent on the wire: values fall to about 0 or below; flagged in the result.",
+    };
+    return c;
+}
+
+QStringList LambdaDriver::connectPlan() const {
+    return {"SYST:STAT? (status)", "SYST:ID?, SYST:VERS?, SERV:INST:SERN?, DIAG:ACC:NAM? (identity, read only)",
+            "then idle polling: SYST:STAT?, DIAG:MONO:POS?, DIAG:SLIT:POS?, DIAG:IDLE:DATA?"};
+}
+
+QStringList LambdaDriver::slitLines(double slit) const {
+    return {"REG:SLIT:MOD auto", "REG:SLIT:DEP:NUM 2", "REG:SLIT:DEP:WAV[1]  3350.000000",
+            "REG:SLIT:DEP:POS[1]  servo", "REG:SLIT:DEP:WAV[2]  860.800000",
+            "REG:SLIT:DEP:POS[2]  " + QString::fromLatin1(fmt6(slit)), "REG:SLIT:EN"};
+}
+
+QStringList LambdaDriver::averLines(double t) const {
+    const QString v = QString::fromLatin1(fmt6(t));
+    return {"REG:AVER:MOD auto", "REG:AVER:DEP:NUM 2", "REG:AVER:DEP:WAV[1]  3350.000000",
+            "REG:AVER:DEP:TIME[1]  " + v, "REG:AVER:DEP:WAV[2]  860.800000", "REG:AVER:DEP:TIME[2]  " + v,
+            "REG:AVER:EN"};
+}
+
+QStringList LambdaDriver::scanPlan(const ScanParams& p) const {
+    QStringList l{"SYST:STAT? (must be Ready)"};
+    if (std::isfinite(p.slitNm)) l += slitLines(p.slitNm);
+    if (std::isfinite(p.integrationS)) l += averLines(p.integrationS);
+    l += {"REG:SCAN:MODE MONO", "REG:SCAN:STA " + QString::fromLatin1(fmt6(p.startNm)),
+          "REG:SCAN:INT " + QString::fromLatin1(fmt6(p.stepNm)), "REG:SCAN:END " + QString::fromLatin1(fmt6(p.endNm)),
+          "REG:SCAN:EN (drives to the start)", "REG:SCAN:RUN",
+          QStringLiteral("REG:SCAN:DATA? polled until %1 values").arg(pointCount(p.startNm, p.endNm, p.stepNm)),
+          "REG:MONO:POS " + QString::fromLatin1(fmt6(p.startNm)) + ", REG:MONO:EN (park at the start, as the vendor)"};
+    return l;
+}
+
+bool LambdaDriver::checkCommand(const QByteArray& c, QString* why) const { return checkLine(c, why); }
+
+bool LambdaDriver::readLine(QByteArray* line, int timeoutMs) {
+    QDeadlineTimer dl(timeoutMs);
+    for (;;) {
+        const int nl = m_rx.indexOf('\n');
+        if (nl >= 0) {
+            *line = m_rx.left(nl);
+            m_rx.remove(0, nl + 1);
+            if (line->endsWith('\r')) line->chop(1);
+            return true;
+        }
+        if (dl.hasExpired()) return false;
+        m_rx += m_io->receive(std::max(1, int(std::min<qint64>(dl.remainingTime(), 200))));
+    }
+}
+
+void LambdaDriver::pump() {
+    if (!m_io) return;
+    m_rx += m_io->receive(5);
+    QByteArray l;
+    while (readLine(&l, 0)) m_io->note("unasked line from the instrument: " + TrafficLog::render(l));
+}
+
+bool LambdaDriver::ask(const QByteArray& cmd, QByteArray* answer, int timeoutMs, QString* error) {
+    auto fail = [&](const QString& m) {
+        if (error) *error = m;
+        if (m_io->log()) m_io->log()->error(m);
+        return false;
+    };
+    QString why;
+    if (!checkLine(cmd, &why)) return fail(QStringLiteral("refused to send %1: %2").arg(QString::fromLatin1(cmd), why));
+    if (!m_io->send(cmd + '\n')) return fail("write failed");
+    if (!readLine(answer, timeoutMs))
+        return fail(QStringLiteral("no answer to %1 within %2 s").arg(QString::fromLatin1(cmd)).arg(timeoutMs / 1000.0));
+    return true;
+}
+
+bool LambdaDriver::set(const QByteArray& cmd, int timeoutMs, QString* error) {
+    QByteArray a;
+    if (!ask(cmd, &a, timeoutMs, error)) return false;
+    if (a.startsWith("OK:")) return true;
+    if (error) *error = QStringLiteral("%1 answered %2").arg(QString::fromLatin1(cmd), QString::fromLatin1(a));
+    if (m_io->log()) m_io->log()->error(*error);
+    return false;
+}
+
+bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
+    pump();
+    QByteArray a;
+    if (!ask("SYST:STAT?", &a, 3000, error)) return false;
+    QString phase, activity;
+    if (!parseStatus(a, &phase, &activity)) {
+        if (error) *error = "unexpected status answer: " + TrafficLog::render(a) + " (9600 8N1? the right instrument?)";
+        return false;
+    }
+    (*id)["phase"] = phase;
+    if (!ask("SYST:ID?", &a, 3000, error)) return false;
+    (*id)["id"] = QString::fromLatin1(a);
+    if (!a.contains("Lambda")) {
+        if (error) *error = "not a Lambda: SYST:ID? answered " + TrafficLog::render(a);
+        return false;
+    }
+    if (!ask("SYST:VERS?", &a, 3000, error)) return false;
+    (*id)["version"] = QString::fromLatin1(a);
+    if (!ask("SERV:INST:SERN?", &a, 3000, error)) return false;
+    (*id)["serial"] = QString::fromLatin1(a);
+    (*id)["model"] = a.startsWith("750") ? "Lambda 750" : "Lambda (firmware: Lambda 900)";
+    if (!ask("DIAG:ACC:NAM?", &a, 3000, error)) return false;
+    (*id)["accessories"] = QString::fromLatin1(a);
+    return true;
+}
+
+bool LambdaDriver::status(InstrumentStatus* st, QString* error) {
+    pump();
+    QByteArray a;
+    if (!ask("SYST:STAT?", &a, 3000, error)) return false;
+    if (!parseStatus(a, &st->phase, &st->activity)) {
+        if (error) *error = "unexpected status answer: " + TrafficLog::render(a);
+        return false;
+    }
+    st->ready = st->phase == "Ready";
+    if (!ask("DIAG:MONO:POS?", &a, 3000, error)) return false;
+    st->wavelengthNm = a.toDouble();
+    if (!ask("DIAG:SLIT:POS?", &a, 3000, error)) return false;
+    st->slitNm = a.toDouble();
+    if (!ask("DIAG:IDLE:DATA?", &a, 3000, error)) return false;
+    bool ok = false;
+    const double v = a.toDouble(&ok);
+    if (ok) {
+        st->reading = v;
+        st->readingOrdinate = kRaw;
+    }
+    return true;
+}
+
+bool LambdaDriver::validate(const ScanParams& p, QString* error) const {
+    auto fail = [error](const QString& m) { if (error) *error = m; return false; };
+    if (!std::isfinite(p.startNm) || !std::isfinite(p.endNm)) return fail("start and end are needed");
+    if (p.startNm > kMaxNm || p.endNm < kMinNm) return fail("the Lambda 750 range here is 175 to 3300 nm");
+    if (p.startNm <= p.endNm) return fail("scans run downward: start must be above end (as the vendor software did)");
+    if (!std::isfinite(p.stepNm)) return fail("the data interval (step) is needed");
+    if (p.stepNm < 0.01 || p.stepNm > 5) return fail("data interval 0.01 to 5 nm");
+    if (pointCount(p.startNm, p.endNm, p.stepNm) < 0) return fail("(start − end) must be a whole number of steps");
+    if (std::isfinite(p.slitNm) && (p.slitNm < 0.05 || p.slitNm > 5)) return fail("slit 0.05 to 5 nm");
+    if (std::isfinite(p.integrationS) && (p.integrationS < 0.04 || p.integrationS > 5))
+        return fail("response time 0.04 to 5 s");
+    return true;
+}
+
+bool LambdaDriver::sendStop(QString* error) {
+    // As the vendor's Stop button: SYST:STOP -> OK: SYST, ERROR: 111 "Manual stop", SYST:STOP -> OK: SYST.
+    if (!set("SYST:STOP", 5000, error)) return false;
+    QByteArray l;
+    while (readLine(&l, 500)) m_io->note("after stop: " + TrafficLog::render(l));
+    if (!set("SYST:STOP", 5000, error)) return false;
+    while (readLine(&l, 300)) m_io->note("after stop: " + TrafficLog::render(l));
+    return true;
+}
+
+bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& progress, const std::atomic_bool& stop,
+                        QString* error) {
+    if (!validate(p, error)) return false;
+    pump();
+    QByteArray a;
+    if (!ask("SYST:STAT?", &a, 3000, error)) return false;
+    QString phase, activity;
+    if (!parseStatus(a, &phase, &activity) || phase != "Ready") {
+        if (error) *error = "the instrument is not ready: " + TrafficLog::render(a);
+        return false;
+    }
+    constexpr int kEn = 90000;   // :EN blocks until the hardware has arrived (17 s seen for 1000 nm)
+    if (std::isfinite(p.slitNm))
+        for (const QString& l : slitLines(p.slitNm))
+            if (!set(l.toLatin1(), l.endsWith(":EN") ? kEn : 5000, error)) return false;
+    if (std::isfinite(p.integrationS))
+        for (const QString& l : averLines(p.integrationS))
+            if (!set(l.toLatin1(), l.endsWith(":EN") ? kEn : 5000, error)) return false;
+    const int n = pointCount(p.startNm, p.endNm, p.stepNm);
+    if (!set("REG:SCAN:MODE MONO", 5000, error) || !set("REG:SCAN:STA " + fmt6(p.startNm), 5000, error) ||
+        !set("REG:SCAN:INT " + fmt6(p.stepNm), 5000, error) || !set("REG:SCAN:END " + fmt6(p.endNm), 5000, error) ||
+        !set("REG:SCAN:EN", kEn, error))
+        return false;
+    if (stop) {
+        if (error) *error = "stopped before the scan started";
+        return false;
+    }
+    if (!set("REG:SCAN:RUN", 10000, error)) return false;
+
+    Spectrum s;
+    s.instrument = kind();
+    s.ordinate = kRaw;
+    s.time = QDateTime::currentDateTime();
+    QVector<double> vals;
+    QDeadlineTimer quiet(60000);
+    bool stopped = false;
+    while (vals.size() < n) {
+        if (stop) {
+            m_io->note("stop asked: sending SYST:STOP as the vendor's Stop button");
+            QString e2;
+            sendStop(&e2);
+            stopped = true;
+            break;
+        }
+        if (!ask("REG:SCAN:DATA?", &a, 10000, error)) return false;
+        bool end = false;
+        const int before = vals.size();
+        if (!parseData(a, &vals, &end)) {
+            ErrorLine e;
+            if (parseError(a, &e) && e.code == 111) {
+                stopped = true;
+                break;
+            }
+            if (error) *error = "unexpected scan data: " + TrafficLog::render(a);
+            return false;
+        }
+        if (vals.size() > before) {
+            quiet.setRemainingTime(60000);
+            if (progress) {
+                Spectrum part = s;
+                for (int i = 0; i < vals.size() && i < n; ++i) part.x.append(p.startNm - i * p.stepNm);
+                part.y = vals.mid(0, part.x.size());
+                progress(vals.size(), n, part);
+            }
+        } else {
+            if (quiet.hasExpired()) {
+                if (error) *error = QStringLiteral("no scan data for 60 s (%1 of %2 points)").arg(vals.size()).arg(n);
+                return false;
+            }
+            QThread::msleep(60);
+        }
+    }
+    if (vals.size() > n) {
+        m_io->note(QStringLiteral("%1 values for %2 points; extra ignored").arg(vals.size()).arg(n));
+        vals.resize(n);
+    }
+    for (int i = 0; i < vals.size(); ++i) s.x.append(p.startNm - i * p.stepNm);
+    s.y = vals;
+    int low = 0;
+    for (double v : vals) low += v <= 0;
+    s.meta["start_nm"] = p.startNm;
+    s.meta["end_nm"] = p.endNm;
+    s.meta["step_nm"] = p.stepNm;
+    if (std::isfinite(p.slitNm)) s.meta["slit_nm"] = p.slitNm;
+    if (std::isfinite(p.integrationS)) s.meta["response_s"] = p.integrationS;
+    if (low) s.meta["warning"] = QStringLiteral("%1 points at or below zero: no light or a saturated detector").arg(low);
+    if (stopped) s.meta["stopped"] = true;
+    *out = s;
+    QString e2;   // park at the start, as the vendor software did after every scan
+    if (!set("REG:MONO:POS " + fmt6(p.startNm), 5000, &e2) || !set("REG:MONO:EN", kEn, &e2))
+        m_io->note("parking at the start wavelength failed: " + e2);
+    if (stopped) {
+        if (error) *error = QStringLiteral("stopped after %1 of %2 points").arg(vals.size()).arg(n);
+        return false;
+    }
+    return true;
+}
+
+bool LambdaDriver::autoZero(QString* error) {
+    pump();
+    return set("REG:0TCAL:MOD MEASURE", 5000, error) && set("REG:0TCAL:EN", 90000, error) &&
+           set("REG:0TCAL:SAVE", 30000, error);
+}
+
+bool LambdaDriver::gotoWavelength(double nm, QString* error) {
+    if (nm < kMinNm || nm > kMaxNm) {
+        if (error) *error = "the Lambda 750 range here is 175 to 3300 nm";
+        return false;
+    }
+    pump();
+    return set("REG:MONO:POS " + fmt6(nm), 5000, error) && set("REG:MONO:EN", 90000, error);
+}
+
+// ======================================================================= simulator
+
+double LambdaSimulator::energyAt(double nm, bool withSample) const {
+    // lamp and detector response: a broad hump, dying below about 260 nm (synthetic)
+    double e = 0.22 * std::exp(-std::pow((nm - 700) / 500, 2)) * (1 - std::exp(-(nm - 240) / 25));
+    if (nm < 240) e = 0;
+    if (withSample)
+        e *= std::pow(10.0, -(0.6 * std::exp(-0.5 * std::pow((nm - 520) / 30, 2)) +
+                              0.25 * std::exp(-0.5 * std::pow((nm - 970) / 35, 2)) + 0.02));
+    return e;
+}
+
+void LambdaSimulator::answer(const QByteArray& line, double delay) { send(line + '\n', delay); }
+
+void LambdaSimulator::onBytes(const QByteArray& bytes) {
+    m_buf += bytes;
+    int nl;
+    while ((nl = m_buf.indexOf('\n')) >= 0) {
+        const QByteArray l = m_buf.left(nl);
+        m_buf.remove(0, nl + 1);
+        handle(l);
+    }
+}
+
+void LambdaSimulator::handle(const QByteArray& l) {
+    std::normal_distribution<double> noise(0, 0.00015);
+    auto num2 = [](double v) { return QByteArray::number(v, 'f', 2); };
+    auto valueAfter = [](const QByteArray& line) { return line.mid(line.lastIndexOf(' ') + 1).toDouble(); };
+    if (l == "SYST:STAT?") return answer("Ready,Ready", 0.12);
+    if (l == "SYST:ID?") return answer("Lambda 900 UV/VIS/NIR", 0.12);
+    if (l == "SYST:VERS?") return answer("1.61.00 Lambda 900", 0.12);
+    if (l == "SERV:INST:SERN?") return answer("750L0000000", 0.1);   // synthetic
+    if (l == "DIAG:ACC:NAM?") return answer("RBeamAtt,SBeamAtt,60mm sphere", 0.12);
+    if (l == "DIAG:MONO:POS?") return answer(num2(m_mono), 0.15);
+    if (l == "DIAG:SLIT:POS?") return answer(m_mono > 860.8 ? "20.00" : num2(m_slit + 0.01 * (m_slit >= 2)), 0.15);
+    if (l == "DIAG:CBM:POS?") return answer("100", 0.1);
+    if (l == "DIAG:SAMP:POS?") return answer("FRONT", 0.1);
+    if (l == "DIAG:IDLE:DATA?") return answer(fmt6(energyAt(m_mono, m_sample) + noise(m_rng)), 0.13);
+    if (l.startsWith("DIAG:") && l.endsWith("CAL?")) return answer("Date: 2026/01/01 00:00:00;Calibration: pass", 0.25);
+    if (l == "SYST:STOP") {
+        answer("OK: SYST", 0.12);
+        if (m_running) {
+            m_running = false;
+            answer("ERROR: 111, \"Manual stop\"", 0.1);
+        }
+        return;
+    }
+    if (l == "REG:SCAN:DATA?") {
+        if (m_running) {
+            const int avail = std::min(m_n, int(std::floor((now() - m_runT0) / m_dt)) + (now() >= m_runT0 ? 1 : 0));
+            if (avail > m_delivered) {
+                QByteArray out;
+                const int upto = std::min(avail, m_delivered + 18);
+                for (int i = m_delivered; i < upto; ++i) {
+                    if (!out.isEmpty()) out += ',';
+                    out += fmt6(energyAt(m_sta - i * m_int, m_sample) + noise(m_rng));
+                }
+                m_delivered = upto;
+                m_mono = m_sta - (upto - 1) * m_int;
+                if (m_delivered >= m_n) m_running = false;
+                return answer(out, 0.12);
+            }
+        }
+        return answer("ERROR: 110, \"End of data\"", 0.12);
+    }
+    if (l == "REG:SCAN:RUN") {
+        m_n = lambda::pointCount(m_sta, m_end, m_int);
+        if (m_n < 1) return answer("ERROR: -222, \"Data out of range\"", 0.1);   // simulator only
+        m_running = true;
+        m_delivered = 0;
+        m_dt = 0.01 + m_aver;
+        m_runT0 = now() + 0.32 + 4.7;
+        return answer("OK: REG", 0.32);
+    }
+    // :EN commands block until the hardware is there
+    if (l == "REG:SCAN:EN") {
+        const double t = 1.0 + std::abs(m_mono - m_sta) * 0.03;
+        m_mono = m_sta;
+        return answer("OK: REG", t);
+    }
+    if (l == "REG:MONO:EN") {
+        const double t = 0.5 + std::abs(m_mono - m_stagedMono) * 0.03;
+        m_mono = m_stagedMono;
+        return answer("OK: REG", t);
+    }
+    if (l == "REG:SLIT:EN") { m_slit = m_stagedSlit; return answer("OK: REG", 3.4); }
+    if (l == "REG:AVER:EN") { m_aver = m_stagedAver; return answer("OK: REG", 2.9); }
+    if (l == "REG:0TCAL:EN") return answer("OK: REG", 4.9);
+    if (l == "REG:0TCAL:SAVE") return answer("OK: REG", 2.3);
+    if (l.endsWith(":EN")) return answer("OK: REG", 3.0);
+    if (l.startsWith("REG:SCAN:STA ")) m_sta = valueAfter(l);
+    else if (l.startsWith("REG:SCAN:END ")) m_end = valueAfter(l);
+    else if (l.startsWith("REG:SCAN:INT ")) m_int = valueAfter(l);
+    else if (l.startsWith("REG:MONO:POS ")) m_stagedMono = valueAfter(l);
+    else if (l.startsWith("REG:SLIT:DEP:POS[2] ")) m_stagedSlit = valueAfter(l);
+    else if (l.startsWith("REG:AVER:DEP:TIME[2] ")) m_stagedAver = valueAfter(l);
+    if (l.startsWith("REG:") && l.contains(' ')) return answer("OK: REG", 0.15);
+    if (l.startsWith("SYST:") && l.contains(' ')) return answer("OK: SYST", 0.12);
+    answer("ERROR: -113, \"Undefined header\"", 0.1);   // simulator only; the real answer is not known
+}
+
+}  // namespace uvvis
