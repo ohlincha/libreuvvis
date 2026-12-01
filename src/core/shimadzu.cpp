@@ -574,6 +574,13 @@ bool ShimadzuSimulator::setOption(const QString& key, const QJsonValue& value, Q
         m_initialised = !value.toBool();
         return true;
     }
+    if (key == "answer") {   // emulation experiments: "Q=Q1,S=S5" answers those commands with those frames
+        for (const QString& kv : value.toString().split(',', Qt::SkipEmptyParts)) {
+            const int eq = kv.indexOf('=');
+            if (eq > 0) m_answers[kv.left(eq).toLatin1()] = kv.mid(eq + 1).toLatin1();
+        }
+        return true;
+    }
     if (key == "self_test_s") {
         m_stepS = value.toDouble(22.5);
         return true;
@@ -597,7 +604,7 @@ void ShimadzuSimulator::reply(const QVector<QByteArray>& frames, double firstDel
     m_script.push_back({QByteArray(1, ENQ), firstDelay});
     for (const QByteArray& f : frames) m_script.push_back({frame(f), between});
     m_script.push_back({QByteArray(1, EOT), 0.007});
-    sendNext();
+    if (!m_waitAck) sendNext();
 }
 
 void ShimadzuSimulator::onBytes(const QByteArray& bytes) {
@@ -610,7 +617,8 @@ void ShimadzuSimulator::onBytes(const QByteArray& bytes) {
             if (afterEsc) send(QByteArray(1, m_initialised ? ACK : NAK), 0.01);   // ESC EOT probe (seen)
             break;
         case Token::Enq:
-            if (afterEsc && m_streaming) {   // Stop: ESC ENQ instead of ACK to a data frame (seen)
+            if (afterEsc) {   // ESC ENQ drops whatever the instrument still had to send: the Stop during a scan
+                // (seen), and before a new action while an answer is in flight (UVPC does this, seen in emulation)
                 m_script.clear();
                 m_waitAck = m_streaming = false;
             }
@@ -632,7 +640,7 @@ void ShimadzuSimulator::handle(const QByteArray& p) {
     std::normal_distribution<double> noise(0, 0.0004);
     auto done = [this](double delay) {
         m_script.push_back({QByteArray(1, EOT), delay});
-        sendNext();
+        if (!m_waitAck) sendNext();
     };
     auto value = [&](double nm) { return signed24Hex(qint32(std::lround((absorbanceAt(nm) + noise(m_rng)) * 65536))); };
     if (!m_initialised) {   // seen before Photometer On: C, A (echo), B, I; Y hangs the instrument
@@ -652,6 +660,7 @@ void ShimadzuSimulator::handle(const QByteArray& p) {
         }
         return;
     }
+    if (m_answers.contains(p)) return reply({m_answers.value(p)}, 0.02);
     if (p == "C") return reply({"C1"}, 0.01);
     if (p == "Y") return reply({"Y1"}, 0.01);
     if (p == "Z") return reply({"Z1"}, 0.01);
@@ -688,7 +697,8 @@ void ShimadzuSimulator::handle(const QByteArray& p) {
         m_script.push_back({QByteArray(1, EOT), 11.5});
         m_baseline = true;
         m_wl = a;
-        return sendNext();
+        if (!m_waitAck) sendNext();
+        return;
     }
     done(0.01);   // J1..J4, V1, V2, H0e10, K206c, (0, #01, &0: ACK and EOT
 }

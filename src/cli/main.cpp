@@ -63,7 +63,7 @@ UNTESTED ON REAL HARDWARE. Output: one JSON object per line.
                                parsers and the allowlist; lists the scans in it
   serve [--name N] [--log-dir D] [--time-scale X] [--settings FILE] [--data-root DIR]
                                a headless session on a local socket (as the GUI has)
-  emulate --instrument K --port COM3|/dev/ttyUSB0|pty [--cold] [--sample] [--log FILE]
+  emulate --instrument K --port COM3|/dev/ttyUSB0|pty [--cold] [--sample] [--log FILE] [--answer "Q=Q1,..."]
                                play the instrument for its vendor program (null-modem cable, or a pty for Wine);
                                prints every command it sends, known=false for ones LibreUVVis does not know yet
   simulate --instrument K [--time-scale X]
@@ -398,7 +398,7 @@ static int emulate(const QJsonObject& a) {
     if (!em.sim || !em.drv) return fail("--instrument lambda750|uv2101pc", 2);
     const QString port = a["port"].toString();
     if (port.isEmpty()) return fail("--port COM3|/dev/ttyUSB0|pty", 2);
-    for (const QString& k : {QStringLiteral("cold"), QStringLiteral("sample"), QStringLiteral("self_test_s")})
+    for (const QString& k : {QStringLiteral("cold"), QStringLiteral("sample"), QStringLiteral("self_test_s"), QStringLiteral("answer")})
         if (a.contains(k)) {
             QString e;
             if (!em.sim->setOption(k, a[k], &e)) return fail(e);
