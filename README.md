@@ -18,8 +18,10 @@ software over their RS-232 ports:
 - LibreUVVis sends **only command forms the vendor software was seen to send**, with parameters inside the seen
   forms. Every outgoing command is checked against an allowlist right before it is written; anything else is refused
   and logged.
-- **No lamp commands**: lamps are never switched (the UV-2101PC's lamp state is only read, and only after its
-  photometer is initialised, because the query hangs an uninitialised one). No Energy mode (it switches D2 off). No raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,
+- **Lamps only on the operator's command**: the UV-2101PC's lamps are switched only when the operator asks
+  (click the lamp status, or Instrument → Lamps), with a confirmation before switching one off; their state is read
+  only after the photometer is initialised, because the query hangs an uninitialised one. The Lambda's lamps are
+  not switched. No Energy mode (UVPC switches the other lamp off in it). No raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,
   detector, filter, gain or attenuator tables.
 - The program **asks the operator before the first byte** goes to an instrument (headless use needs an explicit
   `yes`). **Dry run** shows what would be sent, with a simulator answering. If the connection drops during a time
