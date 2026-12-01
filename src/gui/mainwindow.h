@@ -50,6 +50,7 @@ protected:
 
 private:
     QWidget* buildHeader();
+    QWidget* buildPanel();
     QWidget* buildMain();
     QWidget* buildToday();
     QWidget* buildSingle();
@@ -75,6 +76,7 @@ private:
     void updateRatio();
     void applyCustomParams();
     void pasteQueue();
+    void instrumentSettings();
 
     uvvis::Session m_session;
     std::unique_ptr<uvvis::Workflow> m_wf;
@@ -97,8 +99,7 @@ private:
     QLabel* m_sampleNo = nullptr;
     QPushButton* m_measure = nullptr;
     QList<QPushButton*> m_presetChips;
-    QPushButton *m_customChip = nullptr, *m_newBlank = nullptr, *m_autoZero = nullptr, *m_ratioChip = nullptr;
-    QFrame* m_params = nullptr;
+    QPushButton *m_newBlank = nullptr, *m_autoZero = nullptr;
     QDoubleSpinBox *m_start = nullptr, *m_end = nullptr, *m_step = nullptr, *m_slit = nullptr, *m_resp = nullptr;
     QComboBox* m_speed = nullptr;
     QLabel* m_paramNote = nullptr;
