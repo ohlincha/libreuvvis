@@ -509,7 +509,7 @@ private slots:
         rig.h({{"cmd", "queue_next"}});
         QCOMPARE(rig.wf->prompt().kind, QStringLiteral("queue"));
         QCOMPARE(rig.wf->prompt().sample, QStringLiteral("a"));
-        QCOMPARE(rig.wf->queue()[0].status, QStringLiteral("insert cuvette, press Enter"));
+        QCOMPARE(rig.wf->queue()[0].status, QStringLiteral("put it in"));
         QCOMPARE(rig.wf->queue()[1].status, QStringLiteral("waiting"));
         rig.h({{"cmd", "next"}});
         QCOMPARE(rig.wf->queue()[0].status, QStringLiteral("done"));

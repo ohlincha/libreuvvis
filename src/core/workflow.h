@@ -129,7 +129,7 @@ public:
     QString blankReason() const;   // "" if the blank is still good
     QList<QJsonObject> today(bool allOperators = false) const;
 
-    struct SeriesPoint { double t; QDateTime time; QVector<double> values; };
+    struct SeriesPoint { double t; QDateTime time; QVector<double> values; QString file; };   // file: the spectrum (full scans)
     struct Series {
         bool running = false, waitingToStart = false;
         SeriesSchedule schedule;

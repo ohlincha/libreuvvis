@@ -15,8 +15,21 @@ public:
     void setSpectra(const uvvis::Spectrum& main, const uvvis::Spectrum& previous = {});
     void setPlaceholder(const QString& text);
     void setShowLambdaMax(bool on);
+    // A series of spectra: drawn oldest first in the given colours (red → blue), the main spectrum on top.
+    void setOverlay(const QVector<uvvis::Spectrum>& spectra, const QVector<QColor>& colours);
+    void setMainColour(const QColor& c);       // invalid: the theme's accent
+    // Picked wavelengths, drawn as vertical lines in their colours.
+    void setMarkers(const QVector<double>& nm, const QVector<QColor>& colours);
+    void setPicking(bool on);                  // a single click emits wavelengthClicked
+    static QColor timeColour(double f);        // 0 = first (red) … 1 = last (blue), through magenta
+
     QSize sizeHint() const override { return {900, 400}; }
     static QColor wavelengthColor(double nm);   // the colour of light at nm (black outside 380–750)
+
+signals:
+    void wavelengthClicked(double nm);
+
+public:
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -24,9 +37,18 @@ protected:
     void leaveEvent(QEvent*) override;
     void wheelEvent(QWheelEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
 
 private:
     QRectF plotRect() const;
+    void rescale();
+    QVector<uvvis::Spectrum> m_overlay;
+    QVector<QColor> m_overlayColours, m_markerColours;
+    QVector<double> m_markers;
+    QColor m_mainColour;
+    bool m_picking = false;
+    class QTimer* m_clickTimer = nullptr;
+    double m_pendingPick = 0;
     uvvis::Spectrum m_main, m_prev;
     double m_x0 = 200, m_x1 = 800, m_y0 = 0, m_y1 = 1;      // shown
     double m_fx0 = 200, m_fx1 = 800, m_fy0 = 0, m_fy1 = 1;  // everything
