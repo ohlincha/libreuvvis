@@ -44,6 +44,7 @@ public:
     void setMode(int mode);   // 0 single, 1 time series, 2 queue
     // Screenshots and demos: connect to a simulator, measure a blank and a few samples, then show `mode`.
     void runDemo(const QString& kind, const QString& mode);
+    void setTheme(const QString& name, bool save);   // "light", "dark" or "system"; applied at once
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -51,6 +52,7 @@ protected:
 private:
     QWidget* buildHeader();
     QWidget* buildPanel();
+    QWidget* buildRun();
     QWidget* buildMain();
     QWidget* buildToday();
     QWidget* buildSingle();
@@ -77,6 +79,8 @@ private:
     void applyCustomParams();
     void pasteQueue();
     void instrumentSettings();
+    void lampMenu();
+    void fillLampMenu(class QMenu* menu);
 
     uvvis::Session m_session;
     std::unique_ptr<uvvis::Workflow> m_wf;
@@ -98,10 +102,13 @@ private:
     QLineEdit* m_sample = nullptr;
     QLabel* m_sampleNo = nullptr;
     QPushButton* m_measure = nullptr;
+    QPushButton* m_stop = nullptr;
     QList<QPushButton*> m_presetChips;
     QPushButton *m_newBlank = nullptr, *m_autoZero = nullptr;
     QDoubleSpinBox *m_start = nullptr, *m_end = nullptr, *m_step = nullptr, *m_slit = nullptr, *m_resp = nullptr;
-    QComboBox* m_speed = nullptr;
+    QComboBox *m_speed = nullptr, *m_stepBox = nullptr, *m_slitBox = nullptr;
+    class QFormLayout* m_form = nullptr;
+    QString m_capsKind;   // the instrument the step/slit/speed lists were filled for
     QLabel* m_paramNote = nullptr;
     QList<QPushButton*> m_modeButtons;
     QFrame* m_prompt = nullptr;

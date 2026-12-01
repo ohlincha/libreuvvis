@@ -79,6 +79,12 @@ QJsonObject Capabilities::toJson() const {
     if (!slits.isEmpty()) o["slits"] = sl;
     o["speeds"] = QJsonArray::fromStringList(speeds);
     o["settings"] = settings;
+    o["lamps"] = lamps;
+    QJsonObject d{{"step", defaultStep}};
+    if (std::isfinite(defaultSlit)) d["slit"] = defaultSlit;
+    if (std::isfinite(defaultIntegration)) d["integration"] = defaultIntegration;
+    if (!defaultSpeed.isEmpty()) d["speed"] = defaultSpeed;
+    o["defaults"] = d;
     return o;
 }
 
@@ -94,6 +100,12 @@ bool Driver::baseline(const ScanParams&, const ProgressFn&, const std::atomic_bo
 
 bool Driver::gotoWavelength(double, QString* error) {
     if (error) *error = QStringLiteral("%1: no known go-to-wavelength command").arg(displayName());
+    return false;
+}
+
+bool Driver::setLamp(const QString&, bool, QJsonObject*, QString* error) {
+    if (error) *error = QStringLiteral("%1: switching lamps from LibreUVVis is not known yet; use the instrument's own "
+                                       "software").arg(displayName());
     return false;
 }
 

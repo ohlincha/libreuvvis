@@ -126,4 +126,6 @@ never committed (they belong to the lab and its users).
 Not affiliated with PerkinElmer or Shimadzu; their product names are used only to say which instruments this is
 for. No vendor software or files are included.
 
+Author: C. André Ohlin, Umeå University.
+
 License: MIT. The bundled fonts (Inter, JetBrains Mono) are under the SIL Open Font License 1.1.

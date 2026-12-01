@@ -5,6 +5,8 @@
 
 #include <QImage>
 #include <QMouseEvent>
+#include <QWheelEvent>
+#include <algorithm>
 #include <QPainter>
 #include <QPainterPath>
 #include <cmath>
@@ -52,6 +54,7 @@ QColor PlotWidget::wavelengthColor(double nm) {
 }
 
 void PlotWidget::setSpectra(const Spectrum& main, const Spectrum& prev) {
+    if (main.title != m_main.title) m_zoomX = m_zoomY = false;   // a new measurement: show all of it
     m_main = main;
     m_prev = prev;
     double x0 = INFINITY, x1 = -INFINITY, y0 = INFINITY, y1 = -INFINITY;
@@ -73,15 +76,17 @@ void PlotWidget::setSpectra(const Spectrum& main, const Spectrum& prev) {
     if (std::isfinite(x0) && x1 > x0) {
         // keep the whole scan range on the axis while a scan fills in
         const double a = m_main.meta.value("start_nm").toDouble(x1), b = m_main.meta.value("end_nm").toDouble(x0);
-        m_x0 = std::min({x0, a, b});
-        m_x1 = std::max({x1, a, b});
+        m_fx0 = std::min({x0, a, b});
+        m_fx1 = std::max({x1, a, b});
     }
     if (std::isfinite(y0)) {
         if (y1 - y0 < 1e-6) { y0 -= 0.05; y1 += 0.05; }
         const double pad = (y1 - y0) * 0.08;
-        m_y0 = m_main.ordinate == kAbs && y0 >= 0 && y0 < (y1 - y0) * 0.2 ? std::min(0.0, y0) : y0 - pad;
-        m_y1 = y1 + pad;
+        m_fy0 = m_main.ordinate == kAbs && y0 >= 0 && y0 < (y1 - y0) * 0.2 ? std::min(0.0, y0) : y0 - pad;
+        m_fy1 = y1 + pad;
     }
+    if (!m_zoomX) { m_x0 = m_fx0; m_x1 = m_fx1; }
+    if (!m_zoomY) { m_y0 = m_fy0; m_y1 = m_fy1; }
     update();
 }
 
@@ -173,19 +178,37 @@ void PlotWidget::paintEvent(QPaintEvent*) {
         dash.setDashPattern({4, 4});
         p.setPen(dash);
         p.drawLine(QPointF(X(lm), r.top()), QPointF(X(lm), r.bottom()));
-        const QString t = QStringLiteral("λmax %1 nm").arg(lm, 0, 'f', 1);
-        p.setFont(Theme::mono(12, QFont::DemiBold));
-        const int w = p.fontMetrics().horizontalAdvance(t) + 16;
-        QRectF tag(X(lm) + 6, r.top() - 26, w, 22);
+        // "λ" with a subscript "max", then the values
+        const QFont big = Theme::mono(12, QFont::DemiBold), sub = Theme::mono(9, QFont::DemiBold);
+        const QString rest = QStringLiteral(" %1 nm · A %2").arg(lm, 0, 'f', 1).arg(am, 0, 'f', 3);
+        const int wl = QFontMetrics(big).horizontalAdvance("λ"), ws = QFontMetrics(sub).horizontalAdvance("max"),
+                  wr = QFontMetrics(big).horizontalAdvance(rest);
+        QRectF tag(X(lm) + 6, r.top() - 26, wl + ws + wr + 16, 22);
         if (tag.right() > width() - 4) tag.moveRight(X(lm) - 6);
         p.setPen(Qt::NoPen);
         p.setBrush(th.panel2);
         p.drawRoundedRect(tag, 6, 6);
         p.setPen(th.accent);
-        p.drawText(tag, Qt::AlignCenter, t);
+        const double base = tag.center().y() + QFontMetrics(big).ascent() / 2.0 - 1;
+        double x = tag.left() + 8;
+        p.setFont(big);
+        p.drawText(QPointF(x, base), "λ");
+        x += wl;
+        p.setFont(sub);
+        p.drawText(QPointF(x, base + 3), "max");
+        x += ws;
+        p.setFont(big);
+        p.drawText(QPointF(x, base), rest);
         p.setFont(mono);
     }
 
+    if (m_zoomX || m_zoomY) {
+        p.setPen(th.faint);
+        p.setFont(Theme::ui(11));
+        p.drawText(QRectF(r.left() + 6, r.top() + 2, r.width(), 18), Qt::AlignLeft | Qt::AlignTop,
+                   "Zoomed · double-click to show all");
+        p.setFont(mono);
+    }
     if (m_main.isEmpty()) {
         p.setPen(th.faint);
         p.setFont(Theme::ui(15));
@@ -217,6 +240,39 @@ void PlotWidget::paintEvent(QPaintEvent*) {
 
 void PlotWidget::mouseMoveEvent(QMouseEvent* e) {
     m_mouse = e->position();
+    update();
+}
+
+void PlotWidget::wheelEvent(QWheelEvent* e) {
+    const double steps = e->angleDelta().y() / 120.0;
+    if (steps == 0 || m_main.isEmpty()) return;
+    const double f = std::pow(0.8, steps);   // wheel forward: zoom in
+    const QRectF r = plotRect();
+    if (e->modifiers() & Qt::ControlModifier) {   // wavelength axis, around the mouse
+        const double xm = m_x0 + std::clamp((e->position().x() - r.left()) / r.width(), 0.0, 1.0) * (m_x1 - m_x0);
+        double a = xm - (xm - m_x0) * f, b = xm + (m_x1 - xm) * f;
+        if (b - a < 1.0) return;                           // not narrower than 1 nm
+        if (b - a >= m_fx1 - m_fx0) { a = m_fx0; b = m_fx1; m_zoomX = false; }
+        else {
+            if (a < m_fx0) { b += m_fx0 - a; a = m_fx0; }
+            if (b > m_fx1) { a -= b - m_fx1; b = m_fx1; }
+            m_zoomX = true;
+        }
+        m_x0 = a;
+        m_x1 = b;
+    } else {   // y axis: stretched about y = 0, which stays where it is
+        if ((m_y1 - m_y0) * f < 1e-4) return;
+        m_y0 *= f;
+        m_y1 *= f;
+        m_zoomY = true;
+    }
+    e->accept();
+    update();
+}
+
+void PlotWidget::mouseDoubleClickEvent(QMouseEvent*) {
+    m_zoomX = m_zoomY = false;
+    m_x0 = m_fx0; m_x1 = m_fx1; m_y0 = m_fy0; m_y1 = m_fy1;
     update();
 }
 

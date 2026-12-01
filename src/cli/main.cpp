@@ -50,7 +50,7 @@ static int fail(const QString& m, int code = 1) {
     return code;
 }
 
-static const char* kUsage = R"(LibreUVVisCLI )" LIBREUVVIS_VERSION R"( - UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC)
+static const char* kUsage = R"(LibreUVVisCLI )" LIBREUVVIS_VERSION R"( - UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC). C. André Ohlin, Umeå University
 UNTESTED ON REAL HARDWARE. Output: one JSON object per line.
 
   help                         this text, and the session commands (JSON)
@@ -120,7 +120,7 @@ static QJsonObject parseArgs(const QStringList& a, int from, QStringList* positi
     return o;
 }
 
-static const QSet<QString> kJobs = {"connect", "scan", "baseline", "autozero", "goto", "read_at", "reconnect", "instrument",
+static const QSet<QString> kJobs = {"connect", "scan", "baseline", "autozero", "goto", "read_at", "reconnect", "instrument", "lamp",
                                     "measure", "blank", "read", "continue", "next", "queue_next"};
 
 // The measuring workflow (autosave, blanks, series, queue) on a session; --settings FILE and --data-root DIR
@@ -491,7 +491,7 @@ int main(int argc, char** argv) {
         return a.isEmpty() ? 2 : 0;
     }
     if (a[0] == "--version" || a[0] == "version") {
-        print({{"ok", true}, {"version", LIBREUVVIS_VERSION}});
+        print({{"ok", true}, {"version", LIBREUVVIS_VERSION}, {"author", "C. André Ohlin, Umeå University"}});
         return 0;
     }
     QString cmd = a[0];

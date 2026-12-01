@@ -104,12 +104,13 @@ QString ConnectDialog::port() const {
 
 InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, const QJsonObject& sent, QWidget* parent)
     : QDialog(parent), m_schema(schema) {
-    setWindowTitle("Instrument settings");
+    setWindowTitle("Advanced settings");
     auto* v = new QVBoxLayout(this);
     v->addWidget(muted(sent.isEmpty()
-                           ? "Advanced. LibreUVVis has not sent these yet: the instrument keeps what its vendor program "
-                             "last set. The values shown are that program's usual ones. OK sends all of them."
-                           : "Advanced. As last sent by LibreUVVis. OK sends all of them."));
+                           ? "The instrument keeps these until they are changed. LibreUVVis has not changed them, so "
+                             "Frankie still has what its old program set, normally the values shown here. "
+                             "OK sends all four to the instrument."
+                           : "As LibreUVVis last set them. OK sends all four to the instrument."));
     auto* f = new QFormLayout;
     for (const QJsonValue& sv : schema) {
         const QJsonObject d = sv.toObject();
@@ -136,7 +137,8 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
         f->addRow(d["label"].toString(), w);
     }
     v->addLayout(f);
-    v->addWidget(muted("Seen only from the vendor program in emulation, not yet on the instrument."));
+    v->addWidget(muted("LibreUVVis learned these settings from the old Shimadzu program; they have not been "
+                       "tried on the instrument yet."));
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);

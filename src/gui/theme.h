@@ -17,7 +17,9 @@ struct Theme {
     static Theme light();
     static const Theme& current();
     // Loads the bundled fonts (Inter, JetBrains Mono; system fonts if that fails), sets the stylesheet and palette.
+    // name: "dark", "light" or "system" (follow the desktop). Can be called again to switch while running.
     static void apply(QApplication* app, const QString& name = "dark");
+    static QString resolve(const QString& name);   // "system" -> "dark" or "light"
     static QFont ui(int px, int weight = QFont::Normal);   // Inter (or the system UI font)
     static QFont mono(int px, int weight = QFont::Normal); // JetBrains Mono (or the system fixed font)
 };
