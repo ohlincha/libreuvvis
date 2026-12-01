@@ -14,7 +14,7 @@ the status, the traffic (every byte both ways), run scans, compare with the vend
    what will be sent (`plan action=connect`).
 2. Try things with a **simulator** (`port=sim`) or a **dry run** (`dry_run=true`) first.
 3. LibreUVVis sends only command forms the vendor software was seen to send; everything else is refused before it
-   reaches the port (and logged). Don't try to work around this. It has **no lamp commands**; don't look for any.
+   reaches the port (and logged). Don't try to work around this. Lamps are switched only on the operator's explicit request (`lamp`); never on your own.
 4. Before a scan on a real instrument, the operator should confirm the sample compartment is closed and the vendor
    software is not running (it would hold the port).
 
@@ -70,7 +70,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `calib_unknown` | [`name`] | measure an unknown; concentration from the line |
 | `calib_use` / `calib_remove` / `calib_new` / `calib_status` | `index`, `use` / `kind`, `index` | edit, start again, read the fit (slope, intercept, R², absorptivity) |
 | `instrument` | settings from `state.capabilities.settings` (UV-2101PC: `detector` pm/aux/auto, `detector_change_nm`, `source_change_nm`, `sr_exchange` normal/inverse) | without values: the list and `sent`; with values: a job. Advanced: change only when the operator asks |
-| `stop` | | Lambda: SYST:STOP as the vendor's Stop button. UV-2101PC: no known command; the scan runs out |
+| `stop` | | Lambda: SYST:STOP as the vendor's Stop button. UV-2101PC: ESC ENQ in place of the next ACK, as UVPC's Stop; the scan keeps the points so far |
 | `wait` | `timeout` (s) | until the job is done; its result |
 | `spectrum` | `which` (current, background), `ordinate` (A, %T, raw), `points` | |
 | `save` / `open` | `path` | save .csv/.jdx; open .SPC/.csv |

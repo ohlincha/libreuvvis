@@ -209,7 +209,7 @@ QJsonObject Session::commandHelp() {
                        "values: the list and what was last sent. With values: a job that sends them"},
         {"read_at", "nm=<wavelength>|[...]: go to each wavelength and read the live value (a job; see readings)"},
         {"reconnect", "connect again as last time (a real port only if the operator approved it in this session)"},
-        {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: no known command, the scan runs out)"},
+        {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: ESC ENQ as UVPC's Stop)"},
         {"wait", "timeout=<s>: wait until the running job is done; returns its result"},
         {"spectrum", "which=current|background ordinate=A|%T|raw points=true|false"},
         {"background", "clear=true to forget the Lambda background"},

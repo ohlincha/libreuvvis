@@ -167,6 +167,8 @@ static QJsonObject analyzeShimadzu(const QVector<RecordedChunk>& chunks, QVector
     QMap<QString, QString> refusedWhy;
     QMap<QString, int> answers;
     QByteArray lastCmd;
+    QByteArray lastV;      // the last ordinate command (V1 %T/%R, V2 Abs, V3 Energy)
+    double scale = 1.0;    // wire/65536 -> A, or *100 for %T and Energy
     Spectrum cur;
     bool inScan = false;
     double start = NAN, end = NAN;
@@ -202,6 +204,7 @@ static QJsonObject analyzeShimadzu(const QVector<RecordedChunk>& chunks, QVector
                     e.second = allowed;
                     if (!allowed) refusedWhy[form] = why;
                     lastCmd = t.payload;
+                    if (t.payload == "V1" || t.payload == "V2" || t.payload == "V3") lastV = t.payload;
                     if (t.payload.startsWith('L') && t.payload.size() == 10) {
                         closeScan();
                         inScan = true;
@@ -209,7 +212,11 @@ static QJsonObject analyzeShimadzu(const QVector<RecordedChunk>& chunks, QVector
                         parseWavelengthHex(t.payload.mid(5, 4), &end);
                         cur = Spectrum();
                         cur.instrument = "uv2101pc";
-                        cur.ordinate = kAbs;
+                        // the ordinate follows the last V<n> before the scan: V1 %T (also %R: the same command),
+                        // V2 Abs, V3 Energy; %T and Energy values are wire/65536*100 (as the vendor's files)
+                        cur.ordinate = lastV == "V1" ? kPercentT : lastV == "V3" ? QStringLiteral("energy") : kAbs;
+                        if (lastV == "V1") cur.meta["note"] = "%T or %R (the instrument gets V1 for both)";
+                        scale = lastV == "V2" || lastV.isEmpty() ? 1.0 : 100.0;
                         cur.meta["start_nm"] = start;
                         cur.meta["end_nm"] = end;
                         cur.meta["step_nm"] = intervals().value(t.payload[9] - '1', 0.0);
@@ -220,7 +227,7 @@ static QJsonObject analyzeShimadzu(const QVector<RecordedChunk>& chunks, QVector
                     answers[key]++;
                     qint32 v;
                     if (inScan && t.payload.startsWith('L') && parseSigned24(t.payload.mid(1), &v))
-                        cur.y.append(toAbsorbance(v));
+                        cur.y.append(toAbsorbance(v) * scale);
                 }
                 break;
             }
