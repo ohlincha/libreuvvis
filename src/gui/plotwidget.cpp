@@ -276,20 +276,22 @@ void PlotWidget::paintEvent(QPaintEvent*) {
                   wr = QFontMetrics(big).horizontalAdvance(rest);
         QRectF tag(X(lm) + 6, r.top() - 26, wl + ws + wr + 16, 22);
         if (tag.right() > width() - 4) tag.moveRight(X(lm) - 6);
-        p.setPen(Qt::NoPen);
-        p.setBrush(th.panel2);
-        p.drawRoundedRect(tag, 6, 6);
-        p.setPen(th.accent);
-        const double base = tag.center().y() + QFontMetrics(big).ascent() / 2.0 - 1;
-        double x = tag.left() + 8;
-        p.setFont(big);
-        p.drawText(QPointF(x, base), "λ");
-        x += wl;
-        p.setFont(sub);
-        p.drawText(QPointF(x, base + 3), "max");
-        x += ws;
-        p.setFont(big);
-        p.drawText(QPointF(x, base), rest);
+        if (!plotRect().contains(m_mouse)) {   // the hover readout uses this strip
+            p.setPen(Qt::NoPen);
+            p.setBrush(th.panel2);
+            p.drawRoundedRect(tag, 6, 6);
+            p.setPen(th.accent);
+            const double base = tag.center().y() + QFontMetrics(big).ascent() / 2.0 - 1;
+            double x = tag.left() + 8;
+            p.setFont(big);
+            p.drawText(QPointF(x, base), "λ");
+            x += wl;
+            p.setFont(sub);
+            p.drawText(QPointF(x, base + 3), "max");
+            x += ws;
+            p.setFont(big);
+            p.drawText(QPointF(x, base), rest);
+        }
         p.setFont(mono);
     }
 
