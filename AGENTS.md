@@ -65,6 +65,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `baseline` | | UV-2101PC: the instrument's own baseline. Lambda: a background scan (blank in the beam), kept for A |
 | `autozero` | | a job |
 | `goto` | `nm` | a job |
+| `instrument` | settings from `state.capabilities.settings` (UV-2101PC: `detector` pm/aux/auto, `detector_change_nm`, `source_change_nm`, `sr_exchange` normal/inverse) | without values: the list and `sent`; with values: a job. Advanced: change only when the operator asks |
 | `stop` | | Lambda: SYST:STOP as the vendor's Stop button. UV-2101PC: no known command; the scan runs out |
 | `wait` | `timeout` (s) | until the job is done; its result |
 | `spectrum` | `which` (current, background), `ordinate` (A, %T, raw), `points` | |

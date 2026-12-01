@@ -93,6 +93,7 @@ private:
     QJsonObject cmdSim(const QJsonObject& r);
     QJsonObject cmdBackground(const QJsonObject& r);
     QJsonObject cmdReconnect(const QJsonObject& r);
+    QJsonObject cmdInstrumentSettings(const QJsonObject& r);
 
     void startJob(const QString& job, std::function<bool(QString*)> work);
     void pollStatus();
@@ -119,6 +120,7 @@ private:
     bool m_lastOk = true;
     int m_done = 0, m_total = 0;
     ScanParams m_params;
+    QJsonObject m_instSettings;   // instrument settings as last sent by this session (empty: none sent)
     Spectrum m_spectrum, m_background, m_partial;
     QString m_logFile;
     QJsonArray m_readings;

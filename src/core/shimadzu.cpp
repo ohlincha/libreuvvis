@@ -107,6 +107,16 @@ int speedCode(const QString& name) {
     return i < 0 ? 0 : i + 1;
 }
 
+QVector<QByteArray> settingsCommands(const QJsonObject& s) {
+    auto tenths = [](double nm) { return QByteArray::number(int(std::lround(nm * 10)), 16).rightJustified(4, '0'); };
+    QVector<QByteArray> c{"H" + tenths(s["source_change_nm"].toDouble()), "K" + tenths(s["detector_change_nm"].toDouble()),
+                          s["sr_exchange"].toString() == "inverse" ? "(1" : "(0"};
+    const QString d = s["detector"].toString();
+    if (d == "auto") c << "#00";                       // UVPC sends no & then
+    else c << "#01" << (d == "aux" ? "&1" : "&0");
+    return c;
+}
+
 bool checkPayload(const QByteArray& p, QString* why) {
     // Sent by the vendor program exactly like this (sessions of 2026-11-30 and 2026-12-01).
     // Not here on purpose: Y0/Y1/Z0/Z1 (lamps off/on), V3 and P0 G0 %0 (Energy mode, which switches D2 off),
@@ -117,9 +127,19 @@ bool checkPayload(const QByteArray& p, QString* why) {
         "Y", "Z", "?", "R", "W", "V", "X", "U",                   // queries, auto zero, end of baseline
         "J1", "J2", "J3", "J4",                                   // scan speed
         "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7",           // slit 0.1 .. 5.0 nm
-        "V1", "V2",                                               // ordinate %T, Abs
-        "H0e10", "K206c", "(0", "#01", "&0"};                     // instrument parameters, values as seen
+        "V1", "V2",                                               // ordinate %T (and %R), Abs
+        "(0", "(1", "#00", "#01", "&0", "&1"};                    // S/R exchange, detector lock (never #80)
     if (exact.contains(p)) return true;
+    // light-source and detector change wavelengths, in the ranges UVPC's Instrument dialog allows
+    static const QRegularExpression hk("^([HK])([0-9a-f]{4})$");
+    if (auto mh = hk.match(QString::fromLatin1(p)); mh.hasMatch()) {
+        const int v = mh.captured(2).toInt(nullptr, 16);
+        const bool okRange = mh.captured(1) == "H" ? (v >= 2820 && v <= 3930) : (v >= 7500 && v <= 8950);
+        if (okRange) return true;
+        if (why) *why = mh.captured(1) == "H" ? QStringLiteral("light-source change outside 282.0 to 393.0 nm")
+                                              : QStringLiteral("detector change outside 750.0 to 895.0 nm");
+        return false;
+    }
     static const QRegularExpression w("^W([0-9a-fA-F]{4})$"), l("^L([0-9A-F]{4})([0-9A-F]{4})[1-6]$"),
         m("^M([0-9A-F]{4})([0-9A-F]{4})$");
     const QString s = QString::fromLatin1(p);
@@ -185,7 +205,50 @@ Capabilities ShimadzuDriver::capabilities() const {
         "Lamps are never switched (their state is only read); Energy mode is not offered (it switches D2 off).",
         "Untested on the real instrument.",
     };
+    const QString src = QStringLiteral("UVPC Configure > Instrument; sent as UVPC sends it, seen only in emulation");
+    c.settings = QJsonArray{
+        QJsonObject{{"key", "detector"}, {"label", "Detector lock"}, {"type", "choice"},
+                    {"choices", QJsonArray{"pm", "aux", "auto"}},
+                    {"choice_labels", QJsonArray{"PM (photomultiplier)", "AUX detector", "Auto (switch at the detector change wavelength)"}},
+                    {"default", "pm"}, {"advanced", true},
+                    {"note", "pm: photomultiplier only (Frankie's setting); aux: the auxiliary detector; auto: change "
+                             "detector at the detector change wavelength. " + src}},
+        QJsonObject{{"key", "detector_change_nm"}, {"label", "Detector change wavelength (nm)"}, {"type", "number"},
+                    {"min", 750.0}, {"max", 895.0}, {"decimals", 1}, {"default", 830.0}, {"advanced", true},
+                    {"note", "used with detector lock auto. " + src}},
+        QJsonObject{{"key", "source_change_nm"}, {"label", "Light-source change wavelength (nm)"}, {"type", "number"},
+                    {"min", 282.0}, {"max", 393.0}, {"decimals", 1}, {"default", 360.0}, {"advanced", true},
+                    {"note", "below it the D2 lamp is used, above it the WI lamp. " + src}},
+        QJsonObject{{"key", "sr_exchange"}, {"label", "S/R exchange"}, {"type", "choice"},
+                    {"choices", QJsonArray{"normal", "inverse"}}, {"choice_labels", QJsonArray{"Normal", "Inverse"}},
+                    {"default", "normal"}, {"advanced", true},
+                    {"note", "swaps the sample and reference beams. " + src}},
+    };
     return c;
+}
+
+bool ShimadzuDriver::applySettings(const QJsonObject& values, QJsonObject* now, QString* error) {
+    QJsonObject s = m_settings;
+    for (auto it = values.begin(); it != values.end(); ++it) s[it.key()] = it.value();
+    const QVector<QByteArray> cmds = settingsCommands(s);
+    for (const QByteArray& c : cmds) {   // validated here so nothing is sent if any value is out of range
+        QString why;
+        if (!checkPayload(c, &why)) {
+            if (error) *error = QStringLiteral("instrument setting refused (%1): %2").arg(QString::fromLatin1(c), why);
+            return false;
+        }
+    }
+    for (const QByteArray& c : cmds) {
+        QVector<QByteArray> replies;
+        if (!command(c, &replies, 5000, error)) return false;
+    }
+    m_settings = s;
+    m_settingsSent = true;
+    if (now) {
+        *now = m_settings;
+        (*now)["sent"] = true;
+    }
+    return true;
 }
 
 QStringList ShimadzuDriver::connectPlan() const {

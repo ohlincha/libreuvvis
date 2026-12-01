@@ -120,7 +120,7 @@ static QJsonObject parseArgs(const QStringList& a, int from, QStringList* positi
     return o;
 }
 
-static const QSet<QString> kJobs = {"connect", "scan", "baseline", "autozero", "goto", "read_at", "reconnect",
+static const QSet<QString> kJobs = {"connect", "scan", "baseline", "autozero", "goto", "read_at", "reconnect", "instrument",
                                     "measure", "blank", "read", "continue", "next", "queue_next"};
 
 // The measuring workflow (autosave, blanks, series, queue) on a session; --settings FILE and --data-root DIR

@@ -796,6 +796,18 @@ void MainWindow::buildMenus() {
     inst->addAction("&Auto zero", this, [this] { run({{"cmd", "autozero"}}); });
     inst->addAction("&Stop the scan", this, [this] { run({{"cmd", "stop"}}); });
     inst->addSeparator();
+    inst->addAction("Instrument se&ttings… (advanced)", this, [this] {
+        const QJsonObject st = m_session.state();
+        const QJsonArray schema = st["capabilities"].toObject()["settings"].toArray();
+        if (!st["connected"].toBool()) return message("Connect first.", true);
+        if (schema.isEmpty()) return message("No instrument settings are known for this instrument.", true);
+        InstrumentSettingsDialog d(schema, st["instrument_settings"].toObject(), this);
+        if (d.exec() != QDialog::Accepted) return;
+        QJsonObject r = d.values();
+        r["cmd"] = "instrument";
+        run(r);
+    });
+    inst->addSeparator();
     m_logDock = new QDockWidget("Traffic log: every byte both ways (also LibreUVVisCLI --remote log)", this);
     m_logDock->setObjectName("log");
     m_log = new QPlainTextEdit;

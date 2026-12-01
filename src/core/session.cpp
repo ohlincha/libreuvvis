@@ -181,6 +181,7 @@ QJsonObject Session::state() const {
     o["last_ok"] = m_lastOk;
     o["last_error"] = m_lastError;
     o["params"] = m_params.toJson();
+    o["instrument_settings"] = m_instSettings;
     o["spectrum"] = m_spectrum.toJson(false);
     o["background"] = m_background.toJson(false);
     o["log_file"] = m_logFile;
@@ -203,6 +204,8 @@ QJsonObject Session::commandHelp() {
         {"baseline", "UV-2101PC: the instrument's baseline (M); Lambda: a background scan kept here (a job)"},
         {"autozero", "auto zero (UV-2101PC X; Lambda 0%T calibration) (a job)"},
         {"goto", "nm=<wavelength>  (a job)"},
+        {"instrument", "[key=value ...]  instrument settings (state.capabilities.settings lists them); without "
+                       "values: the list and what was last sent. With values: a job that sends them"},
         {"read_at", "nm=<wavelength>|[...]: go to each wavelength and read the live value (a job; see readings)"},
         {"reconnect", "connect again as last time (a real port only if the operator approved it in this session)"},
         {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: no known command, the scan runs out)"},
@@ -274,6 +277,7 @@ QJsonObject Session::handle(const QJsonObject& r) {
         return ok({{"log_file", path}});
     }
     if (cmd == "plan") return cmdPlan(r);
+    if (cmd == "instrument" || cmd == "instrument_settings") return cmdInstrumentSettings(r);
     if (cmd == "sim") return cmdSim(r);
     if (cmd == "poll") {
         setPollInterval(r["interval_ms"].toInt(1500));
@@ -386,6 +390,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         m_simulated = sim;
         m_dryRun = dryRun;
         m_identity = {};
+        m_instSettings = {};
         m_status = {};
         m_statusTime = 0;
         m_statusError.clear();
@@ -475,6 +480,46 @@ QJsonObject Session::cmdSet(const QJsonObject& r) {
     }
     emit stateChanged();
     return ok({{"params", p.toJson()}});
+}
+
+QJsonObject Session::cmdInstrumentSettings(const QJsonObject& r) {
+    auto probe = makeDriver(kind());
+    const QJsonArray schema = probe ? probe->capabilities().settings : QJsonArray();
+    QJsonObject values;
+    for (auto it = r.begin(); it != r.end(); ++it) {
+        static const QSet<QString> notSettings = {"cmd", "id", "instrument", "port", "time_scale", "yes", "dry_run",
+                                                  "sim", "wait", "timeout", "pretty"};
+        if (notSettings.contains(it.key())) continue;
+        QJsonObject def;
+        for (const QJsonValue& v : schema)
+            if (v.toObject()["key"].toString() == it.key()) def = v.toObject();
+        if (def.isEmpty()) return err("unknown instrument setting: " + it.key());
+        if (def["type"].toString() == "choice") {
+            const QString c = it.value().toString().trimmed().toLower();
+            if (!def["choices"].toArray().contains(c))
+                return err(it.key() + ": one of " + QJsonDocument(def["choices"].toArray()).toJson(QJsonDocument::Compact));
+            values[it.key()] = c;
+        } else {
+            const double x = it.value().isString() ? it.value().toString().toDouble() : it.value().toDouble(NAN);
+            if (!std::isfinite(x) || x < def["min"].toDouble() || x > def["max"].toDouble())
+                return err(QStringLiteral("%1: %2 to %3").arg(it.key()).arg(def["min"].toDouble()).arg(def["max"].toDouble()));
+            values[it.key()] = std::round(x * 10) / 10;
+        }
+    }
+    if (values.isEmpty()) {
+        QMutexLocker l(&m_mutex);
+        return ok({{"settings", schema}, {"sent", m_instSettings}});
+    }
+    if (m_busy) return err("busy with " + m_job);
+    if (!isConnected()) return err("not connected");
+    startJob("instrument", [this, values](QString* e) {
+        QJsonObject now;
+        if (!m_driver->applySettings(values, &now, e)) return false;
+        QMutexLocker l(&m_mutex);
+        m_instSettings = now;
+        return true;
+    });
+    return ok({{"job", "instrument"}, {"started", true}, {"values", values}});
 }
 
 QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {

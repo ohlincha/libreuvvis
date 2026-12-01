@@ -6,6 +6,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -100,6 +101,57 @@ QString ConnectDialog::port() const {
 }
 
 // ---------------------------------------------------------------- settings
+
+InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, const QJsonObject& sent, QWidget* parent)
+    : QDialog(parent), m_schema(schema) {
+    setWindowTitle("Instrument settings");
+    auto* v = new QVBoxLayout(this);
+    v->addWidget(muted(sent.isEmpty()
+                           ? "Advanced. LibreUVVis has not sent these yet: the instrument keeps what its vendor program "
+                             "last set. The values shown are that program's usual ones. OK sends all of them."
+                           : "Advanced. As last sent by LibreUVVis. OK sends all of them."));
+    auto* f = new QFormLayout;
+    for (const QJsonValue& sv : schema) {
+        const QJsonObject d = sv.toObject();
+        const QJsonValue cur = sent.contains(d["key"].toString()) ? sent[d["key"].toString()] : d["default"];
+        QWidget* w;
+        if (d["type"].toString() == "choice") {
+            auto* c = new QComboBox;
+            const QJsonArray chs = d["choices"].toArray(), labels = d["choice_labels"].toArray();
+            for (int i = 0; i < chs.size(); ++i)
+                c->addItem(i < labels.size() ? labels[i].toString() : chs[i].toString(), chs[i].toString());
+            c->setCurrentIndex(std::max(0, c->findData(cur.toString())));
+            w = c;
+        } else {
+            auto* s = new QDoubleSpinBox;
+            s->setDecimals(d["decimals"].toInt(1));
+            s->setRange(d["min"].toDouble(), d["max"].toDouble());
+            s->setSingleStep(1.0);
+            s->setValue(cur.toDouble());
+            w = s;
+        }
+        w->setToolTip(d["note"].toString());
+        m_start[d["key"].toString()] = cur;
+        m_edits << w;
+        f->addRow(d["label"].toString(), w);
+    }
+    v->addLayout(f);
+    v->addWidget(muted("Seen only from the vendor program in emulation, not yet on the instrument."));
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    v->addWidget(bb);
+}
+
+QJsonObject InstrumentSettingsDialog::values() const {
+    QJsonObject o;
+    for (int i = 0; i < m_edits.size(); ++i) {
+        const QString key = m_schema[i].toObject()["key"].toString();
+        if (auto* c = qobject_cast<QComboBox*>(m_edits[i])) o[key] = c->currentData().toString();
+        else if (auto* s = qobject_cast<QDoubleSpinBox*>(m_edits[i])) o[key] = s->value();
+    }
+    return o;
+}
 
 SettingsDialog::SettingsDialog(Workflow* wf, QWidget* parent) : QDialog(parent), m_wf(wf) {
     setWindowTitle("Settings");

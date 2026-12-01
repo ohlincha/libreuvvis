@@ -7,6 +7,7 @@
 #include "core/spectrum.h"
 #include "core/transport.h"
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
 #include <atomic>
@@ -51,6 +52,9 @@ struct Capabilities {
     QVector<double> steps, slits; // the values the instrument takes (empty: any within its range)
     QStringList speeds;           // scan speeds (empty: not settable)
     QStringList notes;            // what is unknown or missing
+    // Instrument settings (not per scan), for the "instrument" command and the GUI's Instrument settings dialog:
+    // [{"key", "label", "type": "choice"|"number", "choices": [...], "min", "max", "default", "advanced", "note"}]
+    QJsonArray settings;
     QJsonObject toJson() const;
 };
 
@@ -83,6 +87,9 @@ public:
     virtual bool autoZero(QString* error);
     virtual bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error);
     virtual bool gotoWavelength(double nm, QString* error);
+    // Sends instrument settings (keys from capabilities().settings; missing keys keep their last value).
+    // *now: all settings as they are after this call.
+    virtual bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error);
     virtual void disconnect() {}
     // Handle anything the instrument sent on its own while idle (UV-2101PC frames need an ACK).
     virtual void pump() {}

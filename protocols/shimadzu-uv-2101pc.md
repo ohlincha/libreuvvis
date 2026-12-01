@@ -218,9 +218,10 @@ File size = 0x78 + 4·n exactly. The interval is not stored: (start − end)/(n 
 
 The instrument has a deuterium (UV) lamp. LibreUVVis sends only payloads the vendor program was seen to send
 (`shimadzu::checkPayload`): the queries, `C`, the Photometer On frames, `J1`–`J4`, `S0`–`S7`, `V1`/`V2`, `X`, `U`,
-the instrument-parameter block as seen, `W`/`L…[1-6]`/`M…` with wavelengths 190.0–900.0 nm (scans downward), and
+the instrument-parameter block (`H`/`K` within UVPC's ranges, `(0`/`(1`, `#00`/`#01`, `&0`/`&1`; only on the
+operator's "Instrument settings" command), `W`/`L…[1-6]`/`M…` with wavelengths 190.0–900.0 nm (scans downward), and
 nothing until the operator has agreed. Never: `Y0`/`Y1`/`Z0`/`Z1` (lamps), `V3` and `P0 G0 %0` (Energy mode, which
-switches D2 off), `S8`/`S9`. `Y` and `Z` (lamp state queries) only after the photometer is initialised: **`Y` sent
+switches D2 off), `S8`/`S9`, `#80` (bench lock), `T` (sipper), `Q`/`@` (CPS). `Y` and `Z` (lamp state queries) only after the photometer is initialised: **`Y` sent
 to an uninitialised instrument hangs it until it is switched off** (seen twice, 2026-12-01).
 
 ## 12. What 1 December 2026 added (tap, both directions; V = seen for a marked operator action)

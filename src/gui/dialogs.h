@@ -2,6 +2,9 @@
 // The connection dialog (instrument, port, dry run) and the settings dialog (operators, nicknames, data folder,
 // blank age, auto zero).
 #include <QDialog>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
 
 class QCheckBox;
 class QComboBox;
@@ -28,6 +31,19 @@ private:
     QComboBox* m_instrument;
     QComboBox* m_port;
     QCheckBox* m_dry;
+};
+
+// Instrument settings (advanced): built from state.capabilities.settings; values() holds only what was changed.
+class InstrumentSettingsDialog : public QDialog {
+    Q_OBJECT
+public:
+    InstrumentSettingsDialog(const QJsonArray& schema, const QJsonObject& sent, QWidget* parent = nullptr);
+    QJsonObject values() const;
+
+private:
+    QJsonArray m_schema;
+    QJsonObject m_start;
+    QList<QWidget*> m_edits;
 };
 
 class SettingsDialog : public QDialog {
