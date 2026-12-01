@@ -214,6 +214,24 @@ private slots:
     }
 
     // a warm instrument: ESC EOT -> ACK, C -> C1, Y, Z; no Photometer On
+    void scanTimeEstimate() {
+        // the durations measured in the tap recording of 2026-12-01, within 10 %
+        struct Case { const char* speed; double step, start, end, seconds; };
+        const Case cases[] = {{"fast", 0.5, 800, 400, 31.5}, {"medium", 0.1, 800, 700, 139.2},
+                              {"slow", 0.05, 800, 790, 55.7}, {"very slow", 0.05, 800, 790, 110.7},
+                              {"fast", 0.1, 800, 400, 127.7}};
+        ShimadzuDriver d;
+        for (const Case& c : cases) {
+            ScanParams p;
+            p.speed = c.speed;
+            p.stepNm = c.step;
+            p.startNm = c.start;
+            p.endNm = c.end;
+            const double e = d.estimateScanSeconds(p);
+            QVERIFY2(std::abs(e - c.seconds) / c.seconds < 0.1, qPrintable(QStringLiteral("%1: %2 s").arg(c.speed).arg(e)));
+        }
+    }
+
     void instrumentSettings() {
         // the block UVPC sends for its Instrument dialog (protocol section 13), never #80 (bench lock)
         QCOMPARE(settingsCommands({{"source_change_nm", 360.0}, {"detector_change_nm", 830.0},

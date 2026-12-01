@@ -80,6 +80,7 @@ public:
     bool connectInstrument(QJsonObject* identity, QString* error) override;
     bool status(InstrumentStatus* st, QString* error) override;
     bool validate(const ScanParams& p, QString* error) const override;
+    double estimateScanSeconds(const ScanParams& p) const override;
     bool scan(const ScanParams& p, Spectrum* out, const ProgressFn& progress, const std::atomic_bool& stop,
               QString* error) override;
     bool autoZero(QString* error) override;
