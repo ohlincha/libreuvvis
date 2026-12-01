@@ -9,7 +9,7 @@
 
 class LogoMark : public QWidget {
 public:
-    explicit LogoMark(QWidget* parent = nullptr) : QWidget(parent) { setFixedSize(28, 28); }
+    explicit LogoMark(QWidget* parent = nullptr) : QWidget(parent) { setFixedSize(30, 30); }
 
 protected:
     void paintEvent(QPaintEvent*) override;

@@ -86,6 +86,7 @@ public:
     bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error) override;
     bool gotoWavelength(double nm, QString* error) override;
     bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error) override;
+    bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error) override;
     void pump() override;
 
     // One transaction: optional ESC, ENQ/ACK, the frame, then answers until EOT. Frames are passed to onFrame
@@ -137,6 +138,7 @@ private:
     bool m_waitAck = false;
     int m_wl = 8000;               // tenths of nm
     bool m_baseline = false;
+    bool m_wiOn = true, m_d2On = true;
     bool m_initialised = true;     // false: as after power-on, until C/A/B/I (Photometer On)
     bool m_hung = false;           // Y sent before initialisation: the real instrument stops answering
     bool m_esc = false;            // the last token was ESC

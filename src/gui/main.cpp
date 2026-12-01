@@ -6,9 +6,28 @@
 #include "gui/theme.h"
 
 #include <QApplication>
+#include <QHelpEvent>
+#include <QTextDocument>
+#include <QToolTip>
 #include <QCommandLineParser>
 #include <QStyleFactory>
 #include <QTimer>
+
+// Every tooltip: wrapped to a readable width and shown for 30 s (Qt's default is one line, a few seconds).
+class ToolTips : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject* o, QEvent* e) override {
+        if (e->type() != QEvent::ToolTip) return false;
+        auto* w = qobject_cast<QWidget*>(o);
+        if (!w || w->toolTip().isEmpty()) return false;
+        QString t = w->toolTip();
+        if (!Qt::mightBeRichText(t)) t = t.toHtmlEscaped().replace('\n', "<br>");
+        t = "<table width=380><tr><td>" + t + "</td></tr></table>";
+        QToolTip::showText(static_cast<QHelpEvent*>(e)->globalPos(), t, w, {}, 30000);
+        return true;
+    }
+};
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
@@ -23,7 +42,7 @@ int main(int argc, char** argv) {
                               uvvis::defaultServerName());
     QCommandLineOption settings("settings", "Settings file (default: the program's settings.ini).", "file");
     QCommandLineOption dataRoot("data-root", "Where measurements are saved (default: the setting, ~/LibreUVVis).", "dir");
-    QCommandLineOption theme("theme", "dark (default) or light.", "name", "dark");
+    QCommandLineOption theme("theme", "dark, light or system (default: as chosen in Settings → Appearance).", "name");
     QCommandLineOption demo("demo", "Connect to a simulator, measure a blank and samples (lambda750 or uv2101pc).",
                             "instrument");
     QCommandLineOption mode("mode", "With --demo: single, series or queue.", "mode", "single");
@@ -32,8 +51,10 @@ int main(int argc, char** argv) {
     cl.process(app);
 
     QApplication::setStyle(QStyleFactory::create("Fusion"));
-    Theme::apply(&app, cl.value(theme));
+    app.installEventFilter(new ToolTips(&app));
+    Theme::apply(&app, cl.isSet(theme) ? cl.value(theme) : QStringLiteral("dark"));
     MainWindow w(cl.value(server), cl.value(settings), cl.value(dataRoot));
+    if (!cl.isSet(theme)) w.setTheme(w.workflow()->settings().value("gui/theme", "dark").toString(), false);
     w.show();
     if (!cl.positionalArguments().isEmpty())
         w.session()->handle({{"cmd", "open"}, {"path", cl.positionalArguments().first()}});

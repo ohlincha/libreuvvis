@@ -4,21 +4,17 @@
 
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPixmap>
 #include <QPainterPath>
 #include <QWidget>
 #include <cmath>
 
 void LogoMark::paintEvent(QPaintEvent*) {
-    const Theme& t = Theme::current();
+    // the program icon (spectra through an isosbestic point), the small-size drawing with heavier lines
+    static const QPixmap pm(":/icon-small.png");
     QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    QPainterPath path(QPointF(3, 20));
-    path.cubicTo(QPointF(8, 20), QPointF(9, 6), QPointF(14, 6));
-    path.cubicTo(QPointF(19, 6), QPointF(20, 20), QPointF(25, 20));
-    p.setPen(QPen(t.accent, 2.4, Qt::SolidLine, Qt::RoundCap));
-    p.drawPath(path);
-    p.setPen(QPen(t.faint, 1.5));
-    p.drawLine(QPointF(3, 24), QPointF(25, 24));
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    p.drawPixmap(rect(), pm);
 }
 
 void Dot::setColor(const QColor& c) {

@@ -3,7 +3,7 @@
 //
 // Safety: a driver sends only command forms the vendor software was seen to send (protocols/<instrument>.md), with
 // parameters only inside the seen forms. Every outgoing command passes the driver's allowlist (checkCommand) right
-// before it is written; anything else is refused and logged. No driver has any lamp command.
+// before it is written; anything else is refused and logged. Lamps are switched only on the operator's command.
 #include "core/spectrum.h"
 #include "core/transport.h"
 
@@ -51,10 +51,16 @@ struct Capabilities {
     QString scanOrdinate = kAbs;  // what a scan returns
     QVector<double> steps, slits; // the values the instrument takes (empty: any within its range)
     QStringList speeds;           // scan speeds (empty: not settable)
+    // What LibreUVVis sets when nothing else is chosen: every settable parameter is always sent explicitly, so the
+    // program always knows the instrument's setting (the vendor programs did the same).
+    double defaultStep = 1, defaultSlit = NAN, defaultIntegration = NAN;
+    QString defaultSpeed;
     QStringList notes;            // what is unknown or missing
     // Instrument settings (not per scan), for the "instrument" command and the GUI's Instrument settings dialog:
     // [{"key", "label", "type": "choice"|"number", "choices": [...], "min", "max", "default", "advanced", "note"}]
     QJsonArray settings;
+    // Lamps the program can switch: [{"key", "label"}] (empty: none known)
+    QJsonArray lamps;
     QJsonObject toJson() const;
 };
 
@@ -90,6 +96,8 @@ public:
     // Sends instrument settings (keys from capabilities().settings; missing keys keep their last value).
     // *now: all settings as they are after this call.
     virtual bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error);
+    // Switches a lamp (key from capabilities().lamps) and reads all lamp states back into *state ({key: "on"|"off"}).
+    virtual bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error);
     virtual void disconnect() {}
     // Handle anything the instrument sent on its own while idle (UV-2101PC frames need an ACK).
     virtual void pump() {}

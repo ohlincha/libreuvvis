@@ -1,4 +1,6 @@
 #include "gui/theme.h"
+#include <QStyleHints>
+#include <QGuiApplication>
 
 #include <QApplication>
 #include <QFile>
@@ -87,17 +89,31 @@ QFont Theme::mono(int px, int weight) {
     return f;
 }
 
-void Theme::apply(QApplication* app, const QString& name) {
+QString Theme::resolve(const QString& name) {
+    if (name == "light" || name == "dark") return name;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Light ? "light" : "dark";
+#else
+    return QApplication::palette().color(QPalette::Window).lightness() > 128 ? "light" : "dark";
+#endif
+}
+
+void Theme::apply(QApplication* app, const QString& name0) {
+    const QString name = resolve(name0);
     g_theme = name == "light" ? light() : dark();
     // bundled fonts (SIL OFL); if they can't be loaded the system fonts are used
+    static bool fontsLoaded = false;
     for (const char* f : {"Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-Bold"}) {
+        if (fontsLoaded) break;
         const int id = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/%1.ttf").arg(f));
         if (id >= 0 && g_uiFamily.isEmpty()) g_uiFamily = QFontDatabase::applicationFontFamilies(id).value(0);
     }
     for (const char* f : {"JetBrainsMono-Regular", "JetBrainsMono-SemiBold"}) {
+        if (fontsLoaded) break;
         const int id = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/%1.ttf").arg(f));
         if (id >= 0 && g_monoFamily.isEmpty()) g_monoFamily = QFontDatabase::applicationFontFamilies(id).value(0);
     }
+    fontsLoaded = true;
     app->setFont(ui(14));
     const Theme& t = g_theme;
     QPalette p;

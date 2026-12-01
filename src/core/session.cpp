@@ -199,11 +199,12 @@ QJsonObject Session::commandHelp() {
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
         {"connect", "instrument=lambda750|uv2101pc port=<name>|sim [dry_run=true] [yes=true]  (a job)"},
         {"disconnect", "close the port"},
-        {"set", "start= end= step= slit= integration= speed=  (nm, nm, nm, nm, s, fast|medium|slow|very slow; null = leave as is)"},
+        {"set", "start= end= step= slit= integration= speed=  (nm, nm, nm, nm, s, fast|medium|slow|very slow; null = the instrument's default)"},
         {"scan", "measure with the parameters (a job; Lambda: shown as A when a background exists)"},
         {"baseline", "UV-2101PC: the instrument's baseline (M); Lambda: a background scan kept here (a job)"},
         {"autozero", "auto zero (UV-2101PC X; Lambda 0%T calibration) (a job)"},
         {"goto", "nm=<wavelength>  (a job)"},
+        {"lamp", "name=<key from state.capabilities.lamps> on=true|false  (a job; switching off: only when asked)"},
         {"instrument", "[key=value ...]  instrument settings (state.capabilities.settings lists them); without "
                        "values: the list and what was last sent. With values: a job that sends them"},
         {"read_at", "nm=<wavelength>|[...]: go to each wavelength and read the live value (a job; see readings)"},
@@ -278,6 +279,21 @@ QJsonObject Session::handle(const QJsonObject& r) {
     }
     if (cmd == "plan") return cmdPlan(r);
     if (cmd == "instrument" || cmd == "instrument_settings") return cmdInstrumentSettings(r);
+    if (cmd == "lamp") {
+        if (m_busy) return err("busy with " + m_job);
+        if (!isConnected()) return err("not connected");
+        const QString name = r["name"].toString();
+        if (!r.contains("on") || name.isEmpty()) return err("lamp name=<lamp> on=true|false");
+        const bool on = r["on"].toBool();
+        startJob("lamp", [this, name, on](QString* e) {
+            QJsonObject state;
+            const bool okLamp = m_driver->setLamp(name, on, &state, e);
+            QMutexLocker l(&m_mutex);
+            for (auto it = state.begin(); it != state.end(); ++it) m_identity[it.key()] = it.value();
+            return okLamp;
+        });
+        return ok({{"job", "lamp"}, {"started", true}, {"name", name}, {"on", on}});
+    }
     if (cmd == "sim") return cmdSim(r);
     if (cmd == "poll") {
         setPollInterval(r["interval_ms"].toInt(1500));
@@ -325,6 +341,24 @@ QJsonObject Session::cmdPlan(const QJsonObject& r) {
     QString e;
     if (!d->validate(p, &e)) return err(e);
     return ok({{"instrument", k}, {"plan", QJsonArray::fromStringList(d->scanPlan(p))}});
+}
+
+// Every settable parameter gets a definite value (the instrument's, if it reports one, else the default), so the
+// program never leaves a setting "as it is" without knowing what that is.
+// replaceInvalid: also values the instrument does not take (on connect, after a switch of instrument); a "set"
+// with such a value is refused instead.
+static void fillDefaults(ScanParams* p, const Capabilities& c, double slitNow = NAN, bool replaceInvalid = false) {
+    auto contains = [](const QVector<double>& v, double x) {
+        for (double y : v) if (std::abs(x - y) < 1e-6) return true;
+        return false;
+    };
+    if (c.step && (!std::isfinite(p->stepNm) || (replaceInvalid && !c.steps.isEmpty() && !contains(c.steps, p->stepNm))))
+        p->stepNm = c.defaultStep;
+    if (c.slit && (!std::isfinite(p->slitNm) || (replaceInvalid && !c.slits.isEmpty() && !contains(c.slits, p->slitNm))))
+        p->slitNm = std::isfinite(slitNow) && slitNow >= 0.05 && slitNow <= 5 ? std::round(slitNow * 100) / 100 : c.defaultSlit;
+    if (c.integration && !std::isfinite(p->integrationS)) p->integrationS = c.defaultIntegration;
+    if (!c.speeds.isEmpty() && (p->speed.isEmpty() || (replaceInvalid && !c.speeds.contains(p->speed))))
+        p->speed = c.defaultSpeed;
 }
 
 QJsonObject Session::cmdConnect(const QJsonObject& r) {
@@ -425,6 +459,14 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             m_transportDesc = m_io->describe();
         }
         m_log.note("connected");
+        {
+            const Capabilities caps = m_driver->capabilities();
+            InstrumentStatus now;
+            QString se;
+            const double slitNow = caps.slit && m_driver->status(&now, &se) ? now.slitNm : NAN;
+            QMutexLocker l(&m_mutex);
+            fillDefaults(&m_params, caps, slitNow, true);
+        }
         if (m_pollMs > 0) m_pollTimer->start(m_pollMs);
         QMetaObject::invokeMethod(m_worker, [this] { pollStatus(); }, Qt::QueuedConnection);
         return true;
@@ -454,12 +496,13 @@ QJsonObject Session::cmdDisconnect() {
 }
 
 QJsonObject Session::cmdSet(const QJsonObject& r) {
-    const ScanParams p = ScanParams::fromJson(r, params());
+    ScanParams p = ScanParams::fromJson(r, params());
     const QString k = kind();
     if (auto d = makeDriver(k)) {
         QString e;
-        if (!d->validate(p, &e)) return err(e);
         const Capabilities c = d->capabilities();
+        fillDefaults(&p, c);   // null = the instrument's default, never "leave as it is"
+        if (!d->validate(p, &e)) return err(e);
         QJsonArray ignored;
         if (!c.step && std::isfinite(p.stepNm) && r.contains("step")) ignored.append("step");
         if (!c.slit && std::isfinite(p.slitNm)) ignored.append("slit");

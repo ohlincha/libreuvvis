@@ -128,7 +128,8 @@ bool checkPayload(const QByteArray& p, QString* why) {
         "J1", "J2", "J3", "J4",                                   // scan speed
         "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7",           // slit 0.1 .. 5.0 nm
         "V1", "V2",                                               // ordinate %T (and %R), Abs
-        "(0", "(1", "#00", "#01", "&0", "&1"};                    // S/R exchange, detector lock (never #80)
+        "(0", "(1", "#00", "#01", "&0", "&1",                     // S/R exchange, detector lock (never #80)
+        "Y0", "Y1", "Z0", "Z1"};                                  // lamps, only on the operator's command
     if (exact.contains(p)) return true;
     // light-source and detector change wavelengths, in the ranges UVPC's Instrument dialog allows
     static const QRegularExpression hk("^([HK])([0-9a-f]{4})$");
@@ -189,6 +190,10 @@ Capabilities ShimadzuDriver::capabilities() const {
     c.steps = intervals();
     c.slits = slits();
     c.speeds = speeds();
+    // as UVPC set them on connect (S5 = 1.0 nm, J1 = fast) and its Auto interval for 800-400 nm (0.5 nm)
+    c.defaultStep = 0.5;
+    c.defaultSlit = 1.0;
+    c.defaultSpeed = "fast";
     c.autoZero = true;
     c.autoZeroKind = "blank";
     c.baseline = true;
@@ -202,29 +207,57 @@ Capabilities ShimadzuDriver::capabilities() const {
         "speed fast, medium, slow or very slow (all seen from the vendor program on 2026-12-01).",
         "Connect: if the photometer is not initialised, LibreUVVis runs the vendor's Photometer On "
         "(self-test, about 4.5 min).",
-        "Lamps are never switched (their state is only read); Energy mode is not offered (it switches D2 off).",
+        "Lamps are switched only when the operator asks (Y0/Y1, Z0/Z1 as UVPC sends them); Energy mode is not offered.",
         "Untested on the real instrument.",
     };
-    const QString src = QStringLiteral("UVPC Configure > Instrument; sent as UVPC sends it, seen only in emulation");
+    c.lamps = QJsonArray{QJsonObject{{"key", "wi_lamp"}, {"label", "Visible lamp (tungsten)"}},
+                         QJsonObject{{"key", "d2_lamp"}, {"label", "UV lamp (deuterium)"}}};
     c.settings = QJsonArray{
-        QJsonObject{{"key", "detector"}, {"label", "Detector lock"}, {"type", "choice"},
+        QJsonObject{{"key", "detector"}, {"label", "Detector"}, {"type", "choice"},
                     {"choices", QJsonArray{"pm", "aux", "auto"}},
-                    {"choice_labels", QJsonArray{"PM (photomultiplier)", "AUX detector", "Auto (switch at the detector change wavelength)"}},
+                    {"choice_labels", QJsonArray{"Photomultiplier (normal)", "Auxiliary detector",
+                                                 "Automatic (switch at the detector change wavelength)"}},
                     {"default", "pm"}, {"advanced", true},
-                    {"note", "pm: photomultiplier only (Frankie's setting); aux: the auxiliary detector; auto: change "
-                             "detector at the detector change wavelength. " + src}},
+                    {"note", "Which detector measures. Photomultiplier is the normal UV/Vis detector and Frankie's "
+                             "usual setting. Automatic switches to the auxiliary detector above the detector change "
+                             "wavelength."}},
         QJsonObject{{"key", "detector_change_nm"}, {"label", "Detector change wavelength (nm)"}, {"type", "number"},
                     {"min", 750.0}, {"max", 895.0}, {"decimals", 1}, {"default", 830.0}, {"advanced", true},
-                    {"note", "used with detector lock auto. " + src}},
-        QJsonObject{{"key", "source_change_nm"}, {"label", "Light-source change wavelength (nm)"}, {"type", "number"},
+                    {"note", "Where the detector switches when Detector is Automatic. Not used otherwise."}},
+        QJsonObject{{"key", "source_change_nm"}, {"label", "Lamp change wavelength (nm)"}, {"type", "number"},
                     {"min", 282.0}, {"max", 393.0}, {"decimals", 1}, {"default", 360.0}, {"advanced", true},
-                    {"note", "below it the D2 lamp is used, above it the WI lamp. " + src}},
-        QJsonObject{{"key", "sr_exchange"}, {"label", "S/R exchange"}, {"type", "choice"},
-                    {"choices", QJsonArray{"normal", "inverse"}}, {"choice_labels", QJsonArray{"Normal", "Inverse"}},
+                    {"note", "Below this wavelength the deuterium (UV) lamp lights the sample, above it the "
+                             "tungsten (visible) lamp."}},
+        QJsonObject{{"key", "sr_exchange"}, {"label", "Sample and reference beams"}, {"type", "choice"},
+                    {"choices", QJsonArray{"normal", "inverse"}},
+                    {"choice_labels", QJsonArray{"Normal", "Swapped"}},
                     {"default", "normal"}, {"advanced", true},
-                    {"note", "swaps the sample and reference beams. " + src}},
+                    {"note", "Swapped measures the rear cell holder as the sample. Leave at Normal unless you "
+                             "know you need it."}},
     };
     return c;
+}
+
+bool ShimadzuDriver::setLamp(const QString& key, bool on, QJsonObject* state, QString* error) {
+    // Y0/Y1 (tungsten) and Z0/Z1 (deuterium), as UVPC's System Utilities sends them (protocol section 13); only on an
+    // initialised photometer (Y/Z before Photometer On hangs the instrument), which connectInstrument ensures.
+    const char letter = key == "wi_lamp" ? 'Y' : key == "d2_lamp" ? 'Z' : 0;
+    if (!letter) {
+        if (error) *error = "unknown lamp " + key;
+        return false;
+    }
+    QVector<QByteArray> replies;
+    if (!command(QByteArray(1, letter) + (on ? '1' : '0'), &replies, 10000, error)) return false;
+    QByteArray a;
+    if (!query("Y", &a, error)) return false;
+    (*state)["wi_lamp"] = a == "Y1" ? "on" : a == "Y0" ? "off" : QString::fromLatin1(a);
+    if (!query("Z", &a, error)) return false;
+    (*state)["d2_lamp"] = a == "Z1" ? "on" : a == "Z0" ? "off" : QString::fromLatin1(a);
+    if ((*state)[key].toString() != (on ? "on" : "off")) {
+        if (error) *error = QStringLiteral("the instrument reports the lamp %1 after the command").arg((*state)[key].toString());
+        return false;
+    }
+    return true;
 }
 
 bool ShimadzuDriver::applySettings(const QJsonObject& values, QJsonObject* now, QString* error) {
@@ -725,8 +758,10 @@ void ShimadzuSimulator::handle(const QByteArray& p) {
     }
     if (m_answers.contains(p)) return reply({m_answers.value(p)}, 0.02);
     if (p == "C") return reply({"C1"}, 0.01);
-    if (p == "Y") return reply({"Y1"}, 0.01);
-    if (p == "Z") return reply({"Z1"}, 0.01);
+    if (p == "Y") return reply({m_wiOn ? "Y1" : "Y0"}, 0.01);
+    if (p == "Z") return reply({m_d2On ? "Z1" : "Z0"}, 0.01);
+    if (p == "Y0" || p == "Y1") { m_wiOn = p == "Y1"; return done(0.3); }
+    if (p == "Z0" || p == "Z1") { m_d2On = p == "Z1"; return done(p == "Z1" ? 2.0 : 0.3); }
     if (p == "?") return reply({"?0"}, 0.04);
     if (p == "V") return reply({"V2"}, 0.03);
     if (p == "U") return reply({"U4000"}, 0.015);

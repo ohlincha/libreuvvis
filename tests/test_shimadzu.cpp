@@ -79,10 +79,10 @@ private slots:
                                "W1f40", "W0fa0", "W1388" /* seen upper case too */, "L1F400FA04", "L1F401B582",
                                "L1F401EDC1", "L1F400FA06", "M1F400FA0", "L23280FA04"})
             QVERIFY2(checkPayload(ok, nullptr), ok);
-        // lamps (Y0/Y1/Z0/Z1), Energy mode (V3, P0, G0, %0), S8/S9 (unknown) are never sent
+        // Energy mode (V3, P0, G0, %0), S8/S9 (unknown), the bench lock (#80) are never sent; lamps only on command
         for (const char* no : {"", "S8", "S9", "H0fa0", "H0b03", "K1d4b", "K22f7", "H0E10", "#80", "&2", "(2", "W0000", "W2329", "l1f400fa04", "L0FA01F404" /* upward */,
                                "L1F400FA07", "L1F400FA00", "M1F400FA04", "P0", "G0", "%0", "V3", "Q", "J0", "J5",
-                               "X1", "Y0", "Y1", "Z0", "Z1", "AHello", "C1"})
+                               "X1", "AHello", "C1", "Y2", "Z2"})
             QVERIFY2(!checkPayload(no, nullptr), no);
     }
 

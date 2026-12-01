@@ -130,6 +130,10 @@ Capabilities LambdaDriver::capabilities() const {
     c.gotoWavelength = true;
     c.stopScan = true;
     c.scanOrdinate = kRaw;
+    // as the vendor software sent them (protocol section 6); at connect the slit is read from the instrument
+    c.defaultStep = 1.0;
+    c.defaultSlit = 2.0;
+    c.defaultIntegration = 0.2;
     c.notes = {
         "A scan returns the instrument's linear energy; take a baseline (background scan, blank in the beam) first, "
         "then sample scans are shown as A = log10(E_background/E_sample).",
