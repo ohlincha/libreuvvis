@@ -78,6 +78,7 @@ QJsonObject Capabilities::toJson() const {
     if (!steps.isEmpty()) o["steps"] = st;
     if (!slits.isEmpty()) o["slits"] = sl;
     o["speeds"] = QJsonArray::fromStringList(speeds);
+    o["settings"] = settings;
     return o;
 }
 
@@ -93,6 +94,11 @@ bool Driver::baseline(const ScanParams&, const ProgressFn&, const std::atomic_bo
 
 bool Driver::gotoWavelength(double, QString* error) {
     if (error) *error = QStringLiteral("%1: no known go-to-wavelength command").arg(displayName());
+    return false;
+}
+
+bool Driver::applySettings(const QJsonObject&, QJsonObject*, QString* error) {
+    if (error) *error = QStringLiteral("%1: no instrument settings known").arg(displayName());
     return false;
 }
 

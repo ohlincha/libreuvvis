@@ -49,6 +49,8 @@ QByteArray signed24Hex(qint32 v);
 // "self-test 3/12 RAM check: passed" for an I<step><result> frame; empty for anything else.
 QString selfTestStep(const QByteArray& frame);
 
+// The instrument-parameter block for these settings (keys as in capabilities().settings), as UVPC sends it.
+QVector<QByteArray> settingsCommands(const QJsonObject& s);
 // Command forms the vendor program was seen to send (exact payloads, or W/L/M with wavelengths in range).
 bool checkPayload(const QByteArray& payload, QString* why);
 
@@ -83,6 +85,7 @@ public:
     bool autoZero(QString* error) override;
     bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error) override;
     bool gotoWavelength(double nm, QString* error) override;
+    bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error) override;
     void pump() override;
 
     // One transaction: optional ESC, ENQ/ACK, the frame, then answers until EOT. Frames are passed to onFrame
@@ -102,6 +105,11 @@ private:
     bool waitSelfTest(QString* error);
     QString m_selfTest;   // last I<step><result> frame
     QString m_firmware;   // "Rev.A(7D 4F)" from I@... during Photometer On
+    // Instrument parameters (Configure > Instrument in UVPC). Start: Frankie's vendor settings (2026-12-01 recording);
+    // the instrument keeps what the vendor program last sent, so these are only known once LibreUVVis has sent them.
+    QJsonObject m_settings{{"source_change_nm", 360.0}, {"detector_change_nm", 830.0},
+                           {"sr_exchange", "normal"}, {"detector", "pm"}};
+    bool m_settingsSent = false;
 };
 
 // Answers like the UV-2101PC did in the recording; spectra are synthetic (a band near 520 nm with a sample in).

@@ -75,12 +75,12 @@ private slots:
 
     void allowlist() {
         for (const char* ok : {"Y", "Z", "?", "R", "W", "V", "J1", "J2", "J3", "J4", "V1", "V2", "S0", "S4", "S5",
-                               "S7", "H0e10", "K206c", "(0", "#01", "&0", "X", "U", "C", "B", "I", "AHello Out There!",
+                               "S7", "H0e10", "H0b04", "H0f5a", "K206c", "K1d4c", "K22f6", "(0", "(1", "#00", "#01", "&0", "&1", "X", "U", "C", "B", "I", "AHello Out There!",
                                "W1f40", "W0fa0", "W1388" /* seen upper case too */, "L1F400FA04", "L1F401B582",
                                "L1F401EDC1", "L1F400FA06", "M1F400FA0", "L23280FA04"})
             QVERIFY2(checkPayload(ok, nullptr), ok);
         // lamps (Y0/Y1/Z0/Z1), Energy mode (V3, P0, G0, %0), S8/S9 (unknown) are never sent
-        for (const char* no : {"", "S8", "S9", "H0e11", "W0000", "W2329", "l1f400fa04", "L0FA01F404" /* upward */,
+        for (const char* no : {"", "S8", "S9", "H0fa0", "H0b03", "K1d4b", "K22f7", "H0E10", "#80", "&2", "(2", "W0000", "W2329", "l1f400fa04", "L0FA01F404" /* upward */,
                                "L1F400FA07", "L1F400FA00", "M1F400FA04", "P0", "G0", "%0", "V3", "Q", "J0", "J5",
                                "X1", "Y0", "Y1", "Z0", "Z1", "AHello", "C1"})
             QVERIFY2(!checkPayload(no, nullptr), no);
@@ -214,6 +214,41 @@ private slots:
     }
 
     // a warm instrument: ESC EOT -> ACK, C -> C1, Y, Z; no Photometer On
+    void instrumentSettings() {
+        // the block UVPC sends for its Instrument dialog (protocol section 13), never #80 (bench lock)
+        QCOMPARE(settingsCommands({{"source_change_nm", 360.0}, {"detector_change_nm", 830.0},
+                                   {"sr_exchange", "normal"}, {"detector", "pm"}}),
+                 (QVector<QByteArray>{"H0e10", "K206c", "(0", "#01", "&0"}));
+        QCOMPARE(settingsCommands({{"source_change_nm", 340.0}, {"detector_change_nm", 800.0},
+                                   {"sr_exchange", "inverse"}, {"detector", "auto"}}),
+                 (QVector<QByteArray>{"H0d48", "K1f40", "(1", "#00"}));
+        QString why;
+        QVERIFY(!checkPayload("#80", &why));
+        QVERIFY(!checkPayload("H0fa0", &why));   // 400.0 nm: outside 282-393
+        QVERIFY(checkPayload("&1", &why));
+
+        TrafficLog log;
+        auto simu = std::make_unique<ShimadzuSimulator>();
+        simu->setTimeScale(0.005);
+        ShimadzuSimulator* sim = simu.get();
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        ShimadzuDriver d;
+        d.setTransport(&io);
+        QJsonObject id, now;
+        QString e;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        QVERIFY2(d.applySettings({{"detector", "aux"}}, &now, &e), qPrintable(e));
+        QCOMPARE(now["detector"].toString(), QString("aux"));
+        QCOMPARE(now["source_change_nm"].toDouble(), 360.0);
+        const QByteArray r = sim->received();
+        for (const char* c : {"H0e10", "K206c", "(0", "#01", "&1"}) QVERIFY2(r.contains(frame(c)), c);
+        const int sent = r.size();
+        QVERIFY(!d.applySettings({{"source_change_nm", 500.0}}, &now, &e));   // refused before anything is sent
+        QCOMPARE(sim->received().size(), sent);
+    }
+
     void warmConnectSendsNoInit() {
         TrafficLog log;
         auto simu = std::make_unique<ShimadzuSimulator>();
