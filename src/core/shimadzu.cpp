@@ -261,15 +261,18 @@ bool ShimadzuDriver::setLamp(const QString& key, bool on, QJsonObject* state, QS
 }
 
 double ShimadzuDriver::estimateScanSeconds(const ScanParams& p) const {
-    // Measured in the tap recording of 2026-12-01 (16 scans): fast about 13 nm/s but at most one point per
-    // ~32 ms (the 9600 baud link), medium 0.72 nm/s, slow 0.19 nm/s, very slow 0.095 nm/s; about 1 s to start.
-    static const double nmPerS[] = {13.0, 0.72, 0.19, 0.095};
+    // From the tap recording of 2026-12-01 (16 scans). The slower speeds take a fixed time per data point (as
+    // Shimadzu's speeds do): medium 0.138 s, slow 0.264 s, very slow 0.528 s, each seen at one step size only.
+    // Fast was seen at five step sizes: about 13 nm/s, but at most one point per ~32 ms (the 9600 baud link).
+    // About 1 s to start.
+    static const double perPoint[] = {0.0, 0.138, 0.264, 0.528};
     const int code = speedCode(p.speed);
     const double step = std::isfinite(p.stepNm) ? p.stepNm : 0.5;
     const double range = std::abs(p.startNm - p.endNm);
     if (code < 1 || step <= 0) return NAN;
     const double points = std::floor(range / step + 1e-9) + 1;
-    return 1.0 + std::max(range / nmPerS[code - 1], points * 0.032);
+    if (code == 1) return 1.0 + std::max(range / 13.0, points * 0.032);
+    return 1.0 + points * perPoint[code - 1];
 }
 
 bool ShimadzuDriver::applySettings(const QJsonObject& values, QJsonObject* now, QString* error) {
