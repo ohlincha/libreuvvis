@@ -65,6 +65,10 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `baseline` | | UV-2101PC: the instrument's own baseline. Lambda: a background scan (blank in the beam), kept for A |
 | `autozero` | | a job |
 | `goto` | `nm` | a job |
+| `calib_set` | `nm`, `path_cm`, `unit` (mM, uM, M, mg/L), `through_zero`, `by` (reading, scan) | the calibration's set-up |
+| `calib_standard` | `conc` [`name`] | measure a standard (asks for the blank like `measure`) |
+| `calib_unknown` | [`name`] | measure an unknown; concentration from the line |
+| `calib_use` / `calib_remove` / `calib_new` / `calib_status` | `index`, `use` / `kind`, `index` | edit, start again, read the fit (slope, intercept, R², absorptivity) |
 | `instrument` | settings from `state.capabilities.settings` (UV-2101PC: `detector` pm/aux/auto, `detector_change_nm`, `source_change_nm`, `sr_exchange` normal/inverse) | without values: the list and `sent`; with values: a job. Advanced: change only when the operator asks |
 | `stop` | | Lambda: SYST:STOP as the vendor's Stop button. UV-2101PC: no known command; the scan runs out |
 | `wait` | `timeout` (s) | until the job is done; its result |
