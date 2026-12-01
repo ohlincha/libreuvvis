@@ -888,7 +888,23 @@ QWidget* MainWindow::buildCalibPage() {
                         "the band's shape, and is saved like any spectrum.");
     m_calZero = new QCheckBox("Line through zero");
     m_calZero->setToolTip("Force the line through A = 0 at zero concentration (only if the blank is right).");
-    f->addRow(label("Wavelength", "muted"), m_calNm);
+    m_calLmax = ghost("λmax");
+    m_calLmax->setToolTip("Use the band maximum of the spectrum shown (measure a standard in Single mode first).");
+    connect(m_calLmax, &QPushButton::clicked, this, [this] {
+        double lm, am;
+        if (m_current.isEmpty() || m_current.ordinate != kAbs || !lambdaMax(m_current, &lm, &am))
+            return message("No spectrum to take λmax from: measure a standard in Single mode first.", true);
+        m_calNm->setValue(std::round(lm * 2) / 2);
+        emit m_calNm->editingFinished();
+        message(QStringLiteral("Wavelength set to λmax of %1: %2 nm").arg(m_current.title).arg(m_calNm->value()));
+    });
+    auto* nmRow = new QWidget;
+    auto* nmL = new QHBoxLayout(nmRow);
+    nmL->setContentsMargins(0, 0, 0, 0);
+    nmL->setSpacing(6);
+    nmL->addWidget(m_calNm, 1);
+    nmL->addWidget(m_calLmax);
+    f->addRow(label("Wavelength", "muted"), nmRow);
     f->addRow(label("Path length", "muted"), m_calPath);
     f->addRow(label("Unit", "muted"), m_calUnit);
     f->addRow(label("Measure by", "muted"), m_calBy);
@@ -1003,6 +1019,7 @@ void MainWindow::refreshCalib() {
                                               : QString());
     }
     m_calNm->setEnabled(!hasStd);
+    m_calLmax->setEnabled(!hasStd);
     m_calNm->setToolTip(hasStd ? "Fixed: the standards were measured at this wavelength. New calibration to change it."
                                : "The wavelength the absorbance is read at, usually the band maximum (λmax of a standard).");
     m_calSync = true;
