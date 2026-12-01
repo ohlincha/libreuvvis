@@ -52,7 +52,7 @@ jobs:
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.libreuvvis.png /usr/share/doc/libreuvvis/copyright; do
             test -e "$f" || { echo "missing: $f"; exit 1; }
           done
-          LibreUVVisCLI scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 --out s.csv | tee scan.txt
+          LibreUVVisCLI scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 --step 0.5 --out s.csv | tee scan.txt
           grep -q '"points":801' scan.txt
           QT_QPA_PLATFORM=offscreen LIBREUVVIS_SHOT=shot.png,6 LibreUVVis --demo uv2101pc
           test -s shot.png
@@ -90,7 +90,7 @@ jobs:
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
           Remove-Item env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
-          dist\LibreUVVis\LibreUVVisCLI.exe scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 --out s.csv | Tee-Object scan.txt
+          dist\LibreUVVis\LibreUVVisCLI.exe scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 --step 0.5 --out s.csv | Tee-Object scan.txt
           if (-not (Select-String -Quiet '"points":801' scan.txt)) { throw "simulated scan failed" }
           dist\LibreUVVis\LibreUVVisCLI.exe ports
           $env:LIBREUVVIS_SHOT = "shot.png,6"
@@ -147,7 +147,7 @@ jobs:
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict "$APP"
           lipo -archs "$APP/Contents/MacOS/LibreUVVis"
-          env -u QT_PLUGIN_PATH "$APP/Contents/MacOS/LibreUVVisCLI" scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 | tee scan.txt
+          env -u QT_PLUGIN_PATH "$APP/Contents/MacOS/LibreUVVisCLI" scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 --step 0.5 | tee scan.txt
           grep -q '"points":801' scan.txt
           env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen LIBREUVVIS_SHOT=shot.png,6 "$APP/Contents/MacOS/LibreUVVis" --demo uv2101pc
           test -s shot.png
