@@ -9,6 +9,7 @@
 #include "core/driver.h"
 
 #include <QByteArray>
+#include <QHash>
 #include <QVector>
 #include <deque>
 #include <random>
@@ -134,6 +135,7 @@ private:
     bool m_streaming = false;      // L data frames are going out (ESC ENQ instead of ACK stops them)
     int m_interval = 4;
     std::mt19937 m_rng{2101};
+    QHash<QByteArray, QByteArray> m_answers;   // option "answer": fixed answers for experiments
 };
 
 }  // namespace uvvis

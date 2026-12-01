@@ -207,7 +207,9 @@ File size = 0x78 + 4·n exactly. The interval is not stored: (start − end)/(n 
 
 ## 10. Not known yet
 
-- What `(0`, `#01`, `&0`, `U4000`, `S8`/`S9` ("(02)", "(05)") and `P0`, `G0`, `%0` (Energy mode) mean.
+- What `U4000` means, and what the slits "(02)"/"(05)" (`S8`/`S9`) are physically (section 13 has the rest).
+- `S` (bare, before every PopUp Scan) and `Q` (CPS cell changer query, before Time Course): what they answer. `@`
+  (probably a CPS cell move). Frankie has no CPS (confirmed 2026-12-01), so these do not matter there.
 - Whether `?` ever answers anything but `?0` (busy, error).
 - What the instrument does with a bad checksum (NAK? silence?).
 - Lamp commands are now known (section 12) but **LibreUVVis never switches a lamp**; it only reads their state.
@@ -262,3 +264,33 @@ from the instrument. (V)
 **.SPC.** Word at 0x02 = ordinate (2 Abs, 1 %T, 4 %R, 3 Energy), word at 0x04 = speed 1–4, word at 0x06 = 5 in all
 files (slit S5?). Abs files hold wire/65536 exactly; %T/%R/Energy files hold wire/65536 × 100. Energy files have 8
 zero bytes inserted at 0x64: time at 0x6C, count at 0x7E, data at 0x80 (file size − 4·count works for both). (V)
+
+## 13. Meanings from the vendor program in emulation (2026-12-01)
+
+UVPC 3.9 (Frankie's copy, Win16) was run in a Windows XP VM against `LibreUVVisCLI emulate --instrument uv2101pc`
+and each setting was changed on its own while the commands were logged. **E** = seen from UVPC in emulation only
+(the meaning is certain from the dialog; how the instrument reacts is not yet seen). Photometer On and the
+connect sequence in emulation were byte-for-byte the real recording's, which checks the emulator.
+
+| Command | Meaning | Source |
+|---|---|---|
+| `Y0` / `Y1` | WI (tungsten) lamp off / on (System Utilities, Lamp Status) | E |
+| `Z0` / `Z1` | D2 lamp off / on | E |
+| `H%04x` | light-source change wavelength, tenths of nm (`H0e10` = 360.0, `H0d48` = 340.0; range 282–393 nm) | E |
+| `K%04x` | detector change wavelength (`K206c` = 830.0, `K1f40` = 800.0; range 750–895 nm) | E |
+| `(0` / `(1` | S/R exchange normal / inverse | E |
+| `#01 &0` / `#01 &1` / `#00` | detector lock Auto / PM / AUX (`#` looks like a bit field: bit 0 = PM) | E |
+| `#80` | **System Lock: locks the optical bench for transport.** UVPC then demands Photometer Off. Never send. | E |
+| `V1` | T% **and** R% (same command; R% differs only in the file, word@2 = 4) | E |
+| `V2` / `V3` | Abs / Energy | seen + E |
+| `S8` / `S9` | slit "(02)" / "(05)" | E |
+| `P%d` | AUX detector gain 0–3 (Energy mode) | E |
+| `G%d` | PM gain 0–7 (Energy mode) | E |
+| `Z0 Y1 %0` / `Y0 Z1 %1` / `Y0 Z0` | Energy-mode lamp WI / D2 / OFF: **UVPC switches the other lamp off** | seen (WI) + E |
+| `V3 %0 Y1 W0000` | Set Zero Order Light (energy mode, grating to 0 nm; UVPC warns to protect the detectors) | E |
+| `T<speed><time>` | sipper: speed 1–3 (fast/medium/slow), time as a signed byte in hex (`T104` = fast 4 s, `T2FB` = medium −5 s, i.e. purge direction) | E |
+| `L…5` with `J1` | PopUp Scan "Rapid" = Fast at 1.0 nm sampling (there is no faster speed command) | E |
+
+Order on leaving Energy mode: UVPC sends `V2` etc. but **does not switch the lamps back on**, so a lamp switched off
+for Energy mode stays off. Photometer Off sends nothing (UVPC just stops talking). Energy settings are sent when the
+Parameters dialog closes (`V3 J1 S5 W… W V J1 P G <lamp set> W V J1`), not at scan start.
