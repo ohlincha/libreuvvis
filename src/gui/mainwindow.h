@@ -100,6 +100,7 @@ private:
 
     // header
     Dot* m_dot = nullptr;
+    QWidget* m_lampBox = nullptr;
     QLabel *m_pillName = nullptr, *m_pillModel = nullptr, *m_lamps = nullptr, *m_blankLabel = nullptr,
            *m_saving = nullptr;
     QComboBox* m_operator = nullptr;

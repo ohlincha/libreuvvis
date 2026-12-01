@@ -263,6 +263,7 @@ QWidget* MainWindow::buildHeader() {
     row->addWidget(pill);
 
     auto* lampBox = new ClickFrame;
+    m_lampBox = lampBox;
     lampBox->setObjectName("lampBox");
     lampBox->setCursor(Qt::PointingHandCursor);
     auto* lbl = new QHBoxLayout(lampBox);
@@ -409,7 +410,7 @@ QWidget* MainWindow::buildPanel() {
     form->addRow(label("Step", "muted"), pair(m_stepBox, m_step));
     form->addRow(label("Slit", "muted"), pair(m_slitBox, m_slit));
     form->addRow(label("Speed", "muted"), m_speed);
-    form->addRow(label("Response time", "muted"), m_resp);
+    form->addRow(label("Response", "muted"), m_resp);
     m_form = form;
     v->addLayout(form);
 
@@ -982,7 +983,7 @@ void MainWindow::buildMenus() {
     untested->setToolTip("The drivers were tested against simulators built from recordings of the vendor software. "
                          "Only command forms the vendor software was seen to send are used.");
     statusBar()->addPermanentWidget(untested);
-    statusBar()->addPermanentWidget(label(m_serverInfo, "muted"));
+
 }
 
 // ---------------------------------------------------------------- actions
@@ -1297,6 +1298,8 @@ void MainWindow::refresh() {
                     : warm == "ready" ? QStringLiteral("ready") : QStringLiteral("…");
     if (connected && idn.contains("wi_lamp") && warm != "warming up")   // UV-2101PC: as reported at connect (Y, Z)
         lamps = QStringLiteral("visible %1 · UV %2").arg(idn["wi_lamp"].toString(), idn["d2_lamp"].toString());
+    m_lampBox->setVisible(connected);
+    m_blankLabel->setVisible(connected);
     m_lamps->setText(QStringLiteral("Lamps: <b style='color:%1'>%2</b>")
                          .arg(warm == "warming up" || d2off ? th.accentHover.name() : th.text.name(), lamps));
     m_lamps->setToolTip((w["detail"].toString().isEmpty() ? QStringLiteral("Visible = tungsten lamp, UV = deuterium lamp, as the instrument reports them.")
@@ -1367,6 +1370,18 @@ void MainWindow::refresh() {
     m_measure->setText("  " + big);
     m_measure->setEnabled(enable);
     m_stop->setEnabled(connected && (busy || s.running || s.waitingToStart));
+    {
+        const bool readings = m_mode == 1 && !seriesIsScan();
+        for (QWidget* w : QList<QWidget*>{m_start, m_end} + QList<QWidget*>(m_presetChips.begin(), m_presetChips.end()))
+            w->setEnabled(!readings);
+        m_start->setToolTip(readings ? "Not used: this series reads single wavelengths, it does not scan."
+                                     : "The scan runs from the first wavelength down to the second.");
+        const bool queue = m_mode == 2;
+        m_sample->setEnabled(!queue);
+        m_sampleBox->setToolTip(queue ? "In Queue mode the names come from the list on the left." : QString());
+        m_plot->setPlaceholder(connected ? QStringLiteral("No spectrum yet. Press Measure.")
+                                         : QStringLiteral("Not connected. Click Banshee or Frankie at the top right."));
+    }
     if (m_measure->property("stop").toBool() != stop) {
         m_measure->setProperty("stop", stop);
         m_measure->setIcon(stop ? QIcon() : m_measure->property("iconMeasure").value<QIcon>());
@@ -1376,8 +1391,16 @@ void MainWindow::refresh() {
     // presets and parameters
     const QString preset = wf["preset"].toString();
     for (QPushButton* c : m_presetChips) c->setChecked(c->property("preset").toString() == preset);
-    const QJsonObject caps = st["capabilities"].toObject();
-    const QJsonObject par = st["params"].toObject();
+    // the selected instrument's lists and defaults, also before connecting
+    QJsonObject caps = st["capabilities"].toObject();
+    if (caps.isEmpty())
+        if (auto d = makeDriver(kind)) caps = d->capabilities().toJson();
+    const QJsonObject defs = caps["defaults"].toObject();
+    QJsonObject par = st["params"].toObject();
+    for (const char* k : {"step", "slit", "integration", "speed"})
+        if (par[k].isNull() || par[k].isUndefined() || par[k].toString() == "") {
+            if (defs.contains(k)) par[k] = defs[k];
+        }
     auto sync = [](QDoubleSpinBox* sp, const QJsonValue& v) {
         if (sp->hasFocus()) return;
         const QSignalBlocker bl(sp);
@@ -1636,9 +1659,12 @@ void MainWindow::showFile(const QString& path, const QString& kind) {
 void MainWindow::updateReadout() {
     const Theme& th = Theme::current();
     double lm, am;
-    if (m_current.ordinate == kAbs && lambdaMax(m_current, &lm, &am))
-        m_readout->setText(QStringLiteral("λ<sub>max</sub> <b style='color:%1'>%2 nm</b> · A %3%4").arg(th.accent.name())
-                               .arg(lm, 0, 'f', 1).arg(am, 0, 'f', 3)
+    Q_UNUSED(th);
+    Q_UNUSED(lm);
+    Q_UNUSED(am);
+    if (m_current.ordinate == kAbs)   // λmax and its absorbance are on the plot itself
+        m_readout->setText(QStringLiteral("%1–%2 nm%3").arg(std::min(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
+                               .arg(std::max(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
                                .arg(m_readout->property("saved").toBool() ? " · saved" : ""));
     else
         m_readout->setText(QStringLiteral("%1 points · %2").arg(m_current.size()).arg(m_current.ordinate));
