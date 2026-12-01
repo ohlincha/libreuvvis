@@ -37,8 +37,8 @@ QPushButton:hover { border-color: {{accent}}; color: {{accentHover}}; }
 QPushButton:disabled { color: {{faint}}; border-color: {{border}}; }
 QPushButton:focus { outline: 0; }
 
-QPushButton#measure { background: {{accent}}; color: {{onAccent}}; border: 0; border-radius: 14px; font-size: 24px;
-                      font-weight: 700; min-height: 76px; max-height: 76px; min-width: 260px; padding: 0 34px; }
+QPushButton#measure { background: {{accent}}; color: {{onAccent}}; border: 0; border-radius: 12px; font-size: 20px;
+                      font-weight: 700; min-height: 54px; max-height: 54px; padding: 0 20px; }
 QPushButton#measure:hover { background: {{accentHover}}; color: {{onAccent}}; }
 QPushButton#measure:pressed { background: {{accent}}; }
 QPushButton#measure:disabled { background: {{border2}}; color: {{muted}}; }
@@ -60,8 +60,8 @@ QPushButton[primary="true"] { background: {{accent}}; color: {{onAccent}}; borde
 QPushButton[primary="true"]:hover { background: {{accentHover}}; color: {{onAccent}}; }
 
 QFrame#segment { background: {{panel2}}; border: 0; border-radius: 12px; }
-QPushButton[seg="true"] { min-height: 40px; max-height: 40px; padding: 0 20px; border-radius: 9px; border: 0;
-                          background: transparent; color: {{muted}}; font-size: 15px; }
+QPushButton[seg="true"] { min-height: 32px; max-height: 32px; padding: 0 8px; border-radius: 8px; border: 0;
+                          background: transparent; color: {{muted}}; font-size: 14px; }
 QPushButton[seg="true"]:hover { color: {{text}}; }
 QPushButton[seg="true"]:checked { background: {{border2}}; color: {{segText}}; font-weight: 600; }
 
@@ -123,3 +123,12 @@ QMessageBox QLabel { color: {{text}}; font-size: 14px; }
 QDialogButtonBox QPushButton { min-width: 90px; }
 QGroupBox { border: 1px solid {{border}}; border-radius: 12px; margin-top: 18px; padding: 14px 12px 12px 12px; font-weight: 600; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; color: {{muted}}; }
+
+/* layout A: settings panel (left), centre, Today (right) */
+QScrollArea#sideScroll { background: {{panel}}; border: 0; border-right: 1px solid {{border}}; }
+QWidget#sidePanel { background: {{panel}}; }
+QWidget#todayPanel { background: {{bg}}; border-left: 1px solid {{border}}; }
+QLabel[role="section"] { color: {{muted}}; font-size: 11px; font-weight: 600; }
+QPushButton[chip="true"][small="true"] { min-height: 26px; max-height: 26px; padding: 0 10px; border-radius: 13px; font-size: 13px; }
+QWidget#sidePanel QDoubleSpinBox, QWidget#sidePanel QComboBox, QWidget#sidePanel QLineEdit { min-height: 30px; }
+QWidget#sidePanel QPushButton[ghost="true"] { min-height: 30px; }
