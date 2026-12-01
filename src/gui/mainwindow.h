@@ -117,6 +117,8 @@ private:
     QDoubleSpinBox *m_start = nullptr, *m_end = nullptr, *m_step = nullptr, *m_slit = nullptr, *m_resp = nullptr;
     QComboBox *m_speed = nullptr, *m_stepBox = nullptr, *m_slitBox = nullptr, *m_avgBox = nullptr;
     QLabel* m_estimate = nullptr;
+    QLabel* m_scanHead = nullptr;
+    QString m_capNotes;
     class QFormLayout* m_form = nullptr;
     QString m_capsKind;   // the instrument the step/slit/speed lists were filled for
     QLabel* m_paramNote = nullptr;

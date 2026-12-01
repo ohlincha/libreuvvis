@@ -338,6 +338,7 @@ QWidget* MainWindow::buildPanel() {
 
     // scan settings
     auto* scanHead = section("Scan settings");
+    m_scanHead = scanHead;
     v->addWidget(scanHead);
     m_paramNote = scanHead;   // the instrument's notes go in its tooltip
     auto spin = [](double lo, double hi, double val, int dec, const QString& suffix) {
@@ -1477,6 +1478,9 @@ void MainWindow::refresh() {
         m_avgBox->setCurrentIndex(i);
         m_resp->setVisible(i == m_avgBox->count() - 1);
     }
+    m_scanHead->setText(QStringLiteral("SCAN SETTINGS · %1").arg(m_wf->settings().nickname(kind).toUpper()));
+    m_scanHead->setToolTip(QStringLiteral("These settings are for %1 (%2).").arg(m_wf->settings().nickname(kind), instrumentModel(kind)) +
+                           "\n\n" + m_capNotes);
     if (auto d = makeDriver(kind)) {   // the scan time for these settings
         const double secs = d->estimateScanSeconds(ScanParams::fromJson(par, {}));
         const double step = par["step"].toDouble(1);
@@ -1501,8 +1505,8 @@ void MainWindow::refresh() {
             ScanParams q = base;
             q.integrationS = m_avgBox->itemData(k).toDouble();
             const double t = d->estimateScanSeconds(q);
-            m_avgBox->setItemText(k, QStringLiteral("%1 (%2 s/point)").arg(avgNames[k]).arg(q.integrationS) +
-                                         (std::isfinite(t) ? " · about " + human(t) : QString()));
+            m_avgBox->setItemText(k, QString::fromLatin1(avgNames[k]) + (std::isfinite(t) ? " · about " + human(t) : QString()));
+            m_avgBox->setItemData(k, QStringLiteral("%1 s per data point").arg(q.integrationS), Qt::ToolTipRole);
         }
     }
     pick(m_stepBox, par["step"]);
@@ -1516,7 +1520,7 @@ void MainWindow::refresh() {
         m_resp->setEnabled(caps["integration"].toBool());
         QStringList notes;
         for (const QJsonValue& n : caps["notes"].toArray()) notes << n.toString();
-        m_paramNote->setToolTip("Scans run downward (start above end). " + notes.join(" "));
+        m_capNotes = "Scans run downward (start above end). " + notes.join(" ");
     }
     m_newBlank->setEnabled(connected && !busy && !s.running);
     m_autoZero->setEnabled(connected && !busy && caps["auto_zero"].toBool() && !s.running);
