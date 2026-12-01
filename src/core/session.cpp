@@ -198,7 +198,7 @@ QJsonObject Session::commandHelp() {
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
         {"connect", "instrument=lambda750|uv2101pc port=<name>|sim [dry_run=true] [yes=true]  (a job)"},
         {"disconnect", "close the port"},
-        {"set", "start= end= step= slit= integration=  (nm, nm, nm, nm, s; null = leave as is)"},
+        {"set", "start= end= step= slit= integration= speed=  (nm, nm, nm, nm, s, fast|medium|slow|very slow; null = leave as is)"},
         {"scan", "measure with the parameters (a job; Lambda: shown as A when a background exists)"},
         {"baseline", "UV-2101PC: the instrument's baseline (M); Lambda: a background scan kept here (a job)"},
         {"autozero", "auto zero (UV-2101PC X; Lambda 0%T calibration) (a job)"},
@@ -459,6 +459,7 @@ QJsonObject Session::cmdSet(const QJsonObject& r) {
         if (!c.step && std::isfinite(p.stepNm) && r.contains("step")) ignored.append("step");
         if (!c.slit && std::isfinite(p.slitNm)) ignored.append("slit");
         if (!c.integration && std::isfinite(p.integrationS)) ignored.append("integration");
+        if (c.speeds.isEmpty() && !p.speed.isEmpty()) ignored.append("speed");
         {
             QMutexLocker l(&m_mutex);
             m_params = p;

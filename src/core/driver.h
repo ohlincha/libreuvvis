@@ -22,6 +22,7 @@ struct ScanParams {
     double stepNm = NAN;          // NaN: the instrument's own (UV-2101PC: not settable)
     double slitNm = NAN;          // NaN: leave as it is
     double integrationS = NAN;    // NaN: leave as it is
+    QString speed;                // "": the instrument's default; UV-2101PC: fast, medium, slow, very slow
     QJsonObject toJson() const;
     static ScanParams fromJson(const QJsonObject& o, const ScanParams& base);
 };
@@ -47,6 +48,8 @@ struct Capabilities {
     // scan); "blank": zeroes the absorbance of whatever is in the beam, so only with the blank in (UV-2101PC X).
     QString autoZeroKind;
     QString scanOrdinate = kAbs;  // what a scan returns
+    QVector<double> steps, slits; // the values the instrument takes (empty: any within its range)
+    QStringList speeds;           // scan speeds (empty: not settable)
     QStringList notes;            // what is unknown or missing
     QJsonObject toJson() const;
 };

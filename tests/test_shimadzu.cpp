@@ -74,12 +74,15 @@ private slots:
     }
 
     void allowlist() {
-        for (const char* ok : {"Y", "Z", "?", "R", "W", "V", "J1", "V2", "S5", "H0e10", "K206c", "(0", "#01", "&0",
-                               "X", "U", "W1f40", "W0fa0", "L1F400FA04", "M1F400FA0", "L23280FA04"})
+        for (const char* ok : {"Y", "Z", "?", "R", "W", "V", "J1", "J2", "J3", "J4", "V1", "V2", "S0", "S4", "S5",
+                               "S7", "H0e10", "K206c", "(0", "#01", "&0", "X", "U", "C", "B", "I", "AHello Out There!",
+                               "W1f40", "W0fa0", "W1388" /* seen upper case too */, "L1F400FA04", "L1F401B582",
+                               "L1F401EDC1", "L1F400FA06", "M1F400FA0", "L23280FA04"})
             QVERIFY2(checkPayload(ok, nullptr), ok);
-        for (const char* no : {"", "S4", "S6", "H0e11", "W1F40" /* the PC wrote W lower case */, "W0000", "W2329",
-                               "l1f400fa04", "L0FA01F404" /* upward */, "L1F400FA05", "M1F400FA04", "P1", "Q",
-                               "J0", "X1", "Y1"})
+        // lamps (Y0/Y1/Z0/Z1), Energy mode (V3, P0, G0, %0), S8/S9 (unknown) are never sent
+        for (const char* no : {"", "S8", "S9", "H0e11", "W0000", "W2329", "l1f400fa04", "L0FA01F404" /* upward */,
+                               "L1F400FA07", "L1F400FA00", "M1F400FA04", "P0", "G0", "%0", "V3", "Q", "J0", "J5",
+                               "X1", "Y0", "Y1", "Z0", "Z1", "AHello", "C1"})
             QVERIFY2(!checkPayload(no, nullptr), no);
     }
 
@@ -96,8 +99,9 @@ private slots:
         QJsonObject id;
         QString e;
         QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
-        QCOMPARE(id["Y"].toString(), QStringLiteral("Y1"));
-        QCOMPARE(id["Z"].toString(), QStringLiteral("Z1"));
+        QCOMPARE(id["wi_lamp"].toString(), QStringLiteral("on"));
+        QCOMPARE(id["d2_lamp"].toString(), QStringLiteral("on"));
+        QVERIFY(id["initialised_before"].toBool());
         InstrumentStatus st;
         QVERIFY2(d.status(&st, &e), qPrintable(e));
         QVERIFY(st.ready);
@@ -107,6 +111,7 @@ private slots:
         ScanParams p;
         p.startNm = 800;
         p.endNm = 400;
+        p.stepNm = 0.5;
         Spectrum s;
         std::atomic_bool stop{false};
         int progressCalls = 0;
@@ -143,7 +148,7 @@ private slots:
 
         // refused: nothing reaches the instrument
         const QByteArray before = sim->received();
-        QVERIFY(!d.command("S4", nullptr, 1000, &e));
+        QVERIFY(!d.command("S8", nullptr, 1000, &e));
         QVERIFY(e.contains("refused"));
         QCOMPARE(sim->received(), before);
         QVERIFY(!d.gotoWavelength(1000, &e));
@@ -176,6 +181,126 @@ private slots:
         int acks = 0;
         for (char c : r.left(r.indexOf(QByteArray("YY\0", 3)))) acks += c == ACK;
         QVERIFY(acks >= 12);
+    }
+
+    // Photometer off: ESC EOT -> NAK, then the vendor's Photometer On (C, C, A..., B, I, self-test); Y only after it
+    void coldConnect() {
+        TrafficLog log;
+        auto simu = std::make_unique<ShimadzuSimulator>();
+        simu->setTimeScale(0.01);
+        ShimadzuSimulator* sim = simu.get();
+        QString e;
+        QVERIFY(sim->setOption("cold", true, &e));
+        QVERIFY(sim->setOption("self_test_s", 1.0, &e));
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        ShimadzuDriver d;
+        d.setTransport(&io);
+        QJsonObject id;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        QVERIFY(!id["initialised_before"].toBool());
+        QCOMPARE(id["self_test"].toString(), QStringLiteral("IM0"));
+        QCOMPARE(id["firmware"].toString(), QStringLiteral("Rev.A(7D 4F)"));
+        QCOMPARE(id["wi_lamp"].toString(), QStringLiteral("on"));
+        const QByteArray r = sim->received();
+        QVERIFY(r.startsWith(QByteArray("\x1b\x04", 2)));
+        const int iI = r.indexOf(QByteArray("II\0", 3)), iY = r.indexOf(QByteArray("YY\0", 3));
+        QVERIFY(r.indexOf(QByteArray("AHello Out There!", 17)) > 0);
+        QVERIFY(iI > 0 && iY > iI);   // Y (which hangs an uninitialised instrument) only after I and the self-test
+        InstrumentStatus st;
+        QVERIFY2(d.status(&st, &e), qPrintable(e));
+        QVERIFY(st.ready);
+    }
+
+    // a warm instrument: ESC EOT -> ACK, C -> C1, Y, Z; no Photometer On
+    void warmConnectSendsNoInit() {
+        TrafficLog log;
+        auto simu = std::make_unique<ShimadzuSimulator>();
+        simu->setTimeScale(0.005);
+        ShimadzuSimulator* sim = simu.get();
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        ShimadzuDriver d;
+        d.setTransport(&io);
+        QJsonObject id;
+        QString e;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        const QByteArray r = sim->received();
+        QVERIFY(!r.contains("Hello"));
+        QVERIFY(!r.contains(QByteArray("II\0", 3)));
+        QVERIFY(r.indexOf(QByteArray("CC\0", 3)) < r.indexOf(QByteArray("YY\0", 3)));
+    }
+
+    void settingsAndStop() {
+        TrafficLog log;
+        auto simu = std::make_unique<ShimadzuSimulator>();
+        simu->setTimeScale(0.005);
+        ShimadzuSimulator* sim = simu.get();
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        ShimadzuDriver d;
+        d.setTransport(&io);
+        QJsonObject id;
+        QString e;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        std::atomic_bool stop{false};
+        // exact point counts seen for 10 nm at each interval: 201, 101, 51, 21, 11, 6
+        const QVector<int> counts{201, 101, 51, 21, 11, 6};
+        for (int i = 0; i < intervals().size(); ++i) {
+            ScanParams p;
+            p.startNm = 800;
+            p.endNm = 790;
+            p.stepNm = intervals()[i];
+            Spectrum s;
+            QVERIFY2(d.scan(p, &s, {}, stop, &e), qPrintable(e));
+            QCOMPARE(s.size(), counts[i]);
+            QCOMPARE(s.x.last(), 790.0);
+        }
+        ScanParams p;
+        p.startNm = 800;
+        p.endNm = 700;
+        p.stepNm = 0.1;
+        p.slitNm = 2.0;
+        p.speed = "slow";
+        Spectrum s;
+        QVERIFY2(d.scan(p, &s, {}, stop, &e), qPrintable(e));
+        const QByteArray r = sim->received();
+        QVERIFY(r.contains(frame("S6")));
+        QVERIFY(r.contains(frame("J3")));
+        QVERIFY(r.contains(frame("L1F401B582")));
+        QVERIFY(r.contains(frame("V2")));
+        // invalid settings are refused before anything is sent
+        const QByteArray before = sim->received();
+        ScanParams bad = p;
+        bad.stepNm = 0.3;
+        QVERIFY(!d.scan(bad, &s, {}, stop, &e));
+        bad = p;
+        bad.slitNm = 1.5;
+        QVERIFY(!d.scan(bad, &s, {}, stop, &e));
+        bad = p;
+        bad.speed = "warp";
+        QVERIFY(!d.scan(bad, &s, {}, stop, &e));
+        QCOMPARE(sim->received(), before);
+        // Stop: ESC ENQ instead of ACK to a data frame, then back to the start (W1f40)
+        p.stepNm = 0.5;
+        p.endNm = 400;
+        int got = 0;
+        QVERIFY(!d.scan(p, &s, [&](int done, int, const Spectrum&) { got = done; if (done == 50) stop = true; }, stop, &e));
+        QVERIFY2(e.contains("stopped"), qPrintable(e));
+        QCOMPARE(s.size(), 50);
+        QVERIFY(s.meta["stopped"].toBool());
+        const QByteArray after = sim->received().mid(before.size());
+        const int iStop = after.indexOf(QByteArray("\x1b\x05", 2), after.indexOf("L1F400FA04"));
+        QVERIFY(iStop > 0);
+        QVERIFY(after.indexOf(frame("W1f40"), iStop) > iStop);
+        // the instrument is usable afterwards
+        stop = false;
+        InstrumentStatus st;
+        QVERIFY2(d.status(&st, &e), qPrintable(e));
+        QCOMPARE(st.wavelengthNm, 800.0);
     }
 
     void syntheticRecording() {

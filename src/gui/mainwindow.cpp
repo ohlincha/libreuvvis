@@ -432,9 +432,15 @@ QWidget* MainWindow::buildMain() {
         pg->addWidget(spins[i], 1, i);
         connect(spins[i], &QDoubleSpinBox::editingFinished, this, &MainWindow::applyCustomParams);
     }
+    m_speed = new QComboBox;
+    m_speed->addItem("as is", QString());
+    for (const char* sp : {"fast", "medium", "slow", "very slow"}) m_speed->addItem(sp, QString::fromLatin1(sp));
+    pg->addWidget(label("Scan speed", "muted"), 0, spins.size());
+    pg->addWidget(m_speed, 1, spins.size());
+    connect(m_speed, QOverload<int>::of(&QComboBox::activated), this, &MainWindow::applyCustomParams);
     m_paramNote = label("", "muted");
     m_paramNote->setWordWrap(true);
-    pg->addWidget(m_paramNote, 2, 0, 1, 5);
+    pg->addWidget(m_paramNote, 2, 0, 1, 6);
     v->addWidget(m_params);
 
     // mode switch
@@ -949,6 +955,8 @@ void MainWindow::applyCustomParams() {
                   {"step", m_step->value()}};
     r["slit"] = m_slit->value() > 0 ? QJsonValue(m_slit->value()) : QJsonValue();
     r["integration"] = m_resp->value() > 0 ? QJsonValue(m_resp->value()) : QJsonValue();
+    const QString sp = m_speed->currentData().toString();
+    r["speed"] = sp.isEmpty() ? QJsonValue() : QJsonValue(sp);
     run(r);
 }
 
@@ -1005,9 +1013,16 @@ void MainWindow::refresh() {
     const QJsonObject w = st["warm_up"].toObject();
     QString lamps = !connected ? QStringLiteral("–") : warm == "ready" ? QStringLiteral("ready")
                     : warm == "warming up" ? "warming up" : warm == "not ready" ? "not ready" : QStringLiteral("…");
-    m_lamps->setText(QStringLiteral("Lamps <b style='color:%1'>%2</b>").arg(warm == "warming up" ? th.accentHover.name() : th.text.name(), lamps));
-    m_lamps->setToolTip(w["detail"].toString().isEmpty() ? "Only what the instrument reports; LibreUVVis has no lamp commands."
-                                                         : w["detail"].toString());
+    const QJsonObject idn = st["identity"].toObject();
+    const bool d2off = connected && idn["d2_lamp"].toString() == "off";
+    if (connected && idn.contains("wi_lamp"))   // UV-2101PC: the lamp state it reported at connect (Y, Z)
+        lamps += QStringLiteral(" · WI %1 · D2 %2").arg(idn["wi_lamp"].toString(), idn["d2_lamp"].toString());
+    m_lamps->setText(QStringLiteral("Lamps <b style='color:%1'>%2</b>")
+                         .arg(warm == "warming up" || d2off ? th.accentHover.name() : th.text.name(), lamps));
+    m_lamps->setToolTip((w["detail"].toString().isEmpty() ? QStringLiteral("Only what the instrument reports; LibreUVVis has no lamp commands.")
+                                                          : w["detail"].toString()) +
+                        (d2off ? QStringLiteral("\nThe D2 lamp was off at connect: little light below about 360 nm. "
+                                                "Switch it on in the vendor program.") : QString()));
     const QJsonObject b = wf["blank"].toObject();
     QString bt;
     if (b["valid"].toBool()) {
@@ -1093,10 +1108,16 @@ void MainWindow::refresh() {
     if (par["step"].isDouble()) sync(m_step, par["step"]);
     sync(m_slit, par["slit"]);
     sync(m_resp, par["integration"]);
+    if (!m_speed->hasFocus()) {
+        const QSignalBlocker bl(m_speed);
+        const int i = m_speed->findData(par["speed"].toString());
+        m_speed->setCurrentIndex(i < 0 ? 0 : i);
+    }
     if (!caps.isEmpty()) {
         m_step->setEnabled(caps["step"].toBool());
         m_slit->setEnabled(caps["slit"].toBool());
         m_resp->setEnabled(caps["integration"].toBool());
+        m_speed->setEnabled(!caps["speeds"].toArray().isEmpty());
         QStringList notes;
         for (const QJsonValue& n : caps["notes"].toArray()) notes << n.toString();
         m_paramNote->setText("Scans run downward (start above end). " + notes.join(" "));

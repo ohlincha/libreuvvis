@@ -60,7 +60,7 @@ QString blankStaleReason(const BlankInfo& b, const QString& instrument, const Sc
     if (b.instrument != instrument) return QStringLiteral("the blank was on another instrument");
     if (!same(b.params.startNm, p.startNm) || !same(b.params.endNm, p.endNm)) return QStringLiteral("the range changed");
     if (!same(b.params.stepNm, p.stepNm) || !same(b.params.slitNm, p.slitNm) ||
-        !same(b.params.integrationS, p.integrationS))
+        !same(b.params.integrationS, p.integrationS) || b.params.speed != p.speed)
         return QStringLiteral("the settings changed");
     if (maxAgeMin > 0 && b.time.secsTo(now) > qint64(maxAgeMin) * 60)
         return QStringLiteral("the blank is older than %1 min").arg(maxAgeMin);
@@ -280,7 +280,7 @@ QJsonObject Workflow::help() const {
         {"log_today", "[date=yyyy-mm-dd] [all=true]: the day's log (this operator, or everyone)"},
         {"operator_set", "name=<who is measuring> (added to the list if new)"},
         {"operators", "the operator list"},
-        {"preset_set", "name=vis|uvvis|custom [start= end= step=]"},
+        {"preset_set", "name=vis|uvvis|custom [start= end= step= slit= integration= speed=]"},
         {"presets", "the range presets"},
         {"export_day", "[date=] : all of the day's spectra as one sheet (wavelength + one column each)"},
         {"settings", "[data_root=] [blank_max_age_min=] [autozero_each=] [nickname_lambda750=] [nickname_uv2101pc=]"},
@@ -1136,7 +1136,7 @@ QJsonObject Workflow::cmdPreset(const QJsonObject& r) {
     const QString id = r["name"].toString(r["preset"].toString()).toLower();
     QJsonObject set{{"cmd", "set"}};
     if (id == "custom") {
-        for (const char* k : {"start", "end", "step", "slit", "integration"})
+        for (const char* k : {"start", "end", "step", "slit", "integration", "speed"})
             if (r.contains(k)) set[k] = r[k];
     } else {
         bool found = false;

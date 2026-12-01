@@ -16,6 +16,7 @@ QJsonObject ScanParams::toJson() const {
     o["step"] = num(stepNm);
     o["slit"] = num(slitNm);
     o["integration"] = num(integrationS);
+    o["speed"] = speed.isEmpty() ? QJsonValue() : QJsonValue(speed);
     return o;
 }
 
@@ -36,6 +37,10 @@ ScanParams ScanParams::fromJson(const QJsonObject& o, const ScanParams& base) {
     get("step", p.stepNm);
     get("slit", p.slitNm);
     get("integration", p.integrationS);
+    if (o.contains("speed")) {
+        const QString s = o["speed"].isString() ? o["speed"].toString().trimmed().toLower() : QString();
+        p.speed = (s == "none" || s == "null" || s == "default") ? QString() : s;
+    }
     return p;
 }
 
@@ -67,6 +72,12 @@ QJsonObject Capabilities::toJson() const {
     o["stop_scan"] = stopScan;
     o["scan_ordinate"] = scanOrdinate;
     o["notes"] = QJsonArray::fromStringList(notes);
+    QJsonArray st, sl;
+    for (double v : steps) st.append(v);
+    for (double v : slits) sl.append(v);
+    if (!steps.isEmpty()) o["steps"] = st;
+    if (!slits.isEmpty()) o["slits"] = sl;
+    o["speeds"] = QJsonArray::fromStringList(speeds);
     return o;
 }
 
