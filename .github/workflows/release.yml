@@ -19,6 +19,7 @@ jobs:
         include:
           - { image: "debian:trixie", tag: debian13 }
           - { image: "ubuntu:24.04", tag: ubuntu24.04 }
+    timeout-minutes: 45
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
     steps:
@@ -60,6 +61,7 @@ jobs:
 
   windows:
     name: Windows installer
+    timeout-minutes: 45
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -118,6 +120,7 @@ jobs:
 
   macos:
     name: macOS dmg (universal)
+    timeout-minutes: 45
     runs-on: macos-15
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"

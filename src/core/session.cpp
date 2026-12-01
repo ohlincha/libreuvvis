@@ -135,7 +135,8 @@ bool Session::waitIdle(int timeoutMs) {
     connect(this, &Session::jobFinished, &loop, &QEventLoop::quit);
     if (timeoutMs > 0) timer.start(timeoutMs);
     while (isActive()) {
-        loop.exec();
+        // exec() returns -1 at once after QCoreApplication::quit(): stop waiting instead of spinning
+        if (loop.exec() < 0) break;
         if (timeoutMs > 0 && !timer.isActive()) break;
     }
     return !isActive();
