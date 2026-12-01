@@ -910,7 +910,8 @@ bool Workflow::appendSeriesRow(const SeriesPoint& p) {
 void Workflow::seriesPointDone(int slot, bool good, const QString& e, const QVector<double>& values) {
     Series& s = m_series;
     if (good) {
-        SeriesPoint p{s.schedule.start.msecsTo(now()) / 1000.0, now(), values};
+        SeriesPoint p{s.schedule.start.msecsTo(now()) / 1000.0, now(), values,
+                      s.fullScan ? currentFolder() + "/" + m_lastSpectrum.title + ".csv" : QString()};
         s.data.append(p);
         appendSeriesRow(p);
         ++s.points;
@@ -1097,7 +1098,7 @@ void Workflow::promptQueueItem() {
         return;
     }
     const bool failed = m_queue[i].status.startsWith("failed");
-    if (!failed) m_queue[i].status = "insert cuvette, press Enter";
+    if (!failed) m_queue[i].status = "put it in";
     const QString text = failed ? QStringLiteral("Measuring %1 failed (%2). Check the cuvette and press Enter to try again.")
                                       .arg(name, m_queue[i].error)
                                 : QStringLiteral("Insert the cuvette with %1 and press Enter.").arg(name);

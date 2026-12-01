@@ -3,6 +3,8 @@
 #include "core/datastore.h"
 #include "gui/theme.h"
 
+#include <QApplication>
+#include <QTimer>
 #include <QImage>
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -15,8 +17,47 @@ using namespace uvvis;
 
 PlotWidget::PlotWidget(QWidget* parent) : QWidget(parent) {
     setMouseTracking(true);
+    m_clickTimer = new QTimer(this);   // a single click picks a wavelength unless it turns into a double-click
+    m_clickTimer->setSingleShot(true);
+    connect(m_clickTimer, &QTimer::timeout, this, [this] { emit wavelengthClicked(m_pendingPick); });
     setMinimumSize(360, 240);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+}
+
+QColor PlotWidget::timeColour(double f) {
+    f = std::clamp(f, 0.0, 1.0);
+    const bool light = Theme::current().name == "light";
+    return QColor::fromHsvF(std::fmod(1.0 - 130.0 / 360.0 * f, 1.0), light ? 0.85 : 0.72, light ? 0.88 : 1.0);
+}
+
+void PlotWidget::setOverlay(const QVector<Spectrum>& spectra, const QVector<QColor>& colours) {
+    m_overlay = spectra;
+    m_overlayColours = colours;
+    rescale();
+}
+
+void PlotWidget::setMainColour(const QColor& c) {
+    m_mainColour = c;
+    update();
+}
+
+void PlotWidget::setMarkers(const QVector<double>& nm, const QVector<QColor>& colours) {
+    m_markers = nm;
+    m_markerColours = colours;
+    update();
+}
+
+void PlotWidget::setPicking(bool on) {
+    m_picking = on;
+    setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
+}
+
+void PlotWidget::mouseReleaseEvent(QMouseEvent* e) {
+    const QRectF r = plotRect();
+    if (!m_picking || e->button() != Qt::LeftButton || !r.contains(e->position()) || m_main.isEmpty()) return;
+    const double nm = m_x0 + (e->position().x() - r.left()) / r.width() * (m_x1 - m_x0);
+    m_pendingPick = std::round(nm * 2) / 2;   // to 0.5 nm
+    m_clickTimer->start(QApplication::doubleClickInterval());
 }
 
 void PlotWidget::setPlaceholder(const QString& t) {
@@ -54,9 +95,13 @@ QColor PlotWidget::wavelengthColor(double nm) {
 }
 
 void PlotWidget::setSpectra(const Spectrum& main, const Spectrum& prev) {
-    if (main.title != m_main.title) m_zoomX = m_zoomY = false;   // a new measurement: show all of it
+    if (main.title != m_main.title && m_overlay.isEmpty()) m_zoomX = m_zoomY = false;   // a new measurement: show all
     m_main = main;
     m_prev = prev;
+    rescale();
+}
+
+void PlotWidget::rescale() {
     double x0 = INFINITY, x1 = -INFINITY, y0 = INFINITY, y1 = -INFINITY;
     auto take = [&](const Spectrum& s, bool forX) {
         for (int i = 0; i < s.size(); ++i) {
@@ -73,6 +118,7 @@ void PlotWidget::setSpectra(const Spectrum& main, const Spectrum& prev) {
     // the previous spectrum is shown only if it has the same ordinate
     if (m_prev.ordinate != m_main.ordinate) m_prev = {};
     take(m_prev, m_main.isEmpty());
+    for (const Spectrum& o : m_overlay) take(o, m_main.isEmpty());
     if (std::isfinite(x0) && x1 > x0) {
         // keep the whole scan range on the axis while a scan fills in
         const double a = m_main.meta.value("start_nm").toDouble(x1), b = m_main.meta.value("end_nm").toDouble(x0);
@@ -168,8 +214,19 @@ void PlotWidget::paintEvent(QPaintEvent*) {
         p.drawPath(path);
     };
     curve(m_prev, th.faint, 1.5);
-    curve(m_main, th.accent, 2.5);
+    for (int i = 0; i < m_overlay.size(); ++i)
+        curve(m_overlay[i], i < m_overlayColours.size() ? m_overlayColours[i] : th.faint, 1.4);
+    curve(m_main, m_mainColour.isValid() ? m_mainColour : th.accent, m_overlay.isEmpty() ? 2.5 : 2.2);
     p.restore();
+    for (int i = 0; i < m_markers.size(); ++i) {   // picked wavelengths
+        if (m_markers[i] < m_x0 || m_markers[i] > m_x1) continue;
+        const QColor c = i < m_markerColours.size() ? m_markerColours[i] : th.blue;
+        p.setPen(QPen(c, 1.6));
+        p.drawLine(QPointF(X(m_markers[i]), r.top()), QPointF(X(m_markers[i]), r.bottom()));
+        p.setFont(Theme::mono(11, QFont::DemiBold));
+        p.drawText(QPointF(X(m_markers[i]) + 4, r.bottom() - 6), QString::number(m_markers[i], 'g', 6));
+        p.setFont(mono);
+    }
 
     // λmax
     double lm, am;
@@ -271,6 +328,7 @@ void PlotWidget::wheelEvent(QWheelEvent* e) {
 }
 
 void PlotWidget::mouseDoubleClickEvent(QMouseEvent*) {
+    m_clickTimer->stop();
     m_zoomX = m_zoomY = false;
     m_x0 = m_fx0; m_x1 = m_fx1; m_y0 = m_fy0; m_y1 = m_fy1;
     update();

@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
     QCommandLineOption theme("theme", "dark, light or system (default: as chosen in Settings → Appearance).", "name");
     QCommandLineOption demo("demo", "Connect to a simulator, measure a blank and samples (lambda750 or uv2101pc).",
                             "instrument");
-    QCommandLineOption mode("mode", "With --demo: single, series or queue.", "mode", "single");
+    QCommandLineOption mode("mode", "With --demo: single, series, spectra, spectra-split or queue.", "mode", "single");
     for (const auto& o : {server, settings, dataRoot, theme, demo, mode}) cl.addOption(o);
     cl.addPositionalArgument("file", "A spectrum to open (.SPC, .csv).");
     cl.process(app);

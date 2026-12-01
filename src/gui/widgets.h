@@ -68,7 +68,7 @@ class SeriesPlot : public QWidget {
 public:
     explicit SeriesPlot(QWidget* parent = nullptr);
     void setData(const QVector<double>& t, const QVector<QVector<double>>& values, const QStringList& labels,
-                 double plannedS);
+                 double plannedS, const QVector<QColor>& colours = {});
     QSize sizeHint() const override { return {900, 280}; }
 
 protected:
@@ -78,5 +78,6 @@ private:
     QVector<double> m_t;
     QVector<QVector<double>> m_v;   // [point][series]
     QStringList m_labels;
+    QVector<QColor> m_colours;
     double m_planned = 0;
 };

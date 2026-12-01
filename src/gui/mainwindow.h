@@ -54,10 +54,10 @@ private:
     QWidget* buildPanel();
     QWidget* buildRun();
     QWidget* buildMain();
-    QWidget* buildToday();
-    QWidget* buildSingle();
-    QWidget* buildSeries();
-    QWidget* buildQueue();
+    QWidget* buildLeft();
+    QWidget* buildSinglePage();
+    QWidget* buildSeriesPage();
+    QWidget* buildQueuePage();
     void buildMenus();
 
     QJsonObject run(QJsonObject request, bool showError = true);
@@ -65,7 +65,15 @@ private:
     void refresh();          // header and controls from the session and workflow state
     void refreshToday();
     void refreshQueue();
-    void refreshSeries();
+    void refreshSeries(bool force = false);
+    void updateView();                 // which plots show (mode, series kind, tabs, split view)
+    bool seriesIsScan() const;         // the series shown takes whole spectra
+    void addPick(double nm);           // a wavelength clicked on the series spectra
+    QColor pickColour(int i) const;
+    void loadSeriesSpectra();
+    void saveTimeCsv();
+    void fillRecentMenu(class QMenu* menu);
+    void openRow(const QJsonObject& row);
     void onSpectrum();
     void onLogged(const QJsonObject& row);
     void onLog();
@@ -117,7 +125,22 @@ private:
     QPushButton* m_promptGo = nullptr;
     QLabel* m_message = nullptr;
     QProgressBar* m_progress = nullptr;
-    QStackedWidget* m_stack = nullptr;
+    QStackedWidget* m_modePages = nullptr;
+    QWidget *m_tabRow = nullptr, *m_timeBox = nullptr;
+    class QTabBar* m_viewTabs = nullptr;
+    class QSplitter* m_split = nullptr;
+    QLabel *m_pickHint = nullptr, *m_timeTitle = nullptr;
+    QPushButton* m_splitBtn = nullptr;
+    QVector<double> m_picks;                     // wavelengths followed over time (series of spectra)
+    QVector<uvvis::Spectrum> m_seriesSpec;       // the series' spectra, in order
+    QVector<double> m_timeT;                     // what the time plot shows (for Save as CSV)
+    QVector<QVector<double>> m_timeV;
+    QStringList m_timeLabels;
+    QString m_timeName;
+    bool m_loadedSeries = false, m_loadedScan = false;   // a finished series opened from Recent
+    QVector<uvvis::Workflow::SeriesPoint> m_loadedPoints;
+    QVector<double> m_loadedWavelengths;
+    QString m_loadedName;
 
     // single
     QLabel *m_lastName = nullptr, *m_readout = nullptr;
@@ -146,7 +169,6 @@ private:
     bool m_queueSync = false;
 
     // today
-    QVBoxLayout* m_todayList = nullptr;
     QString m_todayKey;
 
     QPlainTextEdit* m_log = nullptr;
