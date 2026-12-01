@@ -279,7 +279,7 @@ connect sequence in emulation were byte-for-byte the real recording's, which che
 | `H%04x` | light-source change wavelength, tenths of nm (`H0e10` = 360.0, `H0d48` = 340.0; range 282–393 nm) | E |
 | `K%04x` | detector change wavelength (`K206c` = 830.0, `K1f40` = 800.0; range 750–895 nm) | E |
 | `(0` / `(1` | S/R exchange normal / inverse | E |
-| `#01 &0` / `#01 &1` / `#00` | detector lock Auto / PM / AUX (`#` looks like a bit field: bit 0 = PM) | E |
+| `#01 &0` / `#01 &1` / `#00` | detector lock PM / AUX / Auto (`#01` = locked, `&` = which detector; `#00` = automatic change at the `K` wavelength). Frankie's vendor setting is PM (`#01 &0`, also in the real recording) | E |
 | `#80` | **System Lock: locks the optical bench for transport.** UVPC then demands Photometer Off. Never send. | E |
 | `V1` | T% **and** R% (same command; R% differs only in the file, word@2 = 4) | E |
 | `V2` / `V3` | Abs / Energy | seen + E |
