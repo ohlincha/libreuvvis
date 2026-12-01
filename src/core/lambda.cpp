@@ -272,6 +272,16 @@ bool LambdaDriver::status(InstrumentStatus* st, QString* error) {
     return true;
 }
 
+double LambdaDriver::estimateScanSeconds(const ScanParams& p) const {
+    // Recorded (protocol section 6): about one point per 0.2-0.25 s at a response time of 0.2 s, so the averaging
+    // time plus ~0.03 s per point, and a few seconds to start. Other averaging times: the same model, not yet seen.
+    const double step = std::isfinite(p.stepNm) ? p.stepNm : 1.0;
+    const double avg = std::isfinite(p.integrationS) ? p.integrationS : 0.2;
+    if (step <= 0) return NAN;
+    const double points = std::floor(std::abs(p.startNm - p.endNm) / step + 1e-9) + 1;
+    return 3.0 + points * (avg + 0.03);
+}
+
 bool LambdaDriver::validate(const ScanParams& p, QString* error) const {
     auto fail = [error](const QString& m) { if (error) *error = m; return false; };
     if (!std::isfinite(p.startNm) || !std::isfinite(p.endNm)) return fail("start and end are needed");

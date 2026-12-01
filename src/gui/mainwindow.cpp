@@ -411,7 +411,35 @@ QWidget* MainWindow::buildPanel() {
     form->addRow(label("Step", "muted"), pair(m_stepBox, m_step));
     form->addRow(label("Slit", "muted"), pair(m_slitBox, m_slit));
     form->addRow(label("Speed", "muted"), m_speed);
-    form->addRow(label("Averaging", "muted"), m_resp);
+    m_avgBox = new QComboBox;
+    m_avgBox->addItem("Quick (0.04 s per point)", 0.04);
+    m_avgBox->addItem("Normal (0.2 s per point)", 0.2);
+    m_avgBox->addItem("Low noise (1 s per point)", 1.0);
+    m_avgBox->addItem("Custom…", -1.0);
+    m_avgBox->setToolTip("How long each data point is averaged. Normal suits most samples; Low noise helps with "
+                         "weak absorbance but makes the scan five times longer. UV WinLab calls this response time.");
+    connect(m_avgBox, QOverload<int>::of(&QComboBox::activated), this, [this] {
+        const double v = m_avgBox->currentData().toDouble();
+        m_resp->setVisible(v < 0);
+        if (v > 0) {
+            const QSignalBlocker bl(m_resp);
+            m_resp->setValue(v);
+        }
+        applyCustomParams();
+    });
+    auto* avgW = new QWidget;
+    auto* avgL = new QVBoxLayout(avgW);
+    avgL->setContentsMargins(0, 0, 0, 0);
+    avgL->setSpacing(4);
+    avgL->addWidget(m_avgBox);
+    avgL->addWidget(m_resp);
+    m_resp->setVisible(false);
+    form->addRow(label("Averaging", "muted"), avgW);
+    m_estimate = label("", "muted");
+    m_estimate->setWordWrap(true);
+    m_estimate->setToolTip("Estimated from scans recorded on the instrument. Changes with the range, step and "
+                           "speed or averaging.");
+    form->addRow(new QLabel, m_estimate);
     m_form = form;
     v->addLayout(form);
 
@@ -1237,7 +1265,7 @@ void MainWindow::applyCustomParams() {
     r["step"] = m_stepBox->isVisible() ? m_stepBox->currentData().toDouble() : m_step->value();
     if (m_slit->isEnabled() || m_slitBox->isEnabled())
         r["slit"] = m_slitBox->isVisible() ? m_slitBox->currentData().toDouble() : m_slit->value();
-    if (m_resp->isVisible()) r["integration"] = m_resp->value();
+    if (m_avgBox->isVisibleTo(this)) r["integration"] = m_avgBox->currentData().toDouble() > 0 ? m_avgBox->currentData().toDouble() : m_resp->value();
     if (m_speed->isVisible()) r["speed"] = m_speed->currentData().toString();
     run(r);
 }
@@ -1431,7 +1459,7 @@ void MainWindow::refresh() {
         m_slitBox->setVisible(slitList);
         m_slit->setVisible(!slitList);
         m_form->setRowVisible(m_speed, m_speed->count() > 0);
-        m_form->setRowVisible(m_resp, caps["integration"].toBool());
+        m_form->setRowVisible(m_resp->parentWidget(), caps["integration"].toBool());
     }
     auto pick = [](QComboBox* b, const QJsonValue& v) {
         if (b->hasFocus() || b->count() == 0) return;
@@ -1441,6 +1469,42 @@ void MainWindow::refresh() {
             if (v.isDouble() ? std::abs(b->itemData(k).toDouble() - v.toDouble()) < 1e-6 : b->itemData(k).toString() == v.toString()) i = k;
         if (i >= 0) b->setCurrentIndex(i);
     };
+    if (!m_avgBox->hasFocus() && par["integration"].isDouble()) {   // the preset that matches, else Custom
+        const QSignalBlocker bl(m_avgBox);
+        int i = m_avgBox->count() - 1;
+        for (int k = 0; k + 1 < m_avgBox->count(); ++k)
+            if (std::abs(m_avgBox->itemData(k).toDouble() - par["integration"].toDouble()) < 1e-6) i = k;
+        m_avgBox->setCurrentIndex(i);
+        m_resp->setVisible(i == m_avgBox->count() - 1);
+    }
+    if (auto d = makeDriver(kind)) {   // the scan time for these settings
+        const double secs = d->estimateScanSeconds(ScanParams::fromJson(par, {}));
+        const double step = par["step"].toDouble(1);
+        const int points = step > 0 ? int(std::floor(std::abs(par["start"].toDouble() - par["end"].toDouble()) / step + 1e-9)) + 1 : 0;
+        auto human = [](double s) {
+            if (s < 90) return QStringLiteral("%1 s").arg(int(std::round(s)));
+            if (s < 3600) return QStringLiteral("%1 min %2 s").arg(int(s) / 60).arg(int(s) % 60);
+            return QStringLiteral("%1 h %2 min").arg(int(s) / 3600).arg(int(s) % 3600 / 60);
+        };
+        m_estimate->setText(std::isfinite(secs) ? QStringLiteral("Scan time about %1 (%2 points)").arg(human(secs)).arg(points)
+                                                : QString());
+        // each speed and averaging choice with its scan time for the current range and step
+        const ScanParams base = ScanParams::fromJson(par, {});
+        for (int k = 0; k < m_speed->count(); ++k) {
+            ScanParams q = base;
+            q.speed = m_speed->itemData(k).toString();
+            const double t = d->estimateScanSeconds(q);
+            m_speed->setItemText(k, q.speed + (std::isfinite(t) ? " · about " + human(t) : QString()));
+        }
+        static const char* avgNames[] = {"Quick", "Normal", "Low noise"};
+        for (int k = 0; k + 1 < m_avgBox->count(); ++k) {
+            ScanParams q = base;
+            q.integrationS = m_avgBox->itemData(k).toDouble();
+            const double t = d->estimateScanSeconds(q);
+            m_avgBox->setItemText(k, QStringLiteral("%1 (%2 s/point)").arg(avgNames[k]).arg(q.integrationS) +
+                                         (std::isfinite(t) ? " · about " + human(t) : QString()));
+        }
+    }
     pick(m_stepBox, par["step"]);
     pick(m_slitBox, par["slit"]);
     pick(m_speed, par["speed"]);

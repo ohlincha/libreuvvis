@@ -88,6 +88,8 @@ public:
     virtual bool connectInstrument(QJsonObject* identity, QString* error) = 0;
     virtual bool status(InstrumentStatus* st, QString* error) = 0;
     virtual bool validate(const ScanParams& p, QString* error) const = 0;
+    // About how long a scan with these parameters takes (s), from the recordings; NaN if not known.
+    virtual double estimateScanSeconds(const ScanParams& p) const { Q_UNUSED(p); return NAN; }
     virtual bool scan(const ScanParams& p, Spectrum* out, const ProgressFn& progress, const std::atomic_bool& stop,
                       QString* error) = 0;
     virtual bool autoZero(QString* error);
