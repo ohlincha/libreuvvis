@@ -294,6 +294,60 @@ private slots:
         QCOMPARE(r["preset"].toString(), QStringLiteral("custom"));
     }
 
+    // ---------------------------------------------------------------- calibration
+    void lineFit() {
+        LineFit f = fitLine({0.1, 0.2, 0.4}, {0.11, 0.21, 0.41}, false);   // A = 1.0 c + 0.01
+        QVERIFY(f.ok);
+        QVERIFY(std::abs(f.slope - 1.0) < 1e-9 && std::abs(f.intercept - 0.01) < 1e-9);
+        QVERIFY(std::abs(f.r2 - 1.0) < 1e-12);
+        f = fitLine({1, 2}, {2, 4}, true);
+        QVERIFY(f.ok && std::abs(f.slope - 2) < 1e-12 && f.intercept == 0);
+        QVERIFY(!fitLine({1}, {2}, false).ok);                             // one point needs a zero intercept
+        QVERIFY(fitLine({1}, {2}, true).ok);
+        // ferrocene in mM, 1 cm: slope 0.0956 per mM -> 95.6 L mol-1 cm-1
+        QVERIFY(std::abs(absorptivity(0.0956, 1.0, "mM") - 95.6) < 1e-9);
+        QVERIFY(std::abs(absorptivity(0.5, 0.5, "M") - 1.0) < 1e-12);
+        QVERIFY(std::abs(absorptivity(0.002, 1.0, "uM") - 2000) < 1e-9);
+    }
+
+    void calibrationWithSimulator() {
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        rig.h({{"cmd", "blank"}, {"name", "water"}});
+        QJsonObject r = rig.h({{"cmd", "calib_standard"}, {"conc", 0.1}});
+        QVERIFY(!r["ok"].toBool());                                          // no wavelength yet
+        r = rig.h({{"cmd", "calib_set"}, {"nm", 520}, {"unit", "mM"}, {"path_cm", 1.0}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        rig.h({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
+        for (double c : {0.2, 0.5, 1.0}) {
+            rig.h({{"cmd", "sim"}, {"key", "concentration"}, {"value", c}});
+            r = rig.h({{"cmd", "calib_standard"}, {"conc", c}, {"prompt", false}});
+            QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        }
+        rig.h({{"cmd", "sim"}, {"key", "concentration"}, {"value", 0.7}});
+        r = rig.h({{"cmd", "calib_unknown"}, {"name", "unknown_A"}, {"prompt", false}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        const QJsonObject cal = rig.h({{"cmd", "calib_status"}})["calibration"].toObject();
+        QCOMPARE(cal["standards"].toArray().size(), 3);
+        const QJsonObject fit = cal["fit"].toObject();
+        QVERIFY(fit["ok"].toBool());
+        QVERIFY2(fit["r2"].toDouble() > 0.999, qPrintable(QString::number(fit["r2"].toDouble())));
+        const double found = cal["unknowns"].toArray()[0].toObject()["conc"].toDouble();
+        QVERIFY2(std::abs(found - 0.7) < 0.02, qPrintable(QString::number(found)));
+        // the calibration file: header, three standards, the unknown
+        QFile f(cal["file"].toString());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString text = QString::fromUtf8(f.readAll());
+        QVERIFY(text.contains("wavelength_nm: 520"));
+        QCOMPARE(text.count("\nstandard,"), 3);
+        QVERIFY(text.contains("\nunknown,unknown_A_001,"));
+        // leaving a standard out refits
+        r = rig.h({{"cmd", "calib_use"}, {"index", 0}, {"use", false}});
+        QCOMPARE(r["calibration"].toObject()["fit"].toObject()["n"].toInt(), 2);
+        // the wavelength can't change under existing standards
+        QVERIFY(!rig.h({{"cmd", "calib_set"}, {"nm", 450}})["ok"].toBool());
+    }
+
     // ---------------------------------------------------------------- measure, blank, autosave
     void measureWithBlankPrompt() {
         Rig rig("uv2101pc");

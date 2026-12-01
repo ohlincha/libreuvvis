@@ -4,6 +4,7 @@
 
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPolygonF>
 #include <QPixmap>
 #include <QPainterPath>
 #include <QWidget>
@@ -192,5 +193,102 @@ void SeriesPlot::paintEvent(QPaintEvent*) {
         p.setPen(th.faint);
         p.setFont(Theme::ui(15));
         p.drawText(r, Qt::AlignCenter, "A(t) appears here as the points come in");
+    }
+}
+
+// ---------------------------------------------------------------- calibration plot
+
+CalibrationPlot::CalibrationPlot(QWidget* parent) : QWidget(parent) {
+    setMinimumSize(360, 220);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+}
+
+void CalibrationPlot::setData(const QVector<Point>& standards, const QVector<Point>& unknowns, double slope,
+                              double intercept, bool fitOk, const QString& unit, double nm) {
+    m_std = standards;
+    m_unk = unknowns;
+    m_slope = slope;
+    m_intercept = intercept;
+    m_fit = fitOk;
+    m_unit = unit;
+    m_nm = nm;
+    update();
+}
+
+static double niceCal(double range, int target) {
+    const double raw = range / std::max(1, target);
+    const double mag = std::pow(10.0, std::floor(std::log10(raw)));
+    for (double m : {1.0, 2.0, 2.5, 5.0, 10.0})
+        if (raw <= m * mag) return m * mag;
+    return 10 * mag;
+}
+
+void CalibrationPlot::paintEvent(QPaintEvent*) {
+    const Theme& th = Theme::current();
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF r(58, 24, width() - 78, height() - 24 - 48);
+    double cmax = 0, amax = 0;
+    for (const Point& q : m_std) { cmax = std::max(cmax, q.c); amax = std::max(amax, q.a); }
+    for (const Point& q : m_unk) {
+        amax = std::max(amax, q.a);
+        if (std::isfinite(q.c)) cmax = std::max(cmax, q.c);
+    }
+    if (m_std.isEmpty() && m_unk.isEmpty()) {
+        p.setPen(th.faint);
+        p.setFont(Theme::ui(15));
+        p.drawText(rect(), Qt::AlignCenter,
+                   std::isfinite(m_nm) ? QStringLiteral("No standards yet. Enter a concentration on the left and press "
+                                                        "Measure standard.")
+                                       : QStringLiteral("Set the wavelength on the left, then measure the standards."));
+        return;
+    }
+    cmax = cmax > 0 ? cmax * 1.1 : 1;
+    amax = amax > 0 ? amax * 1.1 : 1;
+    auto X = [&](double c) { return r.left() + c / cmax * r.width(); };
+    auto Y = [&](double a) { return r.bottom() - a / amax * r.height(); };
+    p.setFont(Theme::mono(12));
+    const double ys = niceCal(amax, 5), xs = niceCal(cmax, 6);
+    for (double a = 0; a <= amax + 1e-12; a += ys) {
+        p.setPen(QPen(th.border, 1));
+        p.drawLine(QPointF(r.left(), Y(a)), QPointF(r.right(), Y(a)));
+        p.setPen(th.muted);
+        p.drawText(QRectF(0, Y(a) - 9, r.left() - 8, 18), Qt::AlignRight | Qt::AlignVCenter, QString::number(a, 'g', 3));
+    }
+    for (double c = 0; c <= cmax + 1e-12; c += xs)
+        p.drawText(QRectF(X(c) - 40, r.bottom() + 6, 80, 18), Qt::AlignHCenter | Qt::AlignTop, QString::number(c, 'g', 4));
+    p.setPen(th.faint);
+    p.setFont(Theme::ui(12));
+    p.drawText(QRectF(r.left(), r.bottom() + 24, r.width(), 18), Qt::AlignHCenter | Qt::AlignTop,
+               QStringLiteral("concentration (%1)").arg(m_unit));
+    p.drawText(QRectF(0, 2, r.left() + 200, 18), Qt::AlignLeft | Qt::AlignVCenter,
+               QStringLiteral("A at %1 nm").arg(m_nm, 0, 'g', 6));
+    p.setFont(Theme::mono(12));
+    if (m_fit) {   // the line over the shown range
+        QPen pen(th.accent, 2);
+        p.setPen(pen);
+        p.save();
+        p.setClipRect(r);
+        p.drawLine(QPointF(X(0), Y(m_intercept)), QPointF(X(cmax), Y(m_slope * cmax + m_intercept)));
+        p.restore();
+    }
+    for (const Point& q : m_std) {
+        p.setPen(QPen(th.text, 1.8));
+        p.setBrush(q.use ? th.text : Qt::transparent);
+        p.drawEllipse(QPointF(X(q.c), Y(q.a)), 5, 5);
+    }
+    for (int i = 0; i < m_unk.size(); ++i) {
+        const Point& q = m_unk[i];
+        if (!std::isfinite(q.c)) continue;
+        const QColor c = th.series(1);
+        p.setPen(QPen(c, 1, Qt::DashLine));
+        p.drawLine(QPointF(r.left(), Y(q.a)), QPointF(X(q.c), Y(q.a)));
+        p.drawLine(QPointF(X(q.c), Y(q.a)), QPointF(X(q.c), r.bottom()));
+        p.setPen(QPen(c, 2));
+        p.setBrush(th.bg);
+        QPolygonF dia{QPointF(X(q.c), Y(q.a) - 6), QPointF(X(q.c) + 6, Y(q.a)), QPointF(X(q.c), Y(q.a) + 6), QPointF(X(q.c) - 6, Y(q.a))};
+        p.drawPolygon(dia);
+        p.setPen(c);
+        p.drawText(QPointF(X(q.c) + 9, Y(q.a) - 8), QStringLiteral("%1: %2 %3").arg(q.name).arg(q.c, 0, 'g', 4).arg(m_unit));
     }
 }

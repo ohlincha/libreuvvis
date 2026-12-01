@@ -64,6 +64,26 @@ private:
 };
 
 // A(t): one line per wavelength, time in minutes (or seconds for short series).
+// The calibration: absorbance against concentration, the standards (hollow = left out of the fit), the fitted
+// line, and the unknowns placed on the line with their concentrations.
+class CalibrationPlot : public QWidget {
+public:
+    explicit CalibrationPlot(QWidget* parent = nullptr);
+    struct Point { QString name; double c, a; bool use; };
+    void setData(const QVector<Point>& standards, const QVector<Point>& unknowns, double slope, double intercept,
+                 bool fitOk, const QString& unit, double nm);
+    QSize sizeHint() const override { return {900, 400}; }
+
+protected:
+    void paintEvent(QPaintEvent*) override;
+
+private:
+    QVector<Point> m_std, m_unk;
+    double m_slope = NAN, m_intercept = 0, m_nm = NAN;
+    bool m_fit = false;
+    QString m_unit;
+};
+
 class SeriesPlot : public QWidget {
 public:
     explicit SeriesPlot(QWidget* parent = nullptr);

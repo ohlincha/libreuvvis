@@ -172,19 +172,24 @@ bool Simulator::setOption(const QString& key, const QJsonValue& value, QString* 
         m_kineticsT0 = now();
         return true;
     }
-    if (error) *error = QStringLiteral("unknown simulator option %1 (options: sample, time_scale, kinetics)").arg(key);
+    if (key == "concentration") {   // the sample's strength (1 = the usual sample), for calibrations
+        m_concentration = value.toDouble(1.0);
+        return true;
+    }
+    if (error) *error = QStringLiteral("unknown simulator option %1 (options: sample, time_scale, kinetics, concentration)").arg(key);
     return false;
 }
 
 double Simulator::sampleAmount() const {
     if (!m_sample) return 0;
-    if (m_kineticsTau <= 0) return 1;
-    return 1 - std::exp(-(now() - m_kineticsT0) / m_kineticsTau);
+    if (m_kineticsTau <= 0) return m_concentration;
+    return m_concentration * (1 - std::exp(-(now() - m_kineticsT0) / m_kineticsTau));
 }
 
 QJsonValue Simulator::option(const QString& key) const {
     if (key == "sample") return m_sample;
     if (key == "kinetics") return m_kineticsTau;
+    if (key == "concentration") return m_concentration;
     if (key == "time_scale") return m_scale;
     return {};
 }

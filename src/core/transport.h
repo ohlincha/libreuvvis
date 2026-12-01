@@ -104,6 +104,7 @@ protected:
     // 1 - exp(-t/τ) from when it was set. Simulator only, for demos of time series.
     double sampleAmount() const;
     double m_kineticsTau = 0, m_kineticsT0 = 0;
+    double m_concentration = 1.0;   // option "concentration": scales the sample (calibrations)
 
 private:
     struct Pending { double due; QByteArray bytes; };

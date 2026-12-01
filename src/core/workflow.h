@@ -66,6 +66,12 @@ struct SeriesSchedule {
 bool parseDuration(const QString& text, double* seconds);
 // "273, 350 nm" -> {273, 350}
 bool parseWavelengths(const QString& text, QVector<double>* out);
+
+// ---- calibration (Beer-Lambert): A = slope * c + intercept, slope = epsilon * path length
+struct LineFit { bool ok = false; double slope = NAN, intercept = 0, r2 = NAN; int n = 0; };
+LineFit fitLine(const QVector<double>& c, const QVector<double>& a, bool throughZero);
+// epsilon in L mol-1 cm-1 for a molar unit (M, mM, uM/µM); for mg/L the absorptivity in L mg-1 cm-1. NaN if unknown.
+double absorptivity(double slope, double pathCm, const QString& unit);
 // "now", "", "15:30" (today, or tomorrow if past), ISO date-time -> a time
 bool parseStartTime(const QString& text, const QDateTime& now, QDateTime* out);
 
@@ -144,6 +150,17 @@ public:
     };
     const Series& series() const { return m_series; }
 
+    struct CalPoint { QString name; double conc = NAN, a = NAN; QString file; bool use = true; QDateTime time; };
+    struct Calibration {
+        double nm = NAN, pathCm = 1.0;
+        QString unit = "mM";
+        bool throughZero = false, scan = false;   // scan: a full spectrum each time, else a reading at nm
+        QVector<CalPoint> standards, unknowns;
+        QString number, file;                     // calibration_NNN and its CSV (made with the first point)
+        LineFit fit;
+    };
+    const Calibration& calibration() const { return m_cal; }
+
     struct QueueItem { QString name; QString status = "waiting"; QString file; QString error; };
     const QVector<QueueItem>& queue() const { return m_queue; }
     bool queueRunning() const { return m_queueRunning; }
@@ -205,6 +222,13 @@ private:
     QString readBlankReason(const QVector<double>& nms) const;
     void clearPrompt();
 
+    // calibration
+    QJsonObject cmdCalib(const QString& cmd, const QJsonObject& r);
+    QJsonObject calibJson() const;
+    QJsonObject measureCalPoint(const QString& name, bool standard, double conc, bool prompt, const QString& blankName);
+    void calPointDone(bool good, const QString& error, const QString& name, bool standard, double conc);
+    void refitAndSaveCal();
+
     // series
     void beginSeries();
     void seriesPointDone(int slot, bool ok, const QString& error, const QVector<double>& values);
@@ -243,6 +267,7 @@ private:
     QString m_blankOverride;          // the blank's name, as typed when answering the prompt
 
     Series m_series;
+    Calibration m_cal;
     QVector<QueueItem> m_queue;
     bool m_queueRunning = false;
     int m_queueIndex = -1;

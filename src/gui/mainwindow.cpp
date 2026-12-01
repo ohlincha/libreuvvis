@@ -36,6 +36,7 @@
 #include <QButtonGroup>
 #include <QFormLayout>
 #include <QActionGroup>
+#include <QCheckBox>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QTabBar>
@@ -200,6 +201,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
             message(job + " failed: " + err, true);
     });
     connect(m_wf.get(), &Workflow::changed, this, &MainWindow::refresh);
+    connect(m_wf.get(), &Workflow::changed, this, [this] { if (m_mode == 3) refreshCalib(); });
     connect(m_wf.get(), &Workflow::logged, this, &MainWindow::onLogged);
     connect(m_wf.get(), &Workflow::seriesPoint, this, [this] { refreshSeries(); });
     auto* t = new QTimer(this);   // traffic log, "N min ago", countdowns
@@ -610,6 +612,18 @@ QWidget* MainWindow::buildMain() {
     m_pickHint = label("Click a wavelength on the spectra to follow it over time", "muted");
     tr->addWidget(m_pickHint);
     tr->addStretch(1);
+    m_calTabs = new QTabBar;
+    m_calTabs->setObjectName("viewTabs");
+    m_calTabs->setExpanding(false);
+    m_calTabs->setDrawBase(false);
+    m_calTabs->addTab("Calibration");
+    m_calTabs->addTab("Spectrum");
+    connect(m_calTabs, &QTabBar::currentChanged, this, [this] {
+        updateView();
+        if (m_calTabs->currentIndex() == 1) { m_lastName->setText(m_current.title.isEmpty() ? QStringLiteral("No measurement shown") : m_current.title); updateReadout(); }
+        else refreshCalib();
+    });
+    tr->insertWidget(1, m_calTabs);
     m_splitBtn = chip("Split view");
     m_splitBtn->setProperty("small", true);
     m_splitBtn->setToolTip("Show the spectra and the time plot together, one above the other");
@@ -641,6 +655,8 @@ QWidget* MainWindow::buildMain() {
     m_seriesLegend->setTextFormat(Qt::RichText);
     tv->addWidget(m_seriesLegend);
     m_split->addWidget(m_timeBox);
+    m_calPlot = new CalibrationPlot;
+    m_split->insertWidget(0, m_calPlot);
     m_split->setSizes({600, 400});
     cv->addWidget(m_split, 1);
     v->addWidget(c, 1);
@@ -666,9 +682,10 @@ QWidget* MainWindow::buildLeft() {
     auto* sl = new QHBoxLayout(seg);
     sl->setContentsMargins(3, 3, 3, 3);
     sl->setSpacing(3);
-    const QStringList modes{"Single", "Series", "Queue"};
+    const QStringList modes{"Single", "Series", "Queue", "Calibrate"};
     const QStringList modeTips{"One measurement per press of Measure", "A time series: every N seconds/minutes",
-                               "A list of samples, measured one after another"};
+                               "A list of samples, measured one after another",
+                               "Beer–Lambert calibration: standards of known concentration, then unknowns"};
     for (int i = 0; i < modes.size(); ++i) {
         auto* b = new QPushButton(modes[i]);
         b->setProperty("seg", true);
@@ -684,6 +701,7 @@ QWidget* MainWindow::buildLeft() {
     m_modePages->addWidget(buildSinglePage());
     m_modePages->addWidget(buildSeriesPage());
     m_modePages->addWidget(buildQueuePage());
+    m_modePages->addWidget(buildCalibPage());
     v->addWidget(m_modePages, 1);
     for (QWidget* f : w->findChildren<QWidget*>())
         if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
@@ -836,6 +854,209 @@ QWidget* MainWindow::buildSeriesPage() {
     return page;
 }
 
+QWidget* MainWindow::buildCalibPage() {
+    auto* page = new QWidget;
+    auto* v = new QVBoxLayout(page);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(10);
+    auto* f = new QFormLayout;
+    f->setContentsMargins(0, 0, 0, 0);
+    f->setHorizontalSpacing(10);
+    f->setVerticalSpacing(6);
+    m_calNm = new QDoubleSpinBox;
+    m_calNm->setRange(175, 3300);
+    m_calNm->setDecimals(1);
+    m_calNm->setSuffix(" nm");
+    m_calNm->setSpecialValueText("–");
+    m_calNm->setKeyboardTracking(false);
+    m_calNm->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    m_calNm->setToolTip("The wavelength the absorbance is read at, usually the band maximum (λmax of a standard).");
+    m_calPath = new QDoubleSpinBox;
+    m_calPath->setRange(0.01, 10);
+    m_calPath->setDecimals(2);
+    m_calPath->setSuffix(" cm");
+    m_calPath->setValue(1.0);
+    m_calPath->setKeyboardTracking(false);
+    m_calPath->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    m_calPath->setToolTip("The cuvette's path length, for the molar absorptivity ε.");
+    m_calUnit = new QComboBox;
+    for (const char* u : {"mM", "µM", "M", "mg/L"}) m_calUnit->addItem(QString::fromUtf8(u), QString::fromUtf8(u) == QStringLiteral("µM") ? "uM" : QString::fromUtf8(u));
+    m_calBy = new QComboBox;
+    m_calBy->addItem("Reading (fast)", "reading");
+    m_calBy->addItem("Whole spectrum", "scan");
+    m_calBy->setToolTip("A reading measures only the wavelength (seconds). A whole spectrum also lets you check "
+                        "the band's shape, and is saved like any spectrum.");
+    m_calZero = new QCheckBox("Line through zero");
+    m_calZero->setToolTip("Force the line through A = 0 at zero concentration (only if the blank is right).");
+    f->addRow(label("Wavelength", "muted"), m_calNm);
+    f->addRow(label("Path length", "muted"), m_calPath);
+    f->addRow(label("Unit", "muted"), m_calUnit);
+    f->addRow(label("Measure by", "muted"), m_calBy);
+    f->addRow(new QLabel, m_calZero);
+    v->addLayout(f);
+    auto set = [this] {
+        QJsonObject r{{"cmd", "calib_set"}, {"path_cm", m_calPath->value()}, {"unit", m_calUnit->currentData().toString()},
+                      {"through_zero", m_calZero->isChecked()}, {"by", m_calBy->currentData().toString()}};
+        if (m_calNm->value() > m_calNm->minimum()) r["nm"] = m_calNm->value();
+        run(r);
+    };
+    connect(m_calNm, &QDoubleSpinBox::editingFinished, this, set);
+    connect(m_calPath, &QDoubleSpinBox::editingFinished, this, set);
+    connect(m_calUnit, QOverload<int>::of(&QComboBox::activated), this, set);
+    connect(m_calBy, QOverload<int>::of(&QComboBox::activated), this, set);
+    connect(m_calZero, &QCheckBox::toggled, this, set);
+
+    v->addSpacing(4);
+    v->addWidget(section("Standards"));
+    auto table = [](const QStringList& head) {
+        auto* t = new QTableWidget(0, head.size());
+        t->setHorizontalHeaderLabels(head);
+        t->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        t->verticalHeader()->setVisible(false);
+        t->verticalHeader()->setDefaultSectionSize(30);
+        t->setShowGrid(false);
+        t->setSelectionBehavior(QAbstractItemView::SelectRows);
+        t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        t->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        return t;
+    };
+    m_calStd = table({"Conc.", "A", "Use"});
+    m_calStd->setToolTip("Untick Use to leave a standard out of the fit (an outlier).");
+    connect(m_calStd, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* it) {
+        if (m_calSync || it->column() != 2) return;
+        run({{"cmd", "calib_use"}, {"index", it->row()}, {"use", it->checkState() == Qt::Checked}});
+    });
+    v->addWidget(m_calStd);
+    auto* add = new QHBoxLayout;
+    add->setSpacing(6);
+    m_calConc = new QLineEdit;
+    m_calConc->setPlaceholderText("conc., e.g. 0.5");
+    m_calConc->setToolTip("The standard's concentration, in the unit above. Put the standard in, then press Measure standard.");
+    auto* measStd = ghost("Measure standard");
+    connect(measStd, &QPushButton::clicked, this, [this] {
+        const QString c = m_calConc->text().trimmed();
+        if (c.isEmpty()) return message("Type the standard's concentration first.", true);
+        run({{"cmd", "calib_standard"}, {"conc", c}, {"prompt", true}});
+    });
+    connect(m_calConc, &QLineEdit::returnPressed, measStd, &QPushButton::click);
+    m_calConcUnit = label("mM", "muted");
+    add->addWidget(m_calConc, 1);
+    add->addWidget(m_calConcUnit);
+    v->addLayout(add);
+    auto* rem = ghost("Remove");
+    rem->setToolTip("Remove the selected standard");
+    connect(rem, &QPushButton::clicked, this, [this] {
+        const int r = m_calStd->currentRow();
+        if (r >= 0) run({{"cmd", "calib_remove"}, {"kind", "standard"}, {"index", r}});
+    });
+    auto* btns = new QHBoxLayout;
+    btns->setSpacing(6);
+    btns->addWidget(measStd, 2);
+    btns->addWidget(rem, 1);
+    v->addLayout(btns);
+
+    v->addSpacing(4);
+    v->addWidget(section("Result"));
+    m_calFit = new QLabel;
+    m_calFit->setTextFormat(Qt::RichText);
+    m_calFit->setWordWrap(true);
+    m_calFit->setProperty("role", "mono");
+    v->addWidget(m_calFit);
+
+    v->addSpacing(4);
+    v->addWidget(section("Unknowns"));
+    m_calUnk = table({"Sample", "A", "Conc."});
+    m_calUnk->setToolTip("Measured with Measure on the right; the concentration comes from the line.");
+    v->addWidget(m_calUnk);
+    auto* foot = label("Unknowns: put the sample in and press Measure on the right. Everything is saved in "
+                       "calibration_NNN.csv in today's folder.", "muted");
+    foot->setWordWrap(true);
+    v->addWidget(foot);
+    auto* fresh = ghost("New calibration");
+    fresh->setToolTip("Start again with no standards. The current calibration stays saved.");
+    connect(fresh, &QPushButton::clicked, this, [this] { run({{"cmd", "calib_new"}}); });
+    v->addWidget(fresh);
+    v->addStretch(1);
+    return page;
+}
+
+void MainWindow::refreshCalib() {
+    if (!m_calStd) return;
+    const QJsonObject c = m_session.state()["workflow"].toObject()["calibration"].toObject();
+    const QString unitRaw = c["unit"].toString("mM"), unit = unitRaw == "uM" ? QStringLiteral("µM") : unitRaw;
+    {
+        const QSignalBlocker b1(m_calNm), b2(m_calPath), b3(m_calUnit), b4(m_calZero), b5(m_calBy);
+        if (!m_calNm->hasFocus()) m_calNm->setValue(c["nm"].isDouble() ? c["nm"].toDouble() : m_calNm->minimum());
+        if (!m_calPath->hasFocus()) m_calPath->setValue(c["path_cm"].toDouble(1));
+        m_calUnit->setCurrentIndex(std::max(0, m_calUnit->findData(unitRaw)));
+        m_calZero->setChecked(c["through_zero"].toBool());
+        m_calBy->setCurrentIndex(std::max(0, m_calBy->findData(c["by"].toString("reading"))));
+    }
+    const bool hasStd = !c["standards"].toArray().isEmpty();
+    m_calConcUnit->setText(unit);
+    if (m_calTabs->currentIndex() == 0 && !m_splitBtn->isChecked()) {   // the title names what is shown
+        m_lastName->setText(c["name"].toString().isEmpty() ? QStringLiteral("New calibration") : c["name"].toString());
+        const int ns = int(c["standards"].toArray().size()), nu = int(c["unknowns"].toArray().size());
+        m_readout->setText(c["nm"].isDouble() ? QStringLiteral("A at %1 nm · %2 standard%3 · %4 unknown%5")
+                                                    .arg(c["nm"].toDouble(), 0, 'g', 6).arg(ns).arg(ns == 1 ? "" : "s")
+                                                    .arg(nu).arg(nu == 1 ? "" : "s")
+                                              : QString());
+    }
+    m_calNm->setEnabled(!hasStd);
+    m_calNm->setToolTip(hasStd ? "Fixed: the standards were measured at this wavelength. New calibration to change it."
+                               : "The wavelength the absorbance is read at, usually the band maximum (λmax of a standard).");
+    m_calSync = true;
+    auto num = [](double x, int prec) { return std::isfinite(x) ? QString::number(x, 'g', prec) : QStringLiteral("–"); };
+    QVector<CalibrationPlot::Point> sp, up;
+    const QJsonArray st = c["standards"].toArray();
+    m_calStd->setRowCount(st.size());
+    for (int i = 0; i < st.size(); ++i) {
+        const QJsonObject o = st[i].toObject();
+        m_calStd->setItem(i, 0, new QTableWidgetItem(num(o["conc"].toDouble(NAN), 5) + " " + unit));
+        m_calStd->setItem(i, 1, new QTableWidgetItem(num(o["A"].toDouble(NAN), 4)));
+        auto* use = new QTableWidgetItem;
+        use->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        use->setCheckState(o["use"].toBool(true) ? Qt::Checked : Qt::Unchecked);
+        m_calStd->setItem(i, 2, use);
+        for (int k = 0; k < 2; ++k) m_calStd->item(i, k)->setToolTip(o["name"].toString());
+        sp << CalibrationPlot::Point{o["name"].toString(), o["conc"].toDouble(NAN), o["A"].toDouble(NAN), o["use"].toBool(true)};
+    }
+    const QJsonArray un = c["unknowns"].toArray();
+    m_calUnk->setRowCount(un.size());
+    for (int i = 0; i < un.size(); ++i) {
+        const QJsonObject o = un[i].toObject();
+        m_calUnk->setItem(i, 0, new QTableWidgetItem(o["name"].toString()));
+        m_calUnk->setItem(i, 1, new QTableWidgetItem(num(o["A"].toDouble(NAN), 4)));
+        m_calUnk->setItem(i, 2, new QTableWidgetItem(num(o["conc"].toDouble(NAN), 4) + " " + unit));
+        up << CalibrationPlot::Point{o["name"].toString(), o["conc"].toDouble(NAN), o["A"].toDouble(NAN), true};
+    }
+    m_calSync = false;
+    for (QTableWidget* t : {m_calStd, m_calUnk})   // as tall as their rows (up to six), so the page stays short
+        t->setFixedHeight(t->horizontalHeader()->sizeHint().height() + 30 * std::clamp(t->rowCount(), 1, 6) + 4);
+    const QJsonObject fit = c["fit"].toObject();
+    const Theme& th = Theme::current();
+    if (fit["ok"].toBool()) {
+        const double k = fit["slope"].toDouble(), b = fit["intercept"].toDouble(), r2 = fit["r2"].toDouble(NAN),
+                     eps = fit["absorptivity"].toDouble(NAN);
+        QString t = QStringLiteral("A = %1 · c %2 %3<br>R² = %4 · n = %5")
+                        .arg(k, 0, 'g', 4).arg(b < 0 ? "−" : "+").arg(std::abs(b), 0, 'g', 3)
+                        .arg(std::isfinite(r2) ? QString::number(r2, 'f', 4) : QStringLiteral("–")).arg(fit["n"].toInt());
+        if (std::isfinite(eps))
+            t += QStringLiteral("<br><b style='color:%1'>%2 = %3 %4</b>")
+                     .arg(th.accent.name(), unitRaw == "mg/L" ? QStringLiteral("a") : QStringLiteral("ε"))
+                     .arg(eps, 0, 'g', 4)
+                     .arg(unitRaw == "mg/L" ? QStringLiteral("L mg⁻¹ cm⁻¹") : QStringLiteral("L mol⁻¹ cm⁻¹"));
+        if (std::isfinite(r2) && r2 < 0.99)
+            t += QStringLiteral("<br><span style='color:%1'>R² below 0.99: check the standards</span>").arg(th.accentHover.name());
+        m_calFit->setText(t);
+    } else {
+        m_calFit->setText(hasStd ? QStringLiteral("One more standard is needed for a line.")
+                                 : QStringLiteral("No standards yet."));
+    }
+    m_calPlot->setData(sp, up, fit["slope"].toDouble(NAN), fit["intercept"].toDouble(0), fit["ok"].toBool(), unit,
+                       c["nm"].toDouble(NAN));
+}
+
 QWidget* MainWindow::buildQueuePage() {
     auto* page = new QWidget;
     auto* v = new QVBoxLayout(page);
@@ -939,7 +1160,7 @@ void MainWindow::buildMenus() {
     meas->addAction("New &blank", this, [this] { run({{"cmd", "blank"}, {"prompt", true}}); });
     meas->addAction("&Auto zero", this, [this] { run({{"cmd", "autozero"}}); });
     meas->addSeparator();
-    const QStringList modeNames{"&Single", "S&eries", "&Queue"};
+    const QStringList modeNames{"&Single", "S&eries", "&Queue", "&Calibrate"};
     auto* modes = new QActionGroup(this);
     for (int i = 0; i < modeNames.size(); ++i) {
         QAction* a = meas->addAction(modeNames[i], this, [this, i] { setMode(i); });
@@ -1046,6 +1267,7 @@ void MainWindow::setMode(int mode) {
     }
     updateView();
     refreshSeries(true);
+    refreshCalib();
     refresh();
 }
 
@@ -1058,11 +1280,19 @@ bool MainWindow::seriesIsScan() const {
 
 void MainWindow::updateView() {
     if (!m_viewTabs) return;
-    const bool series = m_mode == 1, scan = series && seriesIsScan();
-    m_tabRow->setVisible(scan);
-    m_splitBtn->setVisible(scan && !m_picks.isEmpty());
+    const bool series = m_mode == 1, scan = series && seriesIsScan(), calib = m_mode == 3;
+    m_tabRow->setVisible(scan || calib);
+    m_viewTabs->setVisible(scan);
+    m_calTabs->setVisible(calib);
+    m_splitBtn->setVisible((scan && !m_picks.isEmpty()) || calib);
     m_pickHint->setVisible(scan && m_picks.isEmpty());
     m_plot->setPicking(scan);
+    m_calPlot->setVisible(calib && (m_splitBtn->isChecked() || m_calTabs->currentIndex() == 0));
+    if (calib) {
+        m_plot->setVisible(m_splitBtn->isChecked() || m_calTabs->currentIndex() == 1);
+        m_timeBox->setVisible(false);
+        return;
+    }
     bool showPlot = true, showTime = false;
     if (series && !scan) { showPlot = false; showTime = true; }
     else if (scan && !m_picks.isEmpty()) {
@@ -1208,6 +1438,9 @@ void MainWindow::onBigButton() {
     if (m_mode == 0) {
         m_wf->setSampleName(m_sample->text());
         run({{"cmd", "measure"}, {"prompt", true}});
+    } else if (m_mode == 3) {
+        m_wf->setSampleName(m_sample->text());
+        run({{"cmd", "calib_unknown"}, {"prompt", true}});
     } else if (m_mode == 1) {
         if (s.running || s.waitingToStart) {
             run({{"cmd", "series_stop"}});
@@ -1392,11 +1625,14 @@ void MainWindow::refresh() {
     } else if (m_mode == 2) {
         big = m_wf->queueRunning() ? "Next  (Enter)" : "Run queue";
         if (m_wf->queueRunning()) enable = prompt && !busy;
+    } else if (m_mode == 3) {
+        m_measure->setToolTip("Measure an unknown: its concentration comes from the calibration line.");
     }
     if (prompt && !(m_mode == 1 && stop)) { big = "Continue"; enable = !busy; }
-    if (busy && !stop) big = (m_mode == 0 ? QStringLiteral("Measuring…") : big);
+    if (busy && !stop) big = (m_mode == 0 || m_mode == 3 ? QStringLiteral("Measuring…") : big);
     if (m_mode == 0 && s.running) { enable = false; m_measure->setToolTip("A time series is running"); }
-    else m_measure->setToolTip(connected ? "" : "Connect to an instrument first (click the instrument at the top)");
+    else if (!connected) m_measure->setToolTip("Connect to an instrument first (click the instrument at the top)");
+    else if (m_mode != 3) m_measure->setToolTip("");
     m_measure->setText("  " + big);
     m_measure->setEnabled(enable);
     m_stop->setEnabled(connected && (busy || s.running || s.waitingToStart));
@@ -1895,6 +2131,20 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
             addPick(450);
             if (mode == "spectra-split") { m_viewTabs->setCurrentIndex(1); m_splitBtn->setChecked(true); }
         });
+    } else if (mode == "calibration") {   // ferrocene-like: three standards and an unknown at 520 nm
+        setMode(3);
+        m_session.handle({{"cmd", "calib_set"}, {"nm", 520}, {"unit", "mM"}, {"path_cm", 1.0}});
+        m_session.handle({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
+        for (double c : {0.2, 0.5, 1.0}) {
+            m_session.handle({{"cmd", "sim"}, {"key", "concentration"}, {"value", c}});
+            m_session.handle({{"cmd", "calib_standard"}, {"conc", c}, {"prompt", false}});
+            m_session.waitIdle(60000);
+        }
+        m_session.handle({{"cmd", "sim"}, {"key", "concentration"}, {"value", 0.7}});
+        m_session.handle({{"cmd", "sample"}, {"name", "unknown_A"}});
+        m_session.handle({{"cmd", "calib_unknown"}, {"prompt", false}});
+        m_session.waitIdle(60000);
+        refreshCalib();
     } else if (mode == "queue") {
         m_session.handle({{"cmd", "queue_set"}, {"names", QJsonArray{"sample_A", "sample_B", "sample_C", "sample_D", "sample_E"}}});
         setMode(2);
