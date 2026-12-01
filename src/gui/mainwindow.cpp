@@ -359,7 +359,8 @@ QWidget* MainWindow::buildPanel() {
     m_end->setToolTip("The scan runs from the first wavelength down to the second.");
     m_step->setToolTip("Distance between two data points. Smaller steps take longer.");
     m_slit->setToolTip("Slit width (spectral bandwidth). Narrow: sharper peaks, more noise. Wide: smoother, less detail.");
-    m_resp->setToolTip("How long the instrument averages each point. Longer: less noise, slower scan.");
+    m_resp->setToolTip("Averaging time: how long the instrument averages each data point. Longer: less noise, "
+                       "slower scan. UV WinLab calls it response time. Banshee only.");
     m_stepBox = new QComboBox;
     m_stepBox->setToolTip(m_step->toolTip());
     m_slitBox = new QComboBox;
@@ -410,7 +411,7 @@ QWidget* MainWindow::buildPanel() {
     form->addRow(label("Step", "muted"), pair(m_stepBox, m_step));
     form->addRow(label("Slit", "muted"), pair(m_slitBox, m_slit));
     form->addRow(label("Speed", "muted"), m_speed);
-    form->addRow(label("Response", "muted"), m_resp);
+    form->addRow(label("Averaging", "muted"), m_resp);
     m_form = form;
     v->addLayout(form);
 
