@@ -17,13 +17,13 @@ namespace uvvis {
 
 namespace shimadzu {
 
-constexpr char NUL = 0x00, EOT = 0x04, ENQ = 0x05, ACK = 0x06, ESC = 0x1b;
+constexpr char NUL = 0x00, EOT = 0x04, ENQ = 0x05, ACK = 0x06, NAK = 0x15, ESC = 0x1b;
 
 char checksum(const QByteArray& payload);
 QByteArray frame(const QByteArray& payload);           // payload + checksum + NUL
 
 struct Token {
-    enum Type { Enq, Ack, Eot, Esc, Frame, BadFrame } type;
+    enum Type { Enq, Ack, Eot, Nak, Esc, Frame, BadFrame } type;
     QByteArray payload;   // Frame/BadFrame: the payload without checksum
 };
 
@@ -51,6 +51,17 @@ QString selfTestStep(const QByteArray& frame);
 // Command forms the vendor program was seen to send (exact payloads, or W/L/M with wavelengths in range).
 bool checkPayload(const QByteArray& payload, QString* why);
 
+// Settings seen on the wire on 2026-12-01 (all values of each were sent by the vendor program):
+//   data interval: last digit of L, 1..6 = 0.05, 0.1, 0.2, 0.5, 1.0, 2.0 nm
+//   slit: S0..S7 = 0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0, 5.0 nm (S8, S9 are "(02)", "(05)": meaning unknown, not offered)
+//   scan speed: J1..J4 = fast, medium, slow, very slow
+const QVector<double>& intervals();
+const QVector<double>& slits();
+const QStringList& speeds();
+int intervalCode(double nm);          // 1..6, 0 if not one of them
+int slitCode(double nm);              // 0..7, -1 if not one of them
+int speedCode(const QString& name);   // 1..4 ("" = fast, as the vendor's default), 0 if unknown
+
 }  // namespace shimadzu
 
 class ShimadzuDriver : public Driver {
@@ -75,8 +86,11 @@ public:
 
     // One transaction: optional ESC, ENQ/ACK, the frame, then answers until EOT. Frames are passed to onFrame
     // as they arrive (and collected in replies). quietMs: the longest silence allowed while waiting.
+    // stop: when it becomes true while frames stream in, the next frame is answered with ESC ENQ instead of ACK
+    // (the vendor program's Stop); *stopped is then set and the command ends after the instrument's ACK.
     bool command(const QByteArray& payload, QVector<QByteArray>* replies, int quietMs, QString* error,
-                 bool esc = false, const std::function<void(const QByteArray&)>& onFrame = {});
+                 bool esc = false, const std::function<void(const QByteArray&)>& onFrame = {},
+                 const std::atomic_bool* stop = nullptr, bool* stopped = nullptr);
 
 private:
     bool nextToken(shimadzu::Token* t, int timeoutMs);
@@ -84,7 +98,9 @@ private:
     bool query(const QByteArray& payload, QByteArray* answer, QString* error);
     shimadzu::Parser m_parser;
     std::deque<shimadzu::Token> m_tokens;
+    bool waitSelfTest(QString* error);
     QString m_selfTest;   // last I<step><result> frame
+    QString m_firmware;   // "Rev.A(7D 4F)" from I@... during Photometer On
 };
 
 // Answers like the UV-2101PC did in the recording; spectra are synthetic (a band near 520 nm with a sample in).
@@ -94,6 +110,8 @@ public:
     QString kind() const override { return QStringLiteral("uv2101pc"); }
     double absorbanceAt(double nm) const;   // what the simulated sample gives (without noise)
     // "power_on": true starts the 12-step self-test as after Photometer On (I B0 .. I M0, about 270 s).
+    // "cold": true = photometer not initialised (ESC EOT answered with NAK; Photometer On needed).
+    // "self_test_s": seconds between self-test steps (default 22.5, as seen).
     bool setOption(const QString& key, const QJsonValue& value, QString* error) override;
 
 protected:
@@ -106,9 +124,15 @@ private:
     void sendNext();
     shimadzu::Parser m_parser;
     std::deque<Item> m_script;     // waiting for the PC's ACK between items
+    double m_stepS = 22.5;
     bool m_waitAck = false;
     int m_wl = 8000;               // tenths of nm
     bool m_baseline = false;
+    bool m_initialised = true;     // false: as after power-on, until C/A/B/I (Photometer On)
+    bool m_hung = false;           // Y sent before initialisation: the real instrument stops answering
+    bool m_esc = false;            // the last token was ESC
+    bool m_streaming = false;      // L data frames are going out (ESC ENQ instead of ACK stops them)
+    int m_interval = 4;
     std::mt19937 m_rng{2101};
 };
 

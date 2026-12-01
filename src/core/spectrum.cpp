@@ -225,9 +225,12 @@ QByteArray toJcamp(const Spectrum& s) {
 bool writeJcamp(const Spectrum& s, const QString& path, QString* error) { return writeFile(path, toJcamp(s), error); }
 
 // ---- Shimadzu .SPC
-// Little-endian, 0x78-byte header then float32 absorbance values:
-//   0x0a float32 start nm, 0x0e float32 end nm, 0x12 float32 display scale top (2.5), 0x16 float32 scale bottom (0.0)
+// Little-endian. Abs, %T, %R files: 0x78-byte header then float32 values:
+//   0x00 uint16 1, 0x02 uint16 ordinate (2 Abs, 1 %T, 4 %R, 3 Energy), 0x04 uint16 speed 1-4, 0x06 uint16 5 (slit?),
+//   0x0a float32 start nm, 0x0e float32 end nm, 0x12 float32 display scale top, 0x16 float32 scale bottom,
 //   0x26.. comment (NUL-terminated), 0x64 "HH:MM\0SS\0MM/DD/YY\0", 0x76 uint16 point count, 0x78 data.
+// Energy files: 8 zero bytes inserted at 0x64, so the time is at 0x6c, the count at 0x7e and the data at 0x80.
+// Values: Abs in A; %T, %R in percent; Energy in the vendor's units (wire value / 65536 x 100). Seen 2026-12-01.
 bool parseShimadzuSpc(const QByteArray& b, Spectrum* out, QString* error) {
     if (b.size() < 0x78) {
         setErr(error, QStringLiteral(".SPC too short (%1 bytes)").arg(b.size()));
@@ -240,13 +243,19 @@ bool parseShimadzuSpc(const QByteArray& b, Spectrum* out, QString* error) {
         std::memcpy(&f, &u, 4);
         return double(f);
     };
-    const int n = qFromLittleEndian<quint16>(p + 0x76);
-    if (n < 2 || b.size() != 0x78 + 4 * n) {
-        setErr(error, QStringLiteral("not a UV-2101PC .SPC file: %1 points in the header, %2 bytes").arg(n).arg(b.size()));
+    const int ordCode = qFromLittleEndian<quint16>(p + 2);
+    if (qFromLittleEndian<quint16>(p) != 1 || ordCode < 1 || ordCode > 4) {
+        setErr(error, QStringLiteral("not a UV-2101PC .SPC file (unexpected header words)"));
         return false;
     }
-    if (qFromLittleEndian<quint16>(p) != 1 || qFromLittleEndian<quint16>(p + 2) != 2) {
-        setErr(error, QStringLiteral("not a UV-2101PC .SPC file (unexpected header words)"));
+    const int shift = ordCode == 3 ? 8 : 0;   // Energy: 8 more header bytes
+    if (b.size() < 0x78 + shift) {
+        setErr(error, QStringLiteral(".SPC too short (%1 bytes)").arg(b.size()));
+        return false;
+    }
+    const int n = qFromLittleEndian<quint16>(p + 0x76 + shift);
+    if (n < 2 || b.size() != 0x78 + shift + 4 * n) {
+        setErr(error, QStringLiteral("not a UV-2101PC .SPC file: %1 points in the header, %2 bytes").arg(n).arg(b.size()));
         return false;
     }
     const double start = f32(0x0a), end = f32(0x0e);
@@ -262,10 +271,12 @@ bool parseShimadzuSpc(const QByteArray& b, Spectrum* out, QString* error) {
     };
     Spectrum s;
     s.instrument = QStringLiteral("uv2101pc");
-    s.ordinate = kAbs;
+    static const char* ords[] = {"", "%T", "A", "energy", "%R"};
+    s.ordinate = ordCode == 2 ? kAbs : ordCode == 1 ? kPercentT : QString::fromLatin1(ords[ordCode]);
     s.title = cstr(0x27, 0x64 - 0x27).trimmed();
-    const QString hm = cstr(0x64, 6), ss = cstr(0x64 + hm.size() + 1, 3);
-    const QString date = cstr(0x64 + hm.size() + 1 + ss.size() + 1, 9);
+    const int tm = 0x64 + shift;
+    const QString hm = cstr(tm, 6), ss = cstr(tm + hm.size() + 1, 3);
+    const QString date = cstr(tm + hm.size() + 1 + ss.size() + 1, 9);
     QDateTime t = QDateTime::fromString(date + " " + hm + ":" + ss, "MM/dd/yy HH:mm:ss");
     if (t.isValid() && t.date().year() < 1980) t = t.addYears(100);   // two-digit years: 07 -> 2007
     s.time = t;
@@ -273,10 +284,16 @@ bool parseShimadzuSpc(const QByteArray& b, Spectrum* out, QString* error) {
     s.meta["end_nm"] = end;
     s.meta["scale_top"] = f32(0x12);
     s.meta["scale_bottom"] = f32(0x16);
+    static const char* spd[] = {"", "fast", "medium", "slow", "very slow"};
+    const int sp = qFromLittleEndian<quint16>(p + 4);
+    if (sp >= 1 && sp <= 4) s.meta["speed"] = QString::fromLatin1(spd[sp]);
+    if (ordCode == 4) s.meta["note"] = QStringLiteral("%R (reflectance), in percent");
+    if (ordCode == 3) s.meta["note"] = QStringLiteral("Energy, in the vendor program's units");
     s.meta["source"] = QStringLiteral("Shimadzu .SPC");
+    const int data = 0x78 + shift;
     for (int i = 0; i < n; ++i) {
         s.x.append(start + (end - start) * i / (n - 1));
-        s.y.append(f32(0x78 + 4 * i));
+        s.y.append(f32(data + 4 * i));
     }
     s.meta["step_nm"] = std::abs(end - start) / (n - 1);
     *out = s;

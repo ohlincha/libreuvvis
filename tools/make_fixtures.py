@@ -43,7 +43,7 @@ def record(kind, cmds, folder):
                    "note": "synthetic: LibreUVVis and its simulator"}, f, indent=1)
     return d
 
-record("uv2101pc", [{"cmd": "scan", "start": 800, "end": 790}], "sim-uv2101pc")
+record("uv2101pc", [{"cmd": "scan", "start": 800, "end": 790, "step": 0.5}], "sim-uv2101pc")
 lam = record("lambda750", [{"cmd": "scan", "start": 800, "end": 790, "step": 1}], "sim-lambda750")
 tap = os.path.join(data, "sim-lambda750-tap")
 shutil.rmtree(tap, ignore_errors=True)

@@ -24,12 +24,13 @@ QVector<Token> Parser::feed(const QByteArray& bytes) {
     for (char c0 : bytes) {
         const char c = char(uchar(c0) & 0x7F);   // 7O1: bit 7 is parity
         switch (c) {
-        case ENQ: case ACK: case EOT: case ESC: {
+        case ENQ: case ACK: case EOT: case NAK: case ESC: {
             if (!m_buf.isEmpty()) {   // a control byte inside a frame: the frame is broken
                 out.append(Token{Token::BadFrame, m_buf});
                 m_buf.clear();
             }
-            out.append(Token{c == ENQ ? Token::Enq : c == ACK ? Token::Ack : c == EOT ? Token::Eot : Token::Esc, {}});
+            out.append(Token{c == ENQ ? Token::Enq : c == ACK ? Token::Ack : c == EOT ? Token::Eot
+                             : c == NAK ? Token::Nak : Token::Esc, {}});
             break;
         }
         case NUL: {
@@ -78,12 +79,48 @@ QByteArray signed24Hex(qint32 v) {
 
 static constexpr int kMinTenths = 1900, kMaxTenths = 9000;   // 190.0 to 900.0 nm (the UV-2101PC's range)
 
+const QVector<double>& intervals() {
+    static const QVector<double> v{0.05, 0.1, 0.2, 0.5, 1.0, 2.0};
+    return v;
+}
+const QVector<double>& slits() {
+    static const QVector<double> v{0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0, 5.0};
+    return v;
+}
+const QStringList& speeds() {
+    static const QStringList v{"fast", "medium", "slow", "very slow"};
+    return v;
+}
+int intervalCode(double nm) {
+    for (int i = 0; i < intervals().size(); ++i)
+        if (std::abs(intervals()[i] - nm) < 1e-6) return i + 1;
+    return 0;
+}
+int slitCode(double nm) {
+    for (int i = 0; i < slits().size(); ++i)
+        if (std::abs(slits()[i] - nm) < 1e-6) return i;
+    return -1;
+}
+int speedCode(const QString& name) {
+    if (name.isEmpty()) return 1;
+    const int i = speeds().indexOf(name.trimmed().toLower());
+    return i < 0 ? 0 : i + 1;
+}
+
 bool checkPayload(const QByteArray& p, QString* why) {
-    // Sent by the vendor program exactly like this (session of 2026-11-30); meanings partly unknown.
-    static const QSet<QByteArray> exact = {"Y", "Z", "?", "R", "W", "V", "J1", "V2", "S5", "H0e10", "K206c",
-                                           "(0", "#01", "&0", "X", "U"};
+    // Sent by the vendor program exactly like this (sessions of 2026-11-30 and 2026-12-01).
+    // Not here on purpose: Y0/Y1/Z0/Z1 (lamps off/on), V3 and P0 G0 %0 (Energy mode, which switches D2 off),
+    // S8/S9 (meaning unknown). Y and Z (lamp state queries) are sent only after the photometer is initialised:
+    // Y to an uninitialised instrument hangs it until a power cycle (seen twice, 2026-12-01).
+    static const QSet<QByteArray> exact = {
+        "C", "AHello Out There!", "B", "I",                       // Photometer On
+        "Y", "Z", "?", "R", "W", "V", "X", "U",                   // queries, auto zero, end of baseline
+        "J1", "J2", "J3", "J4",                                   // scan speed
+        "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7",           // slit 0.1 .. 5.0 nm
+        "V1", "V2",                                               // ordinate %T, Abs
+        "H0e10", "K206c", "(0", "#01", "&0"};                     // instrument parameters, values as seen
     if (exact.contains(p)) return true;
-    static const QRegularExpression w("^W([0-9a-f]{4})$"), l("^L([0-9A-F]{4})([0-9A-F]{4})4$"),
+    static const QRegularExpression w("^W([0-9a-fA-F]{4})$"), l("^L([0-9A-F]{4})([0-9A-F]{4})[1-6]$"),
         m("^M([0-9A-F]{4})([0-9A-F]{4})$");
     const QString s = QString::fromLatin1(p);
     auto inRange = [](const QString& hex) {
@@ -127,44 +164,51 @@ Capabilities ShimadzuDriver::capabilities() const {
     Capabilities c;
     c.minNm = 190;
     c.maxNm = 900;
-    c.step = c.slit = c.integration = false;
+    c.step = c.slit = true;
+    c.integration = false;
+    c.steps = intervals();
+    c.slits = slits();
+    c.speeds = speeds();
     c.autoZero = true;
     c.autoZeroKind = "blank";
     c.baseline = true;
     c.baselineKind = "instrument";
     c.gotoWavelength = true;
-    c.stopScan = false;
+    c.stopScan = true;
     c.scanOrdinate = kAbs;
     c.notes = {
-        "Scans run downward (start > end); the instrument answers in absorbance (value/65536).",
-        "Data interval: not settable (no known command); 0.5 nm was seen. The axis is spread evenly from start to end.",
-        "Slit: fixed at 1.0 nm. S5 (sent at connect, as seen) is probably slit 1.0 nm; other slits would need "
-        "S<n> forms that were never seen, so they are not sent.",
-        "Scan speed: no known command (the trailing 4 of the L command may be speed or sampling interval; only 4 "
-        "was seen, so it is always 4).",
-        "Light source change 360.0 nm (H0e10) and detector change 830.0 nm (K206c) are replayed as seen.",
-        "Stop during a scan: no known command; a scan runs to its end (about 31 s for 400 nm).",
-        "Auto zero (X) and baseline (M, then U) identified from the screen at the time; untested on real hardware.",
-        "Lamps and the photometer on/off: never sent (commands not identified).",
+        "Scans run downward (start > end) and return absorbance (value/65536); %T is computed on the PC.",
+        "Data interval 0.05, 0.1, 0.2, 0.5, 1.0 or 2.0 nm; slit 0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0 or 5.0 nm; "
+        "speed fast, medium, slow or very slow (all seen from the vendor program on 2026-12-01).",
+        "Connect: if the photometer is not initialised, LibreUVVis runs the vendor's Photometer On "
+        "(self-test, about 4.5 min).",
+        "Lamps are never switched (their state is only read); Energy mode is not offered (it switches D2 off).",
+        "Untested on the real instrument.",
     };
     return c;
 }
 
 QStringList ShimadzuDriver::connectPlan() const {
-    return {"(waits for the self-test frames I<step>0 to finish, if the photometer was just switched on)",
-            "Y, Z (handshake: answers Y1, Z1)",
-            "V2, J1, S5 (as the vendor program after start-up; S5 probably slit 1.0 nm)",
-            "W, V, J1 (read wavelength and mode)",
-            "H0e10, K206c, (0, #01, &0 (the vendor program's setup block, values as seen: light source change 360.0 nm, "
-            "detector change 830.0 nm, three unknown)",
+    return {"(waits for a running self-test to finish, if the photometer was just switched on)",
+            "ESC EOT (the instrument answers ACK if initialised, NAK if not), C (answer C1)",
+            "if not initialised, Photometer On as the vendor program: C, A\"Hello Out There!\" (echoed), B, I, then the "
+            "12-step self-test I B0 .. I M0 (about 4.5 min)",
+            "Y, Z (read the WI and D2 lamp state; nothing is switched)",
             "then idle polling: ?, R, W"};
 }
 
 QStringList ShimadzuDriver::scanPlan(const ScanParams& p) const {
-    return {"ESC, J1", "L" + QString::fromLatin1(wavelengthHex(p.startNm, true) + wavelengthHex(p.endNm, true)) +
-                           "4 (scan " + QString::number(p.startNm, 'f', 1) + " → " + QString::number(p.endNm, 'f', 1) +
-                           " nm; the instrument streams L<value> frames)",
-            "W" + QString::fromLatin1(wavelengthHex(p.startNm, false)) + " (back to the start, as the vendor program)"};
+    const int ic = intervalCode(std::isfinite(p.stepNm) ? p.stepNm : 0.5);
+    const int sp = speedCode(p.speed);
+    QStringList plan{"V2 (absorbance)"};
+    if (std::isfinite(p.slitNm)) plan << QStringLiteral("S%1 (slit %2 nm)").arg(slitCode(p.slitNm)).arg(p.slitNm);
+    plan << QStringLiteral("ESC, J%1 (speed %2)").arg(sp).arg(speeds().value(sp - 1))
+         << "L" + QString::fromLatin1(wavelengthHex(p.startNm, true) + wavelengthHex(p.endNm, true)) +
+                QString::number(ic) + " (scan " + QString::number(p.startNm, 'f', 1) + " → " +
+                QString::number(p.endNm, 'f', 1) + " nm, every " + QString::number(intervals().value(ic - 1)) +
+                " nm; the instrument streams L<value> frames; Stop = ESC ENQ instead of ACK)"
+         << "W" + QString::fromLatin1(wavelengthHex(p.startNm, false)) + " (back to the start, as the vendor program)";
+    return plan;
 }
 
 bool ShimadzuDriver::checkCommand(const QByteArray& c, QString* why) const { return checkPayload(c, why); }
@@ -194,6 +238,12 @@ QString shimadzu::selfTestStep(const QByteArray& f) {
 }
 
 void ShimadzuDriver::ackUnsolicited(const Token& t) {
+    if (t.type == Token::Frame && t.payload.startsWith("I@")) {   // "I@Rev.A(7D 4F)" during Photometer On
+        m_firmware = QString::fromLatin1(t.payload.mid(2));
+        m_io->note("instrument firmware " + m_firmware);
+        m_io->send(QByteArray(1, ACK));
+        return;
+    }
     if (t.type == Token::Frame) {
         const QString st = selfTestStep(t.payload);
         if (!st.isEmpty()) m_selfTest = QString::fromLatin1(t.payload);
@@ -217,7 +267,8 @@ void ShimadzuDriver::pump() {
 }
 
 bool ShimadzuDriver::command(const QByteArray& payload, QVector<QByteArray>* replies, int quietMs, QString* error,
-                             bool esc, const std::function<void(const QByteArray&)>& onFrame) {
+                             bool esc, const std::function<void(const QByteArray&)>& onFrame,
+                             const std::atomic_bool* stop, bool* stopped) {
     auto fail = [&](const QString& m) {
         if (error) *error = m;
         if (m_io->log()) m_io->log()->error(m);
@@ -249,9 +300,20 @@ bool ShimadzuDriver::command(const QByteArray& payload, QVector<QByteArray>* rep
         switch (t.type) {
         case Token::Enq: m_io->send(QByteArray(1, ACK)); break;
         case Token::Frame:
-            m_io->send(QByteArray(1, ACK));
             if (replies) replies->append(t.payload);
             if (onFrame) onFrame(t.payload);
+            if (stop && *stop) {   // the vendor program's Stop: ESC ENQ instead of the ACK; the instrument ACKs
+                m_io->note("stop: ESC ENQ instead of ACK, as the vendor program's Stop");
+                m_io->send(QByteArray("\x1b\x05", 2));
+                for (;;) {
+                    if (!nextToken(&t, 3000)) return fail("no ACK to the stop (ESC ENQ)");
+                    if (t.type == Token::Ack) break;
+                    if (t.type == Token::Frame) m_io->note("frame after the stop: " + QString::fromLatin1(t.payload));
+                }
+                if (stopped) *stopped = true;
+                return true;
+            }
+            m_io->send(QByteArray(1, ACK));
             break;
         case Token::Eot: m_io->send(QByteArray(1, ACK)); return true;
         case Token::BadFrame: return fail("bad checksum in the answer to " + QString::fromLatin1(payload));
@@ -271,48 +333,88 @@ bool ShimadzuDriver::query(const QByteArray& payload, QByteArray* answer, QStrin
     return true;
 }
 
+bool ShimadzuDriver::waitSelfTest(QString* error) {
+    // 12 steps, I B0 .. I M0, about 270 s in all (seen); a step that does not pass ends it
+    QDeadlineTimer dl(400000);
+    while (!dl.hasExpired() && (m_selfTest.isEmpty() || m_selfTest[1] != QChar('M'))) {
+        pump();
+        if (!m_selfTest.isEmpty() && m_selfTest[2] != QChar('0')) break;
+    }
+    if (m_selfTest.isEmpty() || m_selfTest[1] != QChar('M') || m_selfTest[2] != QChar('0')) {
+        if (error)
+            *error = m_selfTest.isEmpty() ? QStringLiteral("no self-test frames from the instrument")
+                     : m_selfTest[2] != QChar('0') ? "the self-test reported " + selfTestStep(m_selfTest.toLatin1())
+                                                   : "the self-test did not finish (last " + m_selfTest + ")";
+        return false;
+    }
+    return true;
+}
+
 bool ShimadzuDriver::connectInstrument(QJsonObject* id, QString* error) {
-    // After Photometer On, the instrument runs a 12-step self-test (about 270 s), reporting I<B..M><result>; the
-    // vendor program sent Y only after IM0. If a self-test is running, wait for its end.
+    // Seen 2026-12-01 (tap, both directions):
+    //  cold (photometer off): ESC EOT -> NAK; C -> C1 (twice); A"Hello Out There!" -> echo; B -> B1; I -> I A0,
+    //    I@Rev.A(7D 4F), then I B0 .. I M0 without ENQ over ~4.5 min; then Y, Z
+    //  warm (initialised):    ESC EOT -> ACK; C -> C1; Y -> Y1; Z -> Z0/Z1
+    // Y to an uninitialised instrument hangs it until a power cycle, so Y and Z come only after this.
+    auto fail = [error](const QString& m) { if (error) *error = m; return false; };
     m_selfTest.clear();
     QDeadlineTimer settle(1000);
     while (!settle.hasExpired()) pump();
     if (!m_selfTest.isEmpty() && m_selfTest[1] != QChar('M')) {
-        m_io->note("self-test in progress: waiting for it to finish before the handshake");
-        QDeadlineTimer dl(400000);
-        while (!dl.hasExpired() && m_selfTest[1] != QChar('M')) pump();
-        if (m_selfTest[1] != QChar('M')) {
-            if (error) *error = "the self-test did not finish (last " + m_selfTest + ")";
-            return false;
-        }
+        m_io->note("self-test in progress: waiting for it to finish");
+        if (!waitSelfTest(error)) return false;
     }
-    if (!m_selfTest.isEmpty()) {
-        (*id)["self_test"] = m_selfTest;
-        if (m_selfTest[2] != QChar('0')) {
-            if (error) *error = "the self-test reported " + selfTestStep(m_selfTest.toLatin1()) + "; not connecting";
-            return false;
-        }
+    m_io->send(QByteArray("\x1b\x04", 2));
+    Token t;
+    bool initialised = false, answered = false;
+    QDeadlineTimer probe(3000);
+    while (!answered && nextToken(&t, int(std::max<qint64>(1, probe.remainingTime())))) {
+        if (t.type == Token::Ack) answered = initialised = true;
+        else if (t.type == Token::Nak) answered = true;
+        else ackUnsolicited(t);
     }
-    QByteArray a;
-    if (!query("Y", &a, error)) return false;
-    (*id)["Y"] = QString::fromLatin1(a);
-    if (a != "Y1") {
-        if (error) *error = "unexpected handshake answer " + QString::fromLatin1(a) + " (expected Y1)";
-        return false;
-    }
-    if (!query("Z", &a, error)) return false;
-    (*id)["Z"] = QString::fromLatin1(a);
+    if (!answered)
+        return fail("no answer to ESC EOT (is the instrument on and connected? 9600 7O1; it does not answer for the "
+                    "first seconds after power-on)");
     (*id)["model"] = displayName();
-    const QList<QPair<QByteArray, int>> setup = {{"V2", 5000}, {"J1", 5000}, {"S5", 30000}};
-    for (const auto& s : setup)
-        if (!command(s.first, nullptr, s.second, error)) return false;
-    if (!query("W", &a, error)) return false;
-    double nm;
-    if (a.startsWith('W') && parseWavelengthHex(a.mid(1), &nm)) (*id)["wavelength_nm"] = nm;
-    if (!query("V", &a, error)) return false;
-    (*id)["V"] = QString::fromLatin1(a);
-    for (const QByteArray c : {"J1", "H0e10", "K206c", "(0", "#01", "&0"})
-        if (!command(c, nullptr, 10000, error)) return false;
+    (*id)["initialised_before"] = initialised;
+    QByteArray a;
+    if (!query("C", &a, error)) return false;
+    if (a != "C1") return fail("unexpected answer to C: " + QString::fromLatin1(a) + " (expected C1)");
+    if (!initialised) {
+        m_io->note("photometer not initialised (ESC EOT answered NAK): Photometer On, as the vendor program");
+        if (!query("C", &a, error)) return false;   // the vendor program sent C twice here
+        if (!query("AHello Out There!", &a, error)) return false;
+        if (a != "AHello Out There!") return fail("the instrument did not echo the A frame: " + QString::fromLatin1(a));
+        if (!query("B", &a, error)) return false;
+        if (a != "B1") return fail("unexpected answer to B: " + QString::fromLatin1(a) + " (expected B1)");
+        // I: the answers come without ENQ (I A0, I@<firmware>, then the self-test steps), each ACKed
+        // I: its answers come without ENQ (I A0, I@<firmware>, then the self-test steps); pump() ACKs each
+        QString why;
+        if (!checkCommand("I", &why)) return fail("refused to send I: " + why);
+        m_io->send(QByteArray(1, ENQ));
+        for (;;) {
+            if (!nextToken(&t, 2000)) return fail("no ACK to ENQ before I");
+            if (t.type == Token::Ack) break;
+            ackUnsolicited(t);
+        }
+        m_io->send(frame("I"));
+        for (;;) {
+            if (!nextToken(&t, 3000)) return fail("the instrument did not acknowledge I");
+            if (t.type == Token::Ack) break;
+            ackUnsolicited(t);
+        }
+        m_io->note("self-test started (12 steps, about 4.5 min)");
+        if (!waitSelfTest(error)) return false;
+    }
+    if (!m_firmware.isEmpty()) (*id)["firmware"] = m_firmware;
+    if (!m_selfTest.isEmpty()) (*id)["self_test"] = m_selfTest;
+    if (!query("Y", &a, error)) return false;
+    (*id)["wi_lamp"] = a == "Y1" ? "on" : a == "Y0" ? "off" : QString::fromLatin1(a);
+    if (!query("Z", &a, error)) return false;
+    (*id)["d2_lamp"] = a == "Z1" ? "on" : a == "Z0" ? "off" : QString::fromLatin1(a);
+    if (a == "Z0") m_io->note("the D2 lamp is off: below about 360 nm there is little light (switch it on in the "
+                              "vendor program; LibreUVVis does not switch lamps)");
     return true;
 }
 
@@ -344,22 +446,36 @@ bool ShimadzuDriver::validate(const ScanParams& p, QString* error) const {
     if (p.startNm <= p.endNm) return fail("scans run downward: start must be above end (as the vendor program did)");
     if (std::abs(p.startNm * 10 - std::round(p.startNm * 10)) > 1e-6 || std::abs(p.endNm * 10 - std::round(p.endNm * 10)) > 1e-6)
         return fail("wavelengths go in steps of 0.1 nm");
+    if (std::isfinite(p.stepNm) && !intervalCode(p.stepNm))
+        return fail("data interval: 0.05, 0.1, 0.2, 0.5, 1.0 or 2.0 nm on the UV-2101PC");
+    if (std::isfinite(p.slitNm) && slitCode(p.slitNm) < 0)
+        return fail("slit: 0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0 or 5.0 nm on the UV-2101PC");
+    if (!speedCode(p.speed)) return fail("scan speed: fast, medium, slow or very slow");
     return true;
 }
 
 bool ShimadzuDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& progress, const std::atomic_bool& stop,
                           QString* error) {
     if (!validate(p, error)) return false;
+    const double step = std::isfinite(p.stepNm) ? p.stepNm : 0.5;   // the vendor's "auto" for 400 nm gave 0.5
+    const int sp = speedCode(p.speed);
     pump();
-    if (!command("J1", nullptr, 5000, error, true)) return false;
-    const QByteArray cmd = "L" + wavelengthHex(p.startNm, true) + wavelengthHex(p.endNm, true) + "4";
-    const int expected = int(std::lround((p.startNm - p.endNm) / 0.5)) + 1;   // 0.5 nm seen; for progress only
+    if (!command("V2", nullptr, 5000, error)) return false;          // absorbance (V1 would be %T)
+    if (std::isfinite(p.slitNm) && !command("S" + QByteArray::number(slitCode(p.slitNm)), nullptr, 30000, error))
+        return false;
+    if (stop) {
+        if (error) *error = "stopped before the scan started";
+        return false;
+    }
+    if (!command("J" + QByteArray::number(sp), nullptr, 5000, error, true)) return false;
+    const QByteArray cmd = "L" + wavelengthHex(p.startNm, true) + wavelengthHex(p.endNm, true) +
+                           QByteArray::number(intervalCode(step));
+    const int expected = int(std::lround((p.startNm - p.endNm) / step)) + 1;   // exact counts seen for all six
     Spectrum s;
     s.instrument = kind();
     s.ordinate = kAbs;
     s.time = QDateTime::currentDateTime();
     QVector<double> values;
-    bool warnedStop = false;
     auto onFrame = [&](const QByteArray& f) {
         qint32 v;
         if (!f.startsWith('L') || !parseSigned24(f.mid(1), &v)) {
@@ -367,33 +483,38 @@ bool ShimadzuDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& 
             return;
         }
         values.append(toAbsorbance(v));
-        if (stop && !warnedStop) {
-            warnedStop = true;
-            m_io->note("stop asked, but the UV-2101PC has no known stop command: the scan runs to its end");
-        }
         if (progress) {
             Spectrum part = s;
             part.y = values;
-            for (int i = 0; i < values.size(); ++i) part.x.append(p.startNm - 0.5 * i);
+            for (int i = 0; i < values.size(); ++i) part.x.append(p.startNm - step * i);
             progress(values.size(), std::max(expected, int(values.size())), part);
         }
     };
-    if (!command(cmd, nullptr, 60000, error, false, onFrame)) return false;
+    // very slow is several times slower than fast; 60 s of silence is far beyond any gap seen
+    bool stopped = false;
+    if (!command(cmd, nullptr, 60000, error, false, onFrame, &stop, &stopped)) return false;
     if (values.size() < 2) {
         if (error) *error = QStringLiteral("the scan returned %1 points").arg(values.size());
         return false;
     }
-    const int n = values.size();
-    for (int i = 0; i < n; ++i) s.x.append(p.startNm + (p.endNm - p.startNm) * i / (n - 1));
+    if (!stopped && values.size() != expected)
+        m_io->note(QStringLiteral("the scan returned %1 points, %2 expected").arg(values.size()).arg(expected));
+    for (int i = 0; i < values.size(); ++i) s.x.append(p.startNm - step * i);
     s.y = values;
     s.meta["start_nm"] = p.startNm;
     s.meta["end_nm"] = p.endNm;
-    s.meta["step_nm"] = (p.startNm - p.endNm) / (n - 1);
-    if (std::isfinite(p.slitNm)) s.meta["note_slit"] = "slit not settable from here (no known command); ignored";
+    s.meta["step_nm"] = step;
+    s.meta["speed"] = speeds().value(sp - 1);
+    if (std::isfinite(p.slitNm)) s.meta["slit_nm"] = p.slitNm;
+    if (stopped) s.meta["stopped"] = true;
     *out = s;
-    QString e2;   // back to the start wavelength, as the vendor program did
+    QString e2;   // back to the start wavelength, as the vendor program did (also after its Stop)
     if (!command("W" + wavelengthHex(p.startNm, false), nullptr, 60000, &e2))
         m_io->note("going back to the start wavelength failed: " + e2);
+    if (stopped) {
+        if (error) *error = QStringLiteral("stopped after %1 of %2 points").arg(values.size()).arg(expected);
+        return false;
+    }
     return true;
 }
 
@@ -405,7 +526,7 @@ bool ShimadzuDriver::autoZero(QString* error) {
 bool ShimadzuDriver::baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool&, QString* error) {
     if (!validate(p, error)) return false;
     pump();
-    if (!command("J1", nullptr, 5000, error, true)) return false;
+    if (!command("J" + QByteArray::number(speedCode(p.speed)), nullptr, 5000, error, true)) return false;
     const QByteArray cmd = "M" + wavelengthHex(p.startNm, true) + wavelengthHex(p.endNm, true);
     const int total = int(std::lround((p.startNm - p.endNm) * 10));
     auto onFrame = [&](const QByteArray& f) {
@@ -446,7 +567,15 @@ double ShimadzuSimulator::absorbanceAt(double nm) const {
 bool ShimadzuSimulator::setOption(const QString& key, const QJsonValue& value, QString* error) {
     if (key == "power_on") {
         if (value.toBool())   // unsolicited frames without ENQ, about 22 s apart (seen: 270 s for all twelve)
-            for (char step = 'B'; step <= 'M'; ++step) send(frame(QByteArray("I") + step + '0'), 22.5);
+            for (char step = 'B'; step <= 'M'; ++step) send(frame(QByteArray("I") + step + '0'), m_stepS);
+        return true;
+    }
+    if (key == "cold") {
+        m_initialised = !value.toBool();
+        return true;
+    }
+    if (key == "self_test_s") {
+        m_stepS = value.toDouble(22.5);
         return true;
     }
     return Simulator::setOption(key, value, error);
@@ -455,6 +584,7 @@ bool ShimadzuSimulator::setOption(const QString& key, const QJsonValue& value, Q
 void ShimadzuSimulator::sendNext() {
     if (m_script.empty()) {
         m_waitAck = false;
+        m_streaming = false;
         return;
     }
     Item it = m_script.front();
@@ -472,8 +602,20 @@ void ShimadzuSimulator::reply(const QVector<QByteArray>& frames, double firstDel
 
 void ShimadzuSimulator::onBytes(const QByteArray& bytes) {
     for (const Token& t : m_parser.feed(bytes)) {
+        if (m_hung) continue;   // as the real instrument after Y before initialisation: silent until power-off
+        const bool afterEsc = m_esc;
+        m_esc = t.type == Token::Esc;
         switch (t.type) {
-        case Token::Enq: send(QByteArray(1, ACK), 0.007); break;
+        case Token::Eot:
+            if (afterEsc) send(QByteArray(1, m_initialised ? ACK : NAK), 0.01);   // ESC EOT probe (seen)
+            break;
+        case Token::Enq:
+            if (afterEsc && m_streaming) {   // Stop: ESC ENQ instead of ACK to a data frame (seen)
+                m_script.clear();
+                m_waitAck = m_streaming = false;
+            }
+            send(QByteArray(1, ACK), 0.007);
+            break;
         case Token::Ack:
             if (m_waitAck) sendNext();
             break;
@@ -481,7 +623,7 @@ void ShimadzuSimulator::onBytes(const QByteArray& bytes) {
             send(QByteArray(1, ACK), 0.01);
             handle(t.payload);
             break;
-        default: break;   // ESC, bad frames: ignored (what the instrument does is unknown)
+        default: break;   // ESC, bad frames
         }
     }
 }
@@ -493,6 +635,24 @@ void ShimadzuSimulator::handle(const QByteArray& p) {
         sendNext();
     };
     auto value = [&](double nm) { return signed24Hex(qint32(std::lround((absorbanceAt(nm) + noise(m_rng)) * 65536))); };
+    if (!m_initialised) {   // seen before Photometer On: C, A (echo), B, I; Y hangs the instrument
+        if (p == "C") return reply({"C1"}, 0.01);
+        if (p.startsWith('A')) return reply({p}, 0.02);
+        if (p == "B") return reply({"B1"}, 0.01);
+        if (p == "I") {   // answers without ENQ, ACKed by the PC
+            send(frame("IA0"), 0.8);
+            send(frame("I@Rev.A(7D 4F)"), 2.2);
+            for (char step = 'B'; step <= 'M'; ++step) send(frame(QByteArray("I") + step + '0'), m_stepS);
+            m_initialised = true;
+            return;
+        }
+        if (p == "Y" || p == "Z") {
+            m_hung = true;
+            return;
+        }
+        return;
+    }
+    if (p == "C") return reply({"C1"}, 0.01);
     if (p == "Y") return reply({"Y1"}, 0.01);
     if (p == "Z") return reply({"Z1"}, 0.01);
     if (p == "?") return reply({"?0"}, 0.04);
@@ -500,7 +660,7 @@ void ShimadzuSimulator::handle(const QByteArray& p) {
     if (p == "U") return reply({"U4000"}, 0.015);
     if (p == "R") return reply({"R" + value(m_wl / 10.0)}, 0.06);
     if (p == "W") return reply({"W" + QByteArray::number(m_wl, 16).rightJustified(4, '0').toUpper()}, 0.07);
-    if (p == "S5") return done(3.5);
+    if (p.size() == 2 && p[0] == 'S') return done(p == "S5" ? 3.5 : 0.4);
     if (p == "X") return done(2.4);
     if (p.startsWith('W') && p.size() == 5) {
         const int to = p.mid(1).toInt(nullptr, 16);
@@ -509,10 +669,15 @@ void ShimadzuSimulator::handle(const QByteArray& p) {
         return done(t);
     }
     if (p.startsWith('L') && p.size() == 10) {
-        const int a = p.mid(1, 4).toInt(nullptr, 16), b = p.mid(5, 4).toInt(nullptr, 16);
+        static const int tenthsPer[] = {0, 0, 1, 2, 5, 10, 20};   // 0.05 nm: two points per 0.1 nm
+        const int a = p.mid(1, 4).toInt(nullptr, 16), b = p.mid(5, 4).toInt(nullptr, 16), code = p[9] - '0';
         QVector<QByteArray> frames;
-        for (int w = a; w >= b; w -= 5) frames.append("L" + value(w / 10.0));
+        if (code == 1)
+            for (int w2 = a * 2; w2 >= b * 2; --w2) frames.append("L" + value(w2 / 20.0));
+        else
+            for (int w = a; w >= b; w -= tenthsPer[code]) frames.append("L" + value(w / 10.0));
         m_wl = b;
+        m_streaming = true;
         return reply(frames, 0.55, 0.0381);
     }
     if (p.startsWith('M') && p.size() == 9) {
@@ -525,7 +690,7 @@ void ShimadzuSimulator::handle(const QByteArray& p) {
         m_wl = a;
         return sendNext();
     }
-    done(0.01);   // J1, V2, H0e10, K206c, (0, #01, &0 and anything else: just EOT
+    done(0.01);   // J1..J4, V1, V2, H0e10, K206c, (0, #01, &0: ACK and EOT
 }
 
 }  // namespace uvvis

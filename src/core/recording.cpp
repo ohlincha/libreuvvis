@@ -174,7 +174,8 @@ static QJsonObject analyzeShimadzu(const QVector<RecordedChunk>& chunks, QVector
         if (!inScan) return;
         inScan = false;
         const int n = cur.y.size();
-        for (int i = 0; i < n; ++i) cur.x.append(n > 1 ? start + (end - start) * i / (n - 1) : start);
+        const double step = cur.meta["step_nm"].toDouble(0);   // from the L command's interval digit
+        for (int i = 0; i < n; ++i) cur.x.append(step > 0 ? start - step * i : n > 1 ? start + (end - start) * i / (n - 1) : start);
         if (scans) scans->append(cur);
     };
     for (const auto& c : chunks) {
@@ -184,6 +185,7 @@ static QJsonObject analyzeShimadzu(const QVector<RecordedChunk>& chunks, QVector
             case Token::Ack: acks[k]++; break;
             case Token::Enq: enq[k]++; break;
             case Token::Esc: esc++; break;
+            case Token::Nak: break;
             case Token::Eot:
                 eot[k]++;
                 if (!c.fromPc) closeScan();
@@ -210,6 +212,7 @@ static QJsonObject analyzeShimadzu(const QVector<RecordedChunk>& chunks, QVector
                         cur.ordinate = kAbs;
                         cur.meta["start_nm"] = start;
                         cur.meta["end_nm"] = end;
+                        cur.meta["step_nm"] = intervals().value(t.payload[9] - '1', 0.0);
                         cur.meta["t"] = c.t;
                     }
                 } else {

@@ -2,8 +2,10 @@
 
 What the vendor program and a Shimadzu **UV-2101PC** UV/Vis spectrophotometer say to each other over RS-232. It was
 worked out from one session (30 November 2026, 8 min 42 s) recorded on the instrument PC with Tick (the LibreTap
-recorder for old Windows PCs), which records the vendor program's own serial calls and the screen. Nothing was sent
-to the instrument by anything other than the vendor program.
+recorder for old Windows PCs), which records the vendor program's own serial calls and the screen, and from two
+passive-tap recordings on 1 December 2026 (a cold Photometer On, 9 min; and 55 min with 31 marked operator actions:
+scans at every speed and interval, every slit, auto zero, baseline, stop, ordinates, go to, lamp status). Section 12
+has what the second day added; it overrides the older sections where they differ.
 
 The instrument was earlier thought to be a standalone UV-2100; the vendor program's window title says
 `UV-2101PC - Rev.A(7D 4F)`: the PC-controlled model. The vendor program is a 16-bit DOS program (running under
@@ -18,9 +20,8 @@ or the vendor's saved files and has not been confirmed by trying it. LibreUVVis 
 - RS-232 on COM1: **9600 baud, 7 data bits, odd parity, 1 stop bit**, RTS on, DTR on, no flow control (from the
   vendor program's own `SetCommState` call).
 - Received bytes may carry the parity bit in bit 7; strip it.
-- A plain passive tap on DB-9 pins 2/3/5 heard nothing at all on this instrument (no bytes at any baud rate): the
-  cable is a model-specific Shimadzu part and its pinout is probably not the standard one. Recording on the PC
-  (Tick) worked.
+- A passive tap on pins 2/3/5 works between the PC and the PC end of Shimadzu's cable 220-92134-01 (seen
+  2026-12-01, both directions). The tap on 2026-11-30 heard nothing; where it sat that day is the likely reason.
 
 ## 2. Framing (seen, 586 of 586 frames)
 
@@ -88,11 +89,11 @@ order the screen lists them (the mapping letter → step is inferred from that o
 | `IL0` | D2 maximum position |
 | `IM0` | wavelength origin search |
 
-Right after `IM0` the PC sends the handshake, then its setup:
+Right after `IM0` the PC reads the lamp state, then sends its setup:
 
 ```
-Y  -> Y1           handshake
-Z  -> Z1
+Y  -> Y1           WI lamp state (section 12; not a handshake)
+Z  -> Z1           D2 lamp state
 V2                 (no answer)          meaning unknown
 J1                 (no answer)          meaning unknown; sent before every action
 S5                 (EOT after 3.5 s)    inferred: slit 1.0 nm (section 6)
@@ -120,7 +121,7 @@ then the idle loop.
 | 6 | `W` | `W` + 4 hex | current wavelength; seen |
 | 6 | `V` | `V2` | unknown |
 | 2 | `W1f40` | – (EOT when there) | go to 800.0 nm; seen |
-| 1 | `Y`, `Z` | `Y1`, `Z1` | handshake |
+| 1 | `Y`, `Z` | `Y1`, `Z1` | WI and D2 lamp state (section 12) |
 | 1 | `V2` | – | unknown |
 | 1 | `S5`, `H0e10`, `K206c`, `(0`, `#01`, `&0` | – | setup (section 6) |
 | 1 | `L1F400FA04` | `L` frames | **sample scan 800.0 → 400.0 nm** (section 7) |
@@ -190,7 +191,7 @@ Little-endian. Seen in all eight; meanings of the starred fields inferred:
 
 | offset | type | value | meaning |
 |---|---|---|---|
-| 0x00 | uint16 ×4 | 1, 2, 1 or 2, 5 | unknown (word 3 was 1 in 2026, 2 in 2007) |
+| 0x00 | uint16 ×4 | 1, 2, 1–4, 5 | 1; ordinate (2 Abs, section 12); scan speed 1–4; 5 (slit S5?) |
 | 0x0A | float32 | 800.0 | start wavelength (nm) |
 | 0x0E | float32 | 400.0 / 225.0 | end wavelength (nm) |
 | 0x12 | float32 | 2.5 | ordinate scale top* |
@@ -206,16 +207,58 @@ File size = 0x78 + 4·n exactly. The interval is not stored: (start − end)/(n 
 
 ## 10. Not known yet
 
-- A **stop** command during a scan.
-- Commands for **slit** (other than `S5`), **scan speed**, **sampling interval** and **ordinate mode**; what
-  `(0`, `#01`, `&0`, `V2`, `J1` and the `4` in `L…4` mean.
+- What `(0`, `#01`, `&0`, `U4000`, `S8`/`S9` ("(02)", "(05)") and `P0`, `G0`, `%0` (Energy mode) mean.
 - Whether `?` ever answers anything but `?0` (busy, error).
 - What the instrument does with a bad checksum (NAK? silence?).
-- The lamp and photometer on/off commands (System Utilities has WI/D2 lamp check boxes). **Never send lamp or
-  photometer commands**; LibreUVVis has none.
+- Lamp commands are now known (section 12) but **LibreUVVis never switches a lamp**; it only reads their state.
 
 ## 11. Safety
 
-The instrument has a deuterium (UV) lamp. LibreUVVis sends only the payloads listed in section 5, with wavelengths
-only in the seen forms (`W` lower case, `L…4` and `M…` upper case, 190.0–900.0 nm, scans downward), and nothing
-until the operator has agreed.
+The instrument has a deuterium (UV) lamp. LibreUVVis sends only payloads the vendor program was seen to send
+(`shimadzu::checkPayload`): the queries, `C`, the Photometer On frames, `J1`–`J4`, `S0`–`S7`, `V1`/`V2`, `X`, `U`,
+the instrument-parameter block as seen, `W`/`L…[1-6]`/`M…` with wavelengths 190.0–900.0 nm (scans downward), and
+nothing until the operator has agreed. Never: `Y0`/`Y1`/`Z0`/`Z1` (lamps), `V3` and `P0 G0 %0` (Energy mode, which
+switches D2 off), `S8`/`S9`. `Y` and `Z` (lamp state queries) only after the photometer is initialised: **`Y` sent
+to an uninitialised instrument hangs it until it is switched off** (seen twice, 2026-12-01).
+
+## 12. What 1 December 2026 added (tap, both directions; V = seen for a marked operator action)
+
+**Control bytes.** NAK = 0x15 also occurs (below). The instrument answers a set without an action with `ACK EOT`
+in one packet; with an action (move, slit, lamp, auto zero) the `EOT` comes when it is done. (V)
+
+**Connect.** (V)
+```
+cold (photometer off):   PC ESC EOT -> NAK;  C -> C1 (sent twice);  AHello Out There! -> the same echoed;
+                         B -> B1;  I -> ACK, then without ENQ: IA0 (+0.8 s), I@Rev.A(7D 4F) (+3 s), IB0 .. IM0
+                         over about 4.5 min (section 4);  then Y, Z;  then the settings block
+warm (initialised):      PC ESC EOT -> ACK;  C -> C1;  Y -> Y1;  Z -> Z0 or Z1;  then idle polling
+```
+The vendor program sends nothing before Photometer On, nothing for Photometer Off, and a bare `ESC` when it exits.
+For the first seconds after power-on the instrument does not ACK an ENQ.
+
+**Lamps.** `Y`/`Z` are **not** a handshake: `Y` = WI (tungsten) lamp state, `Y0`/`Y1` off/on; `Z` = D2 lamp,
+`Z0`/`Z1` off/on (`Z1`: EOT after 5.0 s, ignition). Once D2 reported off about 40 s after `Z1` with no `Z0` sent. (V)
+
+**Settings block** (sent on every OK in Spectrum Parameters): `V2`, `J1`, `S5`, `W1f40`, then `W`, `V`, `J1`; on a
+later OK also `H0e10`, `K206c`, `(0`, `#01`, `&0`, then `W`, `V`, `J1`. (V)
+- `V<n>` ordinate: `V1` %T (also %R: identical on the wire), `V2` Abs, `V3` Energy (followed by `P0`, `G0`, `Z0`,
+  `Y1`, `%0`; `Z0` switches D2 off). With `V1` the values are T as a fraction × 65536. (V)
+- `J<n>` scan speed: `J1` fast, `J2` medium, `J3` slow, `J4` very slow (all four seen). (V)
+- `S<n>` slit: `S0`..`S9` = 0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0, 5.0, "(02)", "(05)" nm (all ten; EOT after
+  0.4–3.5 s). (V)
+- `W<4 hex>`: go to; written lower case (`W1f40`) and upper case (`W1388`) by the vendor program. (V)
+
+**Scan.** `ESC ENQ J<speed>`, then `L <start 4 hex> <end 4 hex> <interval digit>`: interval `1`..`6` = 0.05, 0.1,
+0.2, 0.5, 1.0, 2.0 nm (all six; exact point counts, e.g. 201/101/51/21/11/6 for 10 nm). n = (start − end)/interval
++ 1. The vendor's "Auto" interval picks one from the range (0.5 nm for 400 nm). Afterwards `W<start>`. (V)
+
+**Stop.** The PC answers a data frame with `ESC ENQ` instead of `ACK`; the instrument ACKs and the stream stops; the
+PC sends `W<start>` (EOT after 2.6 s). The vendor program saved the stopped scan with all 801 points; only 153 came
+from the instrument. (V)
+
+**Baseline.** `ESC ENQ J1`, then `M<start><end>`: `M` progress frames 1.6 nm apart every 0.233 s, EOT, then
+`U` -> `U4000`. Scans afterwards come out corrected in the instrument (sloped 0.009–0.028 A became flat). (V)
+
+**.SPC.** Word at 0x02 = ordinate (2 Abs, 1 %T, 4 %R, 3 Energy), word at 0x04 = speed 1–4, word at 0x06 = 5 in all
+files (slit S5?). Abs files hold wire/65536 exactly; %T/%R/Energy files hold wire/65536 × 100. Energy files have 8
+zero bytes inserted at 0x64: time at 0x6C, count at 0x7E, data at 0x80 (file size − 4·count works for both). (V)

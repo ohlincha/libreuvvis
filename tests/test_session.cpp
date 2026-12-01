@@ -52,7 +52,7 @@ private slots:
         QVERIFY2(s.state()["last_ok"].toBool(), qPrintable(s.state()["last_error"].toString()));
         r = s.handle({{"cmd", "spectrum"}, {"ordinate", "%T"}});
         QVERIFY(r["ok"].toBool());
-        QCOMPARE(r["spectrum"].toObject()["points"].toInt(), 201);
+        QCOMPARE(r["spectrum"].toObject()["points"].toInt(), 101);   // the session's default data interval, 1 nm
         QCOMPARE(r["spectrum"].toObject()["ordinate"].toString(), QStringLiteral("%T"));
         r = s.handle({{"cmd", "save"}, {"path", dir.filePath("x.jdx")}});
         QVERIFY(r["ok"].toBool());
@@ -67,10 +67,14 @@ private slots:
         QVERIFY(out > 10 && in > 10);
         QVERIFY(QFile::exists(r["log_file"].toString()));
         QVERIFY(r["log_file"].toString().contains("uv2101pc-sim"));
-        // not on this instrument
-        r = s.handle({{"cmd", "set"}, {"start", 800}, {"end", 400}, {"slit", 2}});
+        // settable on the UV-2101PC since 2026-12-01: slit, interval, speed; only its own values
+        r = s.handle({{"cmd", "set"}, {"start", 800}, {"end", 400}, {"slit", 2}, {"speed", "slow"}});
         QVERIFY(r["ok"].toBool());
-        QCOMPARE(r["not_settable_on_this_instrument"].toArray().first().toString(), QStringLiteral("slit"));
+        QVERIFY(!r.contains("not_settable_on_this_instrument"));
+        QVERIFY(!s.handle({{"cmd", "set"}, {"slit", 1.5}})["ok"].toBool());
+        r = s.handle({{"cmd", "set"}, {"integration", 1}});
+        QCOMPARE(r["not_settable_on_this_instrument"].toArray().first().toString(), QStringLiteral("integration"));
+        s.handle({{"cmd", "set"}, {"integration", QJsonValue()}});
         QVERIFY(!s.handle({{"cmd", "set"}, {"start", 400}, {"end", 800}})["ok"].toBool());
         QVERIFY(s.handle({{"cmd", "disconnect"}})["ok"].toBool());
         QVERIFY(!s.isConnected());
@@ -141,7 +145,7 @@ private slots:
                                 "800", "--end", "780", "--out", dir.filePath("a.csv")}, 60000, &rc);
         QCOMPARE(rc, 0);
         QVERIFY(r["saved"].toObject()["ok"].toBool());
-        QCOMPARE(r["saved"].toObject()["points"].toInt(), 41);
+        QCOMPARE(r["saved"].toObject()["points"].toInt(), 21);
         r = runCli({"connect", "--instrument", "uv2101pc", "--port", "/dev/does-not-exist"}, 20000, &rc);
         QCOMPARE(rc, 1);
         QVERIFY(r["error"].toString().contains("yes=true"));
@@ -166,9 +170,9 @@ private slots:
         QVERIFY(s.isConnected());   // the same session
         r = runCli({"--server", name, "scan", "--start", "800", "--end", "790"});
         QVERIFY2(r["ok"].toBool(), qPrintable(QJsonDocument(r).toJson()));
-        QCOMPARE(s.spectrum().size(), 21);
+        QCOMPARE(s.spectrum().size(), 11);
         r = runCli({"--server", name, "state"});
-        QCOMPARE(r["state"].toObject()["spectrum"].toObject()["points"].toInt(), 21);
+        QCOMPARE(r["state"].toObject()["spectrum"].toObject()["points"].toInt(), 11);
         r = runCli({"--server", name, "log", "--tail", "3"});
         QCOMPARE(r["entries"].toArray().size(), 3);
         // an agent can't connect a real port behind the operator's back: the GUI asks; here nobody approves
@@ -204,7 +208,7 @@ private slots:
         QVERIFY(s.handle({{"cmd", "scan"}, {"start", 800}, {"end", 790}})["ok"].toBool());
         QVERIFY(waitJob(s, 30000));
         QVERIFY2(s.state()["last_ok"].toBool(), qPrintable(s.state()["last_error"].toString()));
-        QCOMPARE(s.spectrum().size(), 21);
+        QCOMPARE(s.spectrum().size(), 11);
         s.handle({{"cmd", "disconnect"}});
         sim.kill();
         sim.waitForFinished();

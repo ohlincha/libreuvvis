@@ -100,6 +100,7 @@ private:
     QPushButton *m_customChip = nullptr, *m_newBlank = nullptr, *m_autoZero = nullptr, *m_ratioChip = nullptr;
     QFrame* m_params = nullptr;
     QDoubleSpinBox *m_start = nullptr, *m_end = nullptr, *m_step = nullptr, *m_slit = nullptr, *m_resp = nullptr;
+    QComboBox* m_speed = nullptr;
     QLabel* m_paramNote = nullptr;
     QList<QPushButton*> m_modeButtons;
     QFrame* m_prompt = nullptr;

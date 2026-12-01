@@ -44,6 +44,33 @@ private slots:
         QVERIFY(!parseShimadzuSpc(b, &s, &e));
     }
 
+    // the vendor's %T and Energy files (layout seen 2026-12-01): ordinate word at 2; Energy has 8 more header bytes
+    void spcOrdinates() {
+        QFile f(TEST_DATA "/synthetic.SPC");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray abs = f.readAll();
+        Spectrum s;
+        QString e;
+        QByteArray t = abs;
+        qToLittleEndian<quint16>(1, reinterpret_cast<uchar*>(t.data()) + 2);
+        QVERIFY2(parseShimadzuSpc(t, &s, &e), qPrintable(e));
+        QCOMPARE(s.ordinate, kPercentT);
+        QCOMPARE(s.size(), 21);
+        QByteArray en = abs;
+        qToLittleEndian<quint16>(3, reinterpret_cast<uchar*>(en.data()) + 2);
+        en.insert(0x64, QByteArray(8, '\0'));
+        // (0x76 now holds part of the date string: 12082 = "2/" in the real file, not a count)
+        QVERIFY2(parseShimadzuSpc(en, &s, &e), qPrintable(e));
+        QCOMPARE(s.ordinate, QStringLiteral("energy"));
+        QCOMPARE(s.size(), 21);
+        QVERIFY(std::abs(s.y[20] - 0.3) < 1e-6);
+        QCOMPARE(s.time, QDateTime(QDate(2026, 1, 2), QTime(9, 15, 7)));
+        QCOMPARE(s.meta["speed"].toString(), QStringLiteral("fast"));
+        QByteArray bad = abs;
+        qToLittleEndian<quint16>(9, reinterpret_cast<uchar*>(bad.data()) + 2);
+        QVERIFY(!parseShimadzuSpc(bad, &s, &e));
+    }
+
     void csvRoundTrip() {
         QTemporaryDir d;
         Spectrum s;

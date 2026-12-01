@@ -6,7 +6,7 @@ software over their RS-232 ports:
 | Instrument | Protocol | Driver |
 |---|---|---|
 | PerkinElmer **Lambda 750** UV/Vis/NIR (very likely also the Lambda 900, whose firmware it shares) | [protocols/perkinelmer-lambda-750.md](protocols/perkinelmer-lambda-750.md) | status, scan (start, end, data interval, UV/Vis slit, response time), background and absorbance, auto zero (0 %T), go to wavelength, stop |
-| Shimadzu **UV-2101PC** | [protocols/shimadzu-uv-2101pc.md](protocols/shimadzu-uv-2101pc.md) | status, scan (start, end), the instrument's baseline, auto zero, go to wavelength; reads the vendor's `.SPC` files |
+| Shimadzu **UV-2101PC** | [protocols/shimadzu-uv-2101pc.md](protocols/shimadzu-uv-2101pc.md) | status, Photometer On if needed, scan (start, end, data interval, slit, speed), stop, the instrument's baseline, auto zero, go to wavelength, lamp state (read only); reads the vendor's `.SPC` files (Abs, %T, %R, Energy) |
 
 > **Untested on real hardware.** The protocols were worked out by listening to the vendor software (a passive
 > serial tap and [LibreTap](https://github.com/ohlincha/libretap)'s Tick recorder on the instrument PCs); the drivers
@@ -18,7 +18,8 @@ software over their RS-232 ports:
 - LibreUVVis sends **only command forms the vendor software was seen to send**, with parameters inside the seen
   forms. Every outgoing command is checked against an allowlist right before it is written; anything else is refused
   and logged.
-- **No lamp commands**, no raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,
+- **No lamp commands**: lamps are never switched (the UV-2101PC's lamp state is only read, and only after its
+  photometer is initialised, because the query hangs an uninitialised one). No Energy mode (it switches D2 off). No raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,
   detector, filter, gain or attenuator tables.
 - The program **asks the operator before the first byte** goes to an instrument (headless use needs an explicit
   `yes`). **Dry run** shows what would be sent, with a simulator answering. If the connection drops during a time
@@ -85,7 +86,7 @@ To give a lab its list without typing it on each PC, put an `operators.txt` (one
 next to that settings file.
 
 What is not known yet (per instrument) is listed in the program (`LibreUVVisCLI instruments`) and in the protocol
-files: e.g. the UV-2101PC's slit, speed and stop commands.
+files.
 
 ## Install
 
