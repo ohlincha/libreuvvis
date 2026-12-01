@@ -5,6 +5,9 @@
 //   LibreUVVisCLI serve [--name NAME] [--log-dir DIR]         a headless session for agents
 // See AGENTS.md.
 #include "core/api.h"
+#include "core/lambda.h"
+#include "core/shimadzu.h"
+#include "core/trafficlog.h"
 #include "core/driver.h"
 #include "core/recording.h"
 #include "core/session.h"
@@ -15,7 +18,9 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
+#include <QDateTime>
 #include <QJsonDocument>
+#include <QSerialPort>
 #include <QSocketNotifier>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -58,6 +63,9 @@ UNTESTED ON REAL HARDWARE. Output: one JSON object per line.
                                parsers and the allowlist; lists the scans in it
   serve [--name N] [--log-dir D] [--time-scale X] [--settings FILE] [--data-root DIR]
                                a headless session on a local socket (as the GUI has)
+  emulate --instrument K --port COM3|/dev/ttyUSB0|pty [--cold] [--sample] [--log FILE]
+                               play the instrument for its vendor program (null-modem cable, or a pty for Wine);
+                               prints every command it sends, known=false for ones LibreUVVis does not know yet
   simulate --instrument K [--time-scale X]
                                (Linux/macOS) a simulated instrument behind a pseudo-terminal; prints its path
 
@@ -316,6 +324,152 @@ static int simulatePty(const QJsonObject& a) {
 }
 #endif
 
+// emulate: this computer plays the instrument, so the vendor program can be driven through every menu without the
+// instrument. Every command the PC sends is printed (one JSON line each) and flagged when it is not yet known
+// (not in the driver's allowlist). Unknown commands get the instrument's plain answer (UV-2101PC: ACK, then EOT).
+// --port COM3|/dev/ttyUSB0: a real port (null-modem cable to the PC running the vendor program);
+// --port pty (Linux/macOS): a pseudo-terminal, e.g. for the vendor program under Wine.
+namespace {
+struct Emulator {
+    QString kind;
+    std::unique_ptr<Simulator> sim;
+    std::unique_ptr<Driver> drv;
+    shimadzu::Parser parser;
+    QByteArray line;                      // Lambda: partial line
+    TrafficLog log;
+    QSet<QByteArray> unknown;
+    int dataFrames = 0;                   // frames streamed since the last command (printed as a count)
+    QByteArray lastCmd;
+    QElapsedTimer clock;
+
+    void command(const QByteArray& c) {
+        flushData();
+        QString why;
+        const bool known = drv->checkCommand(c, &why);
+        QJsonObject o{{"t", clock.elapsed() / 1000.0}, {"pc", QString::fromLatin1(c)}, {"known", known}};
+        if (!known) {
+            o["why"] = why;
+            if (!unknown.contains(c)) o["new"] = true;
+            unknown.insert(c);
+        }
+        print(o);
+        lastCmd = c;
+    }
+    void flushData() {
+        if (dataFrames > 1) print({{"t", clock.elapsed() / 1000.0}, {"instrument_frames", dataFrames},
+                                   {"after", QString::fromLatin1(lastCmd)}});
+        dataFrames = 0;
+    }
+    void fromPc(const QByteArray& b) {
+        log.data("in", b);   // "in" = from the vendor PC, as seen by the instrument
+        sim->feed(b);
+        if (kind == "uv2101pc") {
+            for (const shimadzu::Token& t : parser.feed(b)) {
+                if (t.type == shimadzu::Token::Frame) command(t.payload);
+                else if (t.type == shimadzu::Token::BadFrame) print({{"pc_bad_frame", QString::fromLatin1(t.payload)}});
+                else if (t.type == shimadzu::Token::Esc) { /* ESC EOT / ESC ENQ / ESC J..: shown by the next token */ }
+            }
+            if (b.contains("\x1b\x04")) print({{"t", clock.elapsed() / 1000.0}, {"pc", "ESC EOT (link check)"}, {"known", true}});
+            // ESC ENQ also starts commands sent with ESC (J1..J4); it is a Stop only while a scan streams
+            if (b.contains("\x1b\x05") && dataFrames > 0 && (lastCmd.startsWith('L') || lastCmd.startsWith('M')))
+                print({{"t", clock.elapsed() / 1000.0}, {"pc", "ESC ENQ (stop)"}, {"after_frames", dataFrames}, {"known", true}});
+        } else {
+            line += b;
+            int nl;
+            while ((nl = line.indexOf('\n')) >= 0) {
+                QByteArray l = line.left(nl).trimmed();
+                line.remove(0, nl + 1);
+                if (!l.isEmpty()) command(l);
+            }
+        }
+    }
+    void toPc(const QByteArray& b) {
+        log.data("out", b);
+        dataFrames += int(b.count(kind == "uv2101pc" ? '\0' : '\n'));
+    }
+};
+}  // namespace
+
+static int emulate(const QJsonObject& a) {
+    Emulator em;
+    em.kind = normalizeKind(a["instrument"].toString());
+    em.sim = makeSimulator(em.kind);
+    em.drv = makeDriver(em.kind);
+    if (!em.sim || !em.drv) return fail("--instrument lambda750|uv2101pc", 2);
+    const QString port = a["port"].toString();
+    if (port.isEmpty()) return fail("--port COM3|/dev/ttyUSB0|pty", 2);
+    for (const QString& k : {QStringLiteral("cold"), QStringLiteral("sample"), QStringLiteral("self_test_s")})
+        if (a.contains(k)) {
+            QString e;
+            if (!em.sim->setOption(k, a[k], &e)) return fail(e);
+        }
+    em.sim->setTimeScale(a["time_scale"].toDouble(1));
+    QString logPath = a["log"].toString();
+    if (logPath.isEmpty())
+        logPath = QDir::current().filePath("emulate-" + em.kind + "-" +
+                                           QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".jsonl");
+    QString e;
+    if (!em.log.setFile(logPath, &e)) return fail(e);
+    em.clock.start();
+    Emulator* ep = &em;
+    QTimer t;
+    const SerialSettings ss = em.drv->serialSettings();
+    std::unique_ptr<QSerialPort> sp;
+    std::function<void(const QByteArray&)> write;
+#ifdef Q_OS_UNIX
+    std::unique_ptr<QSocketNotifier> notifier;
+    int master = -1;
+    if (port == "pty") {
+        master = posix_openpt(O_RDWR | O_NOCTTY);
+        if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) return fail("no pseudo-terminal");
+        const int keep = ::open(ptsname(master), O_RDWR | O_NOCTTY);
+        termios tio;
+        if (keep >= 0 && tcgetattr(keep, &tio) == 0) {
+            cfmakeraw(&tio);
+            tcsetattr(keep, TCSANOW, &tio);
+        }
+        fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
+        e = QString::fromLocal8Bit(ptsname(master));
+        notifier = std::make_unique<QSocketNotifier>(master, QSocketNotifier::Read);
+        QObject::connect(notifier.get(), &QSocketNotifier::activated, [ep, master] {
+            char buf[4096];
+            const ssize_t r = ::read(master, buf, sizeof buf);
+            if (r > 0) ep->fromPc(QByteArray(buf, int(r)));
+        });
+        write = [master](const QByteArray& b) { ssize_t w = ::write(master, b.constData(), size_t(b.size())); Q_UNUSED(w); };
+    }
+#endif
+    if (!write) {
+        sp = std::make_unique<QSerialPort>();
+        sp->setPortName(port);
+        sp->setBaudRate(ss.baud);
+        sp->setDataBits(ss.dataBits == 7 ? QSerialPort::Data7 : QSerialPort::Data8);
+        sp->setParity(ss.parity == 'O' ? QSerialPort::OddParity : ss.parity == 'E' ? QSerialPort::EvenParity : QSerialPort::NoParity);
+        sp->setStopBits(ss.stopBits == 2 ? QSerialPort::TwoStop : QSerialPort::OneStop);
+        sp->setFlowControl(QSerialPort::NoFlowControl);
+        if (!sp->open(QIODevice::ReadWrite)) return fail("can't open " + port + ": " + sp->errorString());
+        sp->setRequestToSend(true);
+        sp->setDataTerminalReady(true);
+        QSerialPort* p = sp.get();
+        QObject::connect(p, &QSerialPort::readyRead, [ep, p] { ep->fromPc(p->readAll()); });
+        write = [p](const QByteArray& b) { p->write(b); };
+        e = port;
+    }
+    QObject::connect(&t, &QTimer::timeout, [ep, &write] {
+        const QByteArray b = ep->sim->takeDue();
+        if (!b.isEmpty()) {
+            write(b);
+            ep->toPc(b);
+        }
+    });
+    t.start(2);
+    em.log.note("emulating " + em.kind + " on " + e + " (" + ss.describe() + ")");
+    print({{"ok", true}, {"emulating", em.kind}, {"port", e}, {"serial", ss.describe()}, {"log", logPath},
+           {"note", "start the vendor program on this port (null-modem cable for a real port); every command it "
+                    "sends is printed; known=false marks commands LibreUVVis does not know yet. Ctrl+C ends."}});
+    return QCoreApplication::exec();
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName("LibreUVVis");
@@ -405,6 +559,7 @@ int main(int argc, char** argv) {
         return fail("simulate needs a pseudo-terminal (Linux/macOS); use --port sim instead");
 #endif
     }
+    if (cmd == "emulate") return emulate(args);
     if (cmd == "batch") {
         if (pos.isEmpty()) return fail("batch FILE|-", 2);
         return runBatch(pos[0], server, remote, args);
