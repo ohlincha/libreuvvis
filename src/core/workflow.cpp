@@ -110,6 +110,51 @@ bool parseWavelengths(const QString& text, QVector<double>* out) {
     return !out->isEmpty();
 }
 
+LineFit fitLine(const QVector<double>& c, const QVector<double>& a, bool throughZero) {
+    LineFit f;
+    QVector<double> x, y;
+    for (int i = 0; i < c.size() && i < a.size(); ++i)
+        if (std::isfinite(c[i]) && std::isfinite(a[i])) { x << c[i]; y << a[i]; }
+    f.n = int(x.size());
+    if (f.n < (throughZero ? 1 : 2)) return f;
+    double sx = 0, sy = 0;
+    for (int i = 0; i < f.n; ++i) { sx += x[i]; sy += y[i]; }
+    const double mx = sx / f.n, my = sy / f.n;
+    if (throughZero) {
+        double sxy = 0, sxx = 0;
+        for (int i = 0; i < f.n; ++i) { sxy += x[i] * y[i]; sxx += x[i] * x[i]; }
+        if (sxx <= 0) return f;
+        f.slope = sxy / sxx;
+        f.intercept = 0;
+    } else {
+        double sxy = 0, sxx = 0;
+        for (int i = 0; i < f.n; ++i) { sxy += (x[i] - mx) * (y[i] - my); sxx += (x[i] - mx) * (x[i] - mx); }
+        if (sxx <= 0) return f;
+        f.slope = sxy / sxx;
+        f.intercept = my - f.slope * mx;
+    }
+    double ssr = 0, sst = 0;
+    for (int i = 0; i < f.n; ++i) {
+        const double e = y[i] - (f.slope * x[i] + f.intercept);
+        ssr += e * e;
+        sst += (y[i] - my) * (y[i] - my);
+    }
+    f.r2 = sst > 0 ? 1 - ssr / sst : NAN;
+    f.ok = true;
+    return f;
+}
+
+double absorptivity(double slope, double pathCm, const QString& unit) {
+    if (!std::isfinite(slope) || pathCm <= 0) return NAN;
+    const QString u = unit.trimmed();
+    double toMolar = NAN;   // slope is A per <unit>; per mol/L multiply by this
+    if (u == "M") toMolar = 1;
+    else if (u == "mM") toMolar = 1e3;
+    else if (u == "uM" || u == QStringLiteral("µM")) toMolar = 1e6;
+    else if (u == "mg/L") return slope / pathCm;
+    return slope * toMolar / pathCm;
+}
+
 bool parseStartTime(const QString& text, const QDateTime& now, QDateTime* out) {
     const QString t = text.trimmed().toLower();
     if (t.isEmpty() || t == "now") {
@@ -285,6 +330,13 @@ QJsonObject Workflow::help() const {
         {"export_day", "[date=] : all of the day's spectra as one sheet (wavelength + one column each)"},
         {"settings", "[data_root=] [blank_max_age_min=] [autozero_each=] [nickname_lambda750=] [nickname_uv2101pc=]"},
         {"workflow", "the workflow state (also in state.workflow)"},
+        {"calib_set", "[nm=] [path_cm=1] [unit=mM|M|uM|mg/L] [through_zero=false] [by=reading|scan]: the calibration's set-up"},
+        {"calib_standard", "conc=<concentration> [name=]: measure a standard (asks for the blank first if needed)"},
+        {"calib_unknown", "[name=]: measure an unknown; its concentration comes from the calibration line"},
+        {"calib_use", "index=<standard> use=true|false: include or leave out a standard in the fit"},
+        {"calib_remove", "kind=standard|unknown index=: remove a point"},
+        {"calib_new", "start a new calibration (the old one stays saved)"},
+        {"calib_status", "the standards, the fit (slope, intercept, R², epsilon) and the unknowns"},
     };
 }
 
@@ -343,6 +395,7 @@ QJsonObject Workflow::state() const {
     o["last_measurement"] = m_lastMeasurement;
     if (!m_lastResultError.isEmpty()) o["last_error"] = m_lastResultError;
     o["series"] = seriesJson();
+    o["calibration"] = calibJson();
     o["queue"] = queueJson();
     QJsonObject nick;
     for (const QString& k : driverKinds()) nick[k] = m_settings.nickname(k);
@@ -363,7 +416,8 @@ bool Workflow::handle(const QJsonObject& r, QJsonObject* out) {
     else if (cmd == "sample" || cmd == "sample_set") {
         if (r.contains("name")) setSampleName(r["name"].toString());
         *out = ok({{"sample_name", m_sampleName}, {"next_name", state()["next_name"]}});
-    } else if (cmd == "series_start") *out = cmdSeriesStart(r);
+    } else if (cmd.startsWith("calib")) *out = cmdCalib(cmd, r);
+    else if (cmd == "series_start") *out = cmdSeriesStart(r);
     else if (cmd == "series_stop") *out = cmdSeriesStop();
     else if (cmd == "series_status" || cmd == "series") {
         QJsonObject s = seriesJson();
@@ -727,6 +781,176 @@ QJsonObject Workflow::cmdCancel() {
     if (m_series.waitingToStart) m_series.waitingToStart = false;
     emit changed();
     return ok({{"cancelled", had}});
+}
+
+// ---------------------------------------------------------------- calibration
+
+QJsonObject Workflow::calibJson() const {
+    const Calibration& c = m_cal;
+    auto pt = [&](const CalPoint& p, bool standard) {
+        QJsonObject o{{"name", p.name}, {"A", num(p.a)}, {"file", p.file}, {"time", p.time.toString(Qt::ISODate)}};
+        if (standard) {
+            o["conc"] = num(p.conc);
+            o["use"] = p.use;
+        } else {
+            o["conc"] = num(c.fit.ok && c.fit.slope != 0 ? (p.a - c.fit.intercept) / c.fit.slope : NAN);
+        }
+        return o;
+    };
+    QJsonArray st, un;
+    for (const CalPoint& p : c.standards) st.append(pt(p, true));
+    for (const CalPoint& p : c.unknowns) un.append(pt(p, false));
+    QJsonObject fit{{"ok", c.fit.ok}, {"n", c.fit.n}, {"slope", num(c.fit.slope)}, {"intercept", num(c.fit.intercept)},
+                    {"r2", num(c.fit.r2)}, {"absorptivity", num(absorptivity(c.fit.slope, c.pathCm, c.unit))},
+                    {"absorptivity_unit", c.unit == "mg/L" ? "L mg-1 cm-1" : "L mol-1 cm-1"}};
+    return {{"nm", num(c.nm)}, {"path_cm", c.pathCm}, {"unit", c.unit}, {"through_zero", c.throughZero},
+            {"by", c.scan ? "scan" : "reading"}, {"name", c.number}, {"file", c.file},
+            {"standards", st}, {"unknowns", un}, {"fit", fit}};
+}
+
+QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
+    Calibration& c = m_cal;
+    if (cmd == "calib_status" || cmd == "calibration" || cmd == "calib") return ok({{"calibration", calibJson()}});
+    if (cmd == "calib_set") {
+        if (r.contains("nm")) {
+            const double nm = r["nm"].isString() ? r["nm"].toString().toDouble() : r["nm"].toDouble(NAN);
+            if (!c.standards.isEmpty() && std::isfinite(c.nm) && std::abs(nm - c.nm) > 1e-9)
+                return err("the standards were measured at " + nmText(c.nm) + " nm: start a new calibration first");
+            c.nm = nm;
+        }
+        if (r.contains("path_cm")) c.pathCm = r["path_cm"].toDouble(1);
+        if (r.contains("unit")) c.unit = r["unit"].toString();
+        if (r.contains("through_zero")) c.throughZero = r["through_zero"].toBool();
+        if (r.contains("by")) c.scan = r["by"].toString() == "scan";
+        refitAndSaveCal();
+        emit changed();
+        return ok({{"calibration", calibJson()}});
+    }
+    if (cmd == "calib_new") {
+        Calibration fresh;
+        fresh.nm = c.nm;
+        fresh.pathCm = c.pathCm;
+        fresh.unit = c.unit;
+        fresh.throughZero = c.throughZero;
+        fresh.scan = c.scan;
+        c = fresh;
+        emit changed();
+        return ok({{"calibration", calibJson()}});
+    }
+    if (cmd == "calib_use" || cmd == "calib_remove") {
+        const bool standard = cmd == "calib_use" || r["kind"].toString("standard") == "standard";
+        QVector<CalPoint>& v = standard ? c.standards : c.unknowns;
+        const int i = r["index"].toInt(-1);
+        if (i < 0 || i >= v.size()) return err("index= 0 to " + QString::number(v.size() - 1));
+        if (cmd == "calib_use") v[i].use = r["use"].toBool(true);
+        else v.remove(i);
+        refitAndSaveCal();
+        emit changed();
+        return ok({{"calibration", calibJson()}});
+    }
+    if (cmd == "calib_standard" || cmd == "calib_unknown") {
+        if (!std::isfinite(c.nm)) return err("set the wavelength first (calib_set nm=)");
+        if (m_series.running) return err("a time series is running (series_stop first)");
+        if (m_queueRunning) return err("the queue is running");
+        const QString why = checkReady();
+        if (!why.isEmpty()) return err(why);
+        const bool standard = cmd == "calib_standard";
+        const double conc = r["conc"].isString() ? QString(r["conc"].toString()).replace(',', '.').toDouble()
+                                                  : r["conc"].toDouble(NAN);
+        if (standard && (!std::isfinite(conc) || conc < 0)) return err("conc=<concentration in " + c.unit + ">");
+        if (!standard && r.contains("name")) setSampleName(r["name"].toString());
+        QString name = standard ? r["name"].toString() : m_sampleName;
+        if (name.isEmpty())
+            name = QStringLiteral("std_%1%2").arg(QString::number(conc, 'g', 6), QString(c.unit).remove('/'));
+        return measureCalPoint(name, standard, conc, r["prompt"].toBool(true), r["blank"].toString());
+    }
+    return err("unknown calibration command " + cmd);
+}
+
+QJsonObject Workflow::measureCalPoint(const QString& name, bool standard, double conc, bool prompt,
+                                      const QString& blankName) {
+    const QVector<double> nms{m_cal.nm};
+    auto then = [this, name, standard, conc, nms] {
+        QString e;
+        auto end = [this, name, standard, conc](bool good, const QString& er) {
+            calPointDone(good, er, name, standard, conc);
+        };
+        const bool r = m_cal.scan ? startMeasure(name, "spectrum", end, &e) : startRead(nms, name, true, end, &e);
+        return r ? started(standard ? "calib_standard" : "calib_unknown", {{"name", name}}) : err(e);
+    };
+    const QString text = QStringLiteral("Blank done. Put %1 in the beam and press Enter.").arg(name);
+    return withBlank(m_cal.scan ? blankReason() : readBlankReason(nms), name, prompt, blankName, then, text);
+}
+
+void Workflow::calPointDone(bool good, const QString& error, const QString& name, bool standard, double conc) {
+    if (!good) {
+        m_lastResultError = error;
+        emit changed();
+        return;
+    }
+    CalPoint p;
+    p.name = name;
+    p.conc = conc;
+    p.time = now();
+    if (m_cal.scan) {   // the saved name (name_NNN), as in the day log
+        p.a = valueAt(m_lastSpectrum, m_cal.nm);
+        if (!m_lastSpectrum.title.isEmpty()) p.name = m_lastSpectrum.title;
+        p.file = p.name + ".csv";
+    } else {
+        p.a = m_lastValues.value(0, NAN);
+        p.file = m_lastMeasurement["file"].toString();
+        if (!m_lastMeasurement["name"].toString().isEmpty()) p.name = m_lastMeasurement["name"].toString();
+    }
+    (standard ? m_cal.standards : m_cal.unknowns).append(p);
+    refitAndSaveCal();
+    emit changed();
+}
+
+// Fits the standards in use and rewrites the calibration's CSV (made in the day folder with the first point).
+void Workflow::refitAndSaveCal() {
+    Calibration& c = m_cal;
+    QVector<double> x, y;
+    for (const CalPoint& p : c.standards)
+        if (p.use) {
+            x << p.conc;
+            y << p.a;
+        }
+    c.fit = fitLine(x, y, c.throughZero);
+    if (c.standards.isEmpty() && c.unknowns.isEmpty()) return;
+    QString e;
+    if (c.file.isEmpty()) {
+        DataStore::Saved saved;
+        if (!m_store.reserve(currentFolder(), "calibration", "_calibration.csv", &saved, &e)) return;
+        c.number = saved.name;
+        c.file = saved.files.first();
+        QJsonObject row = logRow("calibration", c.number, QFileInfo(c.file).fileName());
+        row["note"] = QStringLiteral("A at %1 nm against concentration (%2)").arg(nmText(c.nm), c.unit);
+        writeLog(row, &e);
+    }
+    QFile f(c.file);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+    const double eps = absorptivity(c.fit.slope, c.pathCm, c.unit);
+    QString t = "# LibreUVVis " LIBREUVVIS_VERSION " calibration " + c.number +
+                " (Beer-Lambert: A = slope * c + intercept)\n";
+    t += "# instrument: " + m_session->kind() + " (" + m_settings.nickname(m_session->kind()) +
+         "), operator: " + m_settings.currentOperator() + "\n";
+    t += QStringLiteral("# wavelength_nm: %1, path_cm: %2, unit: %3, through_zero: %4, by: %5\n")
+             .arg(nmText(c.nm)).arg(c.pathCm).arg(c.unit, c.throughZero ? "yes" : "no", c.scan ? "scan" : "reading");
+    t += QStringLiteral("# fit: slope %1 per %2, intercept %3, R2 %4, n %5, absorptivity %6 %7\n")
+             .arg(c.fit.slope, 0, 'g', 6).arg(c.unit).arg(c.fit.intercept, 0, 'g', 6).arg(c.fit.r2, 0, 'f', 5)
+             .arg(c.fit.n).arg(eps, 0, 'g', 6).arg(c.unit == "mg/L" ? "L mg-1 cm-1" : "L mol-1 cm-1");
+    t += "kind,name,conc_" + QString(c.unit).remove('/') + ",A,used_in_fit,time,file\n";
+    for (const CalPoint& p : c.standards)
+        t += QStringLiteral("standard,%1,%2,%3,%4,%5,%6\n")
+                 .arg(p.name).arg(p.conc, 0, 'g', 7).arg(p.a, 0, 'g', 7)
+                 .arg(p.use ? "yes" : "no", p.time.toString(Qt::ISODate), p.file);
+    for (const CalPoint& p : c.unknowns) {
+        const double conc = c.fit.ok && c.fit.slope != 0 ? (p.a - c.fit.intercept) / c.fit.slope : NAN;
+        t += QStringLiteral("unknown,%1,%2,%3,,%4,%5\n")
+                 .arg(p.name, std::isfinite(conc) ? QString::number(conc, 'g', 7) : QString())
+                 .arg(p.a, 0, 'g', 7).arg(p.time.toString(Qt::ISODate), p.file);
+    }
+    f.write(t.toUtf8());
 }
 
 // ---------------------------------------------------------------- commands

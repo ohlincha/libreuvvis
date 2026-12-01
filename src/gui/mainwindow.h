@@ -58,6 +58,8 @@ private:
     QWidget* buildSinglePage();
     QWidget* buildSeriesPage();
     QWidget* buildQueuePage();
+    QWidget* buildCalibPage();
+    void refreshCalib();
     void buildMenus();
 
     QJsonObject run(QJsonObject request, bool showError = true);
@@ -130,6 +132,16 @@ private:
     QLabel* m_message = nullptr;
     QProgressBar* m_progress = nullptr;
     QStackedWidget* m_modePages = nullptr;
+    // calibration
+    class QDoubleSpinBox *m_calNm = nullptr, *m_calPath = nullptr;
+    QComboBox *m_calUnit = nullptr, *m_calBy = nullptr;
+    class QCheckBox* m_calZero = nullptr;
+    QTableWidget *m_calStd = nullptr, *m_calUnk = nullptr;
+    QLineEdit* m_calConc = nullptr;
+    QLabel *m_calFit = nullptr, *m_calConcUnit = nullptr;
+    class CalibrationPlot* m_calPlot = nullptr;
+    class QTabBar* m_calTabs = nullptr;
+    bool m_calSync = false;
     QWidget *m_tabRow = nullptr, *m_timeBox = nullptr;
     class QTabBar* m_viewTabs = nullptr;
     class QSplitter* m_split = nullptr;
