@@ -38,10 +38,19 @@ protected:
     void wheelEvent(QWheelEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
     void mouseReleaseEvent(QMouseEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
+    bool event(QEvent*) override;
 
 private:
     QRectF plotRect() const;
+    double toPx(double x) const;
+    double fromPx(double px) const;
     void rescale();
+    double fromPy(double py) const;
+    void zoomX(double centre, double factor);   // factor < 1 zooms in
+    void setX(double a, double b);
+    void showAll();
     QVector<uvvis::Spectrum> m_overlay;
     QVector<QColor> m_overlayColours, m_markerColours;
     QVector<double> m_markers;
@@ -54,6 +63,8 @@ private:
     double m_fx0 = 200, m_fx1 = 800, m_fy0 = 0, m_fy1 = 1;  // everything
     bool m_zoomX = false, m_zoomY = false;
     QPointF m_mouse{-1, -1};
+    QPointF m_press{-1, -1};   // left button down here; a drag draws a zoom box
+    bool m_dragging = false;
     QString m_placeholder = "No spectrum yet. Connect, then press Measure.";
     bool m_lambdaMax = true;
 };
