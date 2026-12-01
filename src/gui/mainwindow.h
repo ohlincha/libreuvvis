@@ -139,6 +139,7 @@ private:
     QTableWidget *m_calStd = nullptr, *m_calUnk = nullptr;
     QLineEdit* m_calConc = nullptr;
     QLabel *m_calFit = nullptr, *m_calConcUnit = nullptr;
+    QPushButton* m_calLmax = nullptr;
     class CalibrationPlot* m_calPlot = nullptr;
     class QTabBar* m_calTabs = nullptr;
     bool m_calSync = false;
