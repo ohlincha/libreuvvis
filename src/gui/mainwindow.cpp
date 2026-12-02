@@ -2,6 +2,7 @@
 
 #include "gui/dialogs.h"
 #include "gui/plotwidget.h"
+#include "gui/colourwheel.h"
 #include "gui/theme.h"
 #include "gui/widgets.h"
 
@@ -504,6 +505,13 @@ QWidget* MainWindow::buildPanel() {
     m_form = form;
     sv->addLayout(form);
     v->addWidget(m_scanBox);
+    v->addSpacing(6);
+    v->addWidget(section("Colour"));
+    m_wheel = new ColourWheel;
+    connect(m_wheel, &ColourWheel::bandClicked, this, [this](double nm) {
+        m_plot->setMarkers({nm}, {ColourWheel::colour(ColourWheel::segment(nm))});
+    });
+    v->addWidget(m_wheel);
     v->addSpacing(6);
     v->addWidget(section("Mode"));
     v->addWidget(m_modeBox);
@@ -1381,6 +1389,7 @@ void MainWindow::setMode(int mode) {
         m_plot->setMainColour({});
         m_plot->setMarkers({}, {});
         m_plot->setSpectra(m_current, m_previous);
+        m_wheel->setSpectrum(m_current);
     }
     updateView();
     refreshSeries(true);
@@ -2194,6 +2203,7 @@ void MainWindow::onSpectrum() {
     if (!s.meta.contains("end_nm")) s.meta["end_nm"] = sp.endNm;
     if (m_mode == 1 && seriesIsScan()) m_plot->setSpectra(s, {});
     else m_plot->setSpectra(s, m_current);
+    m_wheel->setSpectrum(s);
     m_lastName->setText(s.title.isEmpty() ? QStringLiteral("Measuring…") : s.title + "…");
     m_readout->setText(QStringLiteral("%1 of %2 points").arg(st["progress"].toObject()["done"].toInt()).arg(st["progress"].toObject()["total"].toInt()));
 }
@@ -2218,6 +2228,7 @@ void MainWindow::showFile(const QString& path, const QString& kind) {
     if (!m_current.isEmpty()) m_previous = m_current;
     m_current = s;
     m_plot->setSpectra(m_current, m_previous);
+    m_wheel->setSpectrum(m_current);
     m_lastName->setText(QFileInfo(path).completeBaseName());
     m_readout->setProperty("saved", kind == "spectrum");
     updateReadout();
