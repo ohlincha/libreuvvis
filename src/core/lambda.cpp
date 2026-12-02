@@ -76,7 +76,12 @@ bool checkLine(const QByteArray& line, QString* why) {
         "REG:SLIT:MOD auto", "REG:SLIT:DEP:NUM 2", "REG:SLIT:DEP:WAV[1]  3350.000000",
         "REG:SLIT:DEP:POS[1]  servo", "REG:SLIT:DEP:WAV[2]  860.800000", "REG:SLIT:EN",
         "REG:AVER:MOD auto", "REG:AVER:DEP:NUM 2", "REG:AVER:DEP:WAV[1]  3350.000000",
-        "REG:AVER:DEP:WAV[2]  860.800000", "REG:AVER:EN"};
+        "REG:AVER:DEP:WAV[2]  860.800000", "REG:AVER:EN",
+        // the vendor's start-up setup (cold start, 2026-11-30), sent the same at connect
+        "REG:DET:MOD auto", "REG:DET:EN", "REG:BEAM:MOD DB", "REG:BEAM:EN", "REG:MPLIER:GAIN 30", "REG:MPLIER:EN",
+        "REG:CBM:MOD fix", "REG:CBM:POS 100", "REG:CBM:EN", "REG:SAMP:POS front", "REG:SAMP:EN",
+        "REG:RBATT:MOD fix", "REG:RBATT:POS 100", "REG:RBATT:EN", "REG:SBATT:MOD fix", "REG:SBATT:POS 100",
+        "REG:SBATT:EN", "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN"};
     if (exact.contains(line)) return true;
     struct Form { QRegularExpression re; double lo, hi; const char* what; };
     static const Form forms[] = {
@@ -148,6 +153,8 @@ Capabilities LambdaDriver::capabilities() const {
 
 QStringList LambdaDriver::connectPlan() const {
     return {"SYST:STAT? (status)", "SYST:ID?, SYST:VERS?, SERV:INST:SERN?, DIAG:ACC:NAM? (identity, read only)",
+            "the vendor's start-up setup: REG:DET/BEAM DB/MPLIER:GAIN 30/CBM 100/SAMP front/RBATT 100/SBATT 100/"
+            "PBS:GAIN 1, each with :EN",
             "then idle polling: SYST:STAT?, DIAG:MONO:POS?, DIAG:SLIT:POS?, DIAG:IDLE:DATA?"};
 }
 
@@ -281,6 +288,18 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
     (*id)["model"] = a.startsWith("750") ? "Lambda 750" : "Lambda (firmware: Lambda 900)";
     if (!ask("DIAG:ACC:NAM?", &a, 3000, error)) return false;
     (*id)["accessories"] = QString::fromLatin1(a);
+    // The measuring setup the vendor program sends at start-up: double beam, PMT gain 30, beam mask and both
+    // attenuators fixed at 100 %, front sample position, PbS gain 1. Without it the instrument keeps whatever it
+    // had (after power-on, or UV WinLab's last settings); a gain range change mid-scan is the likely cause of a
+    // 0.01 A step seen on Banshee, 2026-12-02 (untested). No lamp commands, no MONO:IN (meaning unknown).
+    static const QList<QByteArray> setup = {
+        "REG:DET:MOD auto", "REG:DET:EN", "REG:BEAM:MOD DB", "REG:BEAM:EN", "REG:MPLIER:GAIN 30", "REG:MPLIER:EN",
+        "REG:CBM:MOD fix", "REG:CBM:POS 100", "REG:CBM:EN", "REG:SAMP:POS front", "REG:SAMP:EN",
+        "REG:RBATT:MOD fix", "REG:RBATT:POS 100", "REG:RBATT:EN", "REG:SBATT:MOD fix", "REG:SBATT:POS 100",
+        "REG:SBATT:EN", "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN"};
+    for (const QByteArray& c : setup)
+        if (!set(c, c.endsWith(":EN") ? 30000 : 5000, error)) return false;
+    (*id)["setup"] = "vendor start-up: double beam, PMT gain 30, attenuators 100 %, beam mask 100 %, front";
     return true;
 }
 
@@ -683,6 +702,7 @@ void LambdaSimulator::handle(const QByteArray& l) {
     else if (l.startsWith("REG:SLIT:DEP:POS[2] ")) m_stagedSlit = valueAfter(l);
     else if (l.startsWith("REG:AVER:DEP:TIME[2] ")) m_stagedAver = valueAfter(l);
     if (l.startsWith("REG:") && l.contains(' ')) return answer("OK: REG", 0.15);
+    if (l.startsWith("REG:") && l.endsWith(":EN")) return answer("OK: REG", 0.3);
     if (l.startsWith("SYST:") && l.contains(' ')) return answer("OK: SYST", 0.12);
     answer("ERROR: -113, \"Undefined header\"", 0.1);   // simulator only; the real answer is not known
 }

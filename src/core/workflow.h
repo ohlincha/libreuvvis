@@ -264,7 +264,8 @@ private:
 
     Prompt m_prompt;
     ContinueFn m_onContinue;
-    ContinueFn m_onSkip;               // blank prompt before a scan: "Scan without a blank"
+    ContinueFn m_onSkip;
+    bool m_idleAfterBlank = true;      // after a blank asked for by measure/read: back to idle ("Blank done")               // blank prompt before a scan: "Scan without a blank"
     QString m_blankSkipped;            // why a blank was asked for, when the operator scanned without one
     QVector<double> m_lastValues;    // A at the wavelengths of the last reading
     Spectrum m_lastSpectrum;         // the last measured spectrum
