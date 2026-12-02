@@ -56,6 +56,15 @@ private slots:
         io.setLog(&log);
         QString e;
         QVERIFY2(io.open(&e), qPrintable(e));
+        // honest data that waited in the buffer while nobody read is not a flood (a slow reader on the Lambda)
+        QByteArray ascii(1500, 'A');
+        QCOMPARE(int(::write(master, ascii.constData(), ascii.size())), ascii.size());
+        QTest::qWait(1600);
+        for (int i = 0; i < 12; ++i) {
+            QVERIFY(::write(master, "B\r", 2) == 2);
+            io.receive(150);
+        }
+        QVERIFY2(io.fault().isEmpty(), qPrintable(io.fault()));
         QByteArray junk(600, '\0');
         QCOMPARE(int(::write(master, junk.constData(), junk.size())), junk.size());
         for (int i = 0; i < 20 && io.fault().isEmpty(); ++i) io.receive(100);
