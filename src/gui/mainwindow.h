@@ -186,6 +186,7 @@ private:
     // single
     QLabel *m_lastName = nullptr, *m_readout = nullptr;
     PlotWidget* m_plot = nullptr;
+    class ColourWheel* m_wheel = nullptr;
     QFrame* m_ratioPanel = nullptr;
     QLineEdit* m_ratioNm = nullptr;
     QLabel* m_ratioResult = nullptr;
