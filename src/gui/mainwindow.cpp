@@ -251,7 +251,7 @@ QWidget* MainWindow::buildHeader() {
     h->setObjectName("header");
     auto* row = new QHBoxLayout(h);
     row->setContentsMargins(16, 6, 16, 6);
-    row->setSpacing(18);
+    row->setSpacing(14);
 
     auto* brand = new QWidget;
     auto* bl = new QHBoxLayout(brand);
@@ -293,6 +293,10 @@ QWidget* MainWindow::buildHeader() {
     lbl->addWidget(m_lamps);
     connect(lampBox, &ClickFrame::clicked, this, &MainWindow::lampMenu);
     m_blankLabel = label("", "info");
+    for (QWidget* x : {static_cast<QWidget*>(lampBox), static_cast<QWidget*>(m_blankLabel)}) {
+        x->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);   // full width if there is room,
+        x->setMinimumWidth(60);                                             // clipped before the window grows
+    }
     row->addWidget(lampBox);
     row->addWidget(m_blankLabel);
     // shown in the status bar, at the bottom
@@ -300,7 +304,6 @@ QWidget* MainWindow::buildHeader() {
     m_saving->setTextInteractionFlags(Qt::TextSelectableByMouse);
     row->addStretch(1);
 
-    row->addWidget(label("Operator", "muted"));
     m_operator = new QComboBox;
     m_operator->setMinimumWidth(130);
     m_operator->setToolTip("Who is measuring. Files go to a folder per person and day. Edit the list in "
@@ -561,19 +564,25 @@ QWidget* MainWindow::buildMain() {
 
     m_prompt = new QFrame;
     m_prompt->setObjectName("prompt");
-    auto* prl = new QHBoxLayout(m_prompt);
-    prl->setContentsMargins(20, 12, 14, 12);
-    prl->setSpacing(12);
+    // the instruction on its own line, the answers below it (fits a narrow window)
+    auto* pv = new QVBoxLayout(m_prompt);
+    pv->setContentsMargins(20, 12, 14, 12);
+    pv->setSpacing(10);
     m_promptText = new QLabel;
     m_promptText->setObjectName("promptText");
     m_promptText->setWordWrap(true);
-    prl->addWidget(m_promptText, 1);
+    pv->addWidget(m_promptText);
+    auto* prl = new QHBoxLayout;
+    prl->setSpacing(12);
+    pv->addLayout(prl);
     m_promptBlank = new QLineEdit;
     m_promptBlank->setPlaceholderText("blank");
     m_promptBlank->setToolTip("What the blank is (e.g. water, buffer)");
     m_promptBlank->setMaximumWidth(170);
-    prl->addWidget(label("Blank", "muted"));
+    m_promptBlankLabel = label("Blank", "muted");
+    prl->addWidget(m_promptBlankLabel);
     prl->addWidget(m_promptBlank);
+    prl->addStretch(1);
     m_promptGo = new QPushButton("Continue  (Enter)");
     m_promptGo->setProperty("primary", true);
     m_promptGo->setCursor(Qt::PointingHandCursor);
@@ -1715,10 +1724,9 @@ void MainWindow::refresh() {
     else if (warm == "not ready") { state = "not ready"; dot = th.accent; }
     else { state = "ready"; dot = th.green; }
     const bool simulated = connected && st["simulated"].toBool();
-    if (connected && st["dry_run"].toBool()) state += " · SIMULATED (dry run, nothing sent)";
-    else if (simulated) state += " · SIMULATED";
+    // "simulated" is the red banner right next to the pill
     m_simBanner->setVisible(simulated);
-    m_simBanner->setText(st["dry_run"].toBool() ? "DRY RUN · SIMULATOR, NOT THE INSTRUMENT" : "SIMULATOR · NOT THE INSTRUMENT");
+    m_simBanner->setText(st["dry_run"].toBool() ? "DRY RUN · SIMULATOR" : "SIMULATOR");
     m_simBanner->setToolTip("Spectra come from the built-in simulator; files are marked SIMULATED. "
                             "Disconnect and connect to the instrument's port (dry run off) to measure.");
     setWindowTitle(simulated ? "LibreUVVis — SIMULATOR (not the instrument)" : "LibreUVVis");
@@ -1950,7 +1958,7 @@ void MainWindow::refresh() {
         m_promptText->setText(p["text"].toString());
         const bool blank = p["kind"].toString() == "blank";
         m_promptBlank->setVisible(blank);
-        m_promptBlank->parentWidget()->layout()->itemAt(1)->widget()->setVisible(blank);
+        m_promptBlankLabel->setVisible(blank);
         if (blank && !m_promptBlank->hasFocus()) m_promptBlank->setText(p["sample"].toString());
         m_promptGo->setEnabled(!busy);
         m_promptSkip->setVisible(blank && p["skippable"].toBool());
