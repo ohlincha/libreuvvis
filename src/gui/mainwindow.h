@@ -9,6 +9,7 @@
 #include "core/workflow.h"
 
 #include <QJsonObject>
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <memory>
 
@@ -54,7 +55,8 @@ private:
     QWidget* buildPanel();
     QWidget* buildRun();
     QWidget* buildMain();
-    QWidget* buildLeft();
+    QWidget* buildModes();
+    QWidget* m_modeBox = nullptr;
     QWidget* buildSinglePage();
     QWidget* buildSeriesPage();
     QWidget* buildQueuePage();
@@ -141,8 +143,11 @@ private:
     QPushButton* m_promptSkip = nullptr;
     QLabel* m_promptBlankLabel = nullptr;
     QWidget* m_scanBox = nullptr;                 // scan settings, shown in the left panel
-    class QVBoxLayout* m_leftLayout = nullptr;
-    QPlainTextEdit* m_activity = nullptr;         // bottom strip: what the program is doing, in words
+    QPlainTextEdit* m_activity = nullptr;
+    QLabel* m_tick = nullptr;          // live scan line: nm, A, points, time left
+    QElapsedTimer m_tickClock;
+    QString m_tickJob;
+    double m_tickEstimate = 0;         // bottom strip: what the program is doing, in words
     qint64 m_actSeq = 0;
     void onActivity();
     QPushButton *m_unitA = nullptr, *m_unitT = nullptr;   // the y axis: A or %T (display only)   // "Scan without a blank"

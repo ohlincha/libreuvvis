@@ -174,15 +174,9 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     icon.addFile(":/icon-small.png", QSize(64, 64));
     setWindowIcon(icon);
     m_session.setLogDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs");
-    m_session.setConfirm([this](const QString& title, const QString& text) {
-        const int cut = text.indexOf("\n---\n");
-        QMessageBox box(QMessageBox::Question, title, cut < 0 ? text : text.left(cut), QMessageBox::Yes | QMessageBox::No, this);
-        if (cut >= 0) box.setDetailedText(text.mid(cut + 5));   // the bytes, under "Show Details…"
-        box.setDefaultButton(QMessageBox::No);
-        box.button(QMessageBox::Yes)->setText("Send");
-        box.button(QMessageBox::No)->setText("Don't send");
-        return box.exec() == QMessageBox::Yes;
-    });
+    // No question before connecting (the operator asked): pressing Connect is the operator's OK. Agents still
+    // need yes=true (LibreUVVisCLI), and lamp switching and Initialise keep their own questions.
+    m_session.setConfirm([](const QString&, const QString&) { return true; });
     m_session.setApprovedPorts(m_wf->settings().value("gui/approved_ports").toStringList());
     connect(&m_session, &Session::jobFinished, this, [this](const QString& job, bool ok, const QString&) {
         if (job == "connect" && ok) m_wf->settings().setValue("gui/approved_ports", m_session.approvedPorts());
@@ -200,7 +194,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     auto* body = new QHBoxLayout;
     body->setContentsMargins(0, 0, 0, 0);
     body->setSpacing(0);
-    body->addWidget(buildLeft());
+    m_modeBox = buildModes();   // shown in the right panel (buildPanel), with the other settings
     body->addWidget(buildMain(), 1);
     body->addWidget(buildPanel());
     v->addLayout(body, 1);
@@ -211,6 +205,13 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     m_activity->setMaximumBlockCount(500);
     m_activity->setFixedHeight(3 * m_activity->fontMetrics().lineSpacing() + 14);
     m_activity->setToolTip("What LibreUVVis is doing. Every byte: Instrument → Traffic log.");
+    // while a scan runs: where it is, live (wavelength, absorbance, points, time left)
+    m_tick = new QLabel;
+    m_tick->setObjectName("tick");
+    m_tick->setProperty("role", "mono");
+    m_tick->setContentsMargins(8, 4, 8, 4);
+    m_tick->setVisible(false);
+    v->addWidget(m_tick);
     v->addWidget(m_activity);
     setCentralWidget(root);
     buildMenus();
@@ -365,7 +366,7 @@ QWidget* MainWindow::buildPanel() {
     area->setWidgetResizable(true);
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     area->setFrameShape(QFrame::NoFrame);
-    area->setFixedWidth(330);
+    area->setFixedWidth(370);   // measure, blank, scan settings and the mode
     auto* w = new QWidget;
     w->setObjectName("sidePanel");
     auto* v = new QVBoxLayout(w);
@@ -408,8 +409,8 @@ QWidget* MainWindow::buildPanel() {
         s->setButtonSymbols(QAbstractSpinBox::NoButtons);
         return s;
     };
-    m_start = spin(175, 3300, 800, 1, " nm");
-    m_end = spin(175, 3300, 400, 1, " nm");
+    m_start = spin(175, 3300, 800, 1, "");   // the unit is in the label: "800.0 nm" did not fit
+    m_end = spin(175, 3300, 400, 1, "");
     m_step = spin(0.01, 5, 1, 2, " nm");
     m_slit = spin(0.05, 5, 2, 2, " nm");
     m_resp = spin(0.04, 5, 0.2, 2, " s");
@@ -439,12 +440,14 @@ QWidget* MainWindow::buildPanel() {
     range->addWidget(m_start, 1);
     range->addWidget(label("→", "muted"));
     range->addWidget(m_end, 1);
-    form->addRow(label("From / to", "muted"), range);
+    form->addRow(label("From / to (nm)", "muted"), range);
     auto* presets = new QHBoxLayout;
     presets->setSpacing(6);
     for (const Preset& p : rangePresets()) {
         if (!p.enabled) continue;   // not recorded yet (%R sphere): offered once it is
-        auto* b = chip(p.id == "vis" ? "Vis" : p.id == "uvvis" ? "UV–Vis" : p.label);
+        auto* b = chip(p.id == "vis" ? "Vis" : p.id == "uvvis" ? "UV–Vis" : p.id == "nir" ? "NIR"
+                       : p.id == "uvvisnir" ? "UV–NIR" : p.label);
+        b->setProperty("maxNm", std::max(p.startNm, p.endNm));
         b->setProperty("small", true);
         b->setToolTip(p.label + ": " + p.tooltip);
         b->setProperty("preset", p.id);
@@ -500,10 +503,10 @@ QWidget* MainWindow::buildPanel() {
     form->addRow(new QLabel, m_estimate);
     m_form = form;
     sv->addLayout(form);
-    if (m_leftLayout) {   // first in the left panel: the scan settings, then the mode and its settings
-        m_leftLayout->insertWidget(0, m_scanBox);
-        m_leftLayout->insertSpacing(1, 8);
-    }
+    v->addWidget(m_scanBox);
+    v->addSpacing(6);
+    v->addWidget(section("Mode"));
+    v->addWidget(m_modeBox);
     for (QWidget* f : m_scanBox->findChildren<QWidget*>())
         if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
             f->setMinimumWidth(40);
@@ -742,17 +745,11 @@ QWidget* MainWindow::buildMain() {
 }
 
 // The left column: the mode and what belongs to it (reading wavelengths, the series set-up, the queue).
-QWidget* MainWindow::buildLeft() {
-    auto* area = new QScrollArea;
-    area->setObjectName("sideScroll");
-    area->setWidgetResizable(true);
-    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    area->setFrameShape(QFrame::NoFrame);
-    area->setFixedWidth(330);   // the scan settings live here too
+// The measurement mode (Single, Series, Queue, Calibrate) and its own settings: in the right panel.
+QWidget* MainWindow::buildModes() {
     auto* w = new QWidget;
-    w->setObjectName("sidePanel");
     auto* v = new QVBoxLayout(w);
-    v->setContentsMargins(16, 14, 16, 14);
+    v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(12);
     // mode switch
     auto* seg = new QFrame;
@@ -760,8 +757,8 @@ QWidget* MainWindow::buildLeft() {
     auto* sl = new QHBoxLayout(seg);
     sl->setContentsMargins(3, 3, 3, 3);
     sl->setSpacing(3);
-    const QStringList modes{"Single", "Series", "Queue", "Calibrate"};
-    const QStringList modeTips{"One measurement per press of Measure", "A time series: every N seconds/minutes",
+    const QStringList modes{"Spectrum", "Series", "Queue", "Calibrate"};
+    const QStringList modeTips{"One whole spectrum per press of Measure", "A time series: every N seconds/minutes",
                                "A list of samples, measured one after another",
                                "Beer–Lambert calibration: standards of known concentration, then unknowns"};
     for (int i = 0; i < modes.size(); ++i) {
@@ -780,13 +777,8 @@ QWidget* MainWindow::buildLeft() {
     m_modePages->addWidget(buildSeriesPage());
     m_modePages->addWidget(buildQueuePage());
     m_modePages->addWidget(buildCalibPage());
-    v->addWidget(m_modePages, 1);
-    m_leftLayout = v;   // buildPanel puts the scan settings at the top
-    for (QWidget* f : w->findChildren<QWidget*>())
-        if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
-            f->setMinimumWidth(40);
-    area->setWidget(w);
-    return area;
+    v->addWidget(m_modePages);
+    return w;
 }
 
 QWidget* MainWindow::buildSinglePage() {
@@ -794,12 +786,12 @@ QWidget* MainWindow::buildSinglePage() {
     auto* v = new QVBoxLayout(page);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(10);
-    auto* hint = label("One measurement each time you press Measure.", "muted");
+    auto* hint = label("A whole spectrum each time you press Measure.", "muted");
     hint->setWordWrap(true);
     v->addWidget(hint);
     v->addSpacing(4);
     // absorbance at one or two wavelengths
-    v->addWidget(section("Read one wavelength"));
+    v->addWidget(section("Also: absorbance at one wavelength"));
     m_ratioPanel = new QFrame;
     auto* rv = new QVBoxLayout(m_ratioPanel);
     rv->setContentsMargins(0, 0, 0, 0);
@@ -968,11 +960,11 @@ QWidget* MainWindow::buildCalibPage() {
     m_calZero = new QCheckBox("Line through zero");
     m_calZero->setToolTip("Force the line through A = 0 at zero concentration (only if the blank is right).");
     m_calLmax = ghost("λmax");
-    m_calLmax->setToolTip("Use the band maximum of the spectrum shown (measure a standard in Single mode first).");
+    m_calLmax->setToolTip("Use the band maximum of the spectrum shown (measure a standard in Spectrum mode first).");
     connect(m_calLmax, &QPushButton::clicked, this, [this] {
         double lm, am;
         if (m_current.isEmpty() || m_current.ordinate != kAbs || !lambdaMax(m_current, &lm, &am))
-            return message("No spectrum to take λmax from: measure a standard in Single mode first.", true);
+            return message("No spectrum to take λmax from: measure a standard in Spectrum mode first.", true);
         m_calNm->setValue(std::round(lm * 2) / 2);
         emit m_calNm->editingFinished();
         message(QStringLiteral("Wavelength set to λmax of %1: %2 nm").arg(m_current.title).arg(m_calNm->value()));
@@ -1276,11 +1268,6 @@ void MainWindow::buildMenus() {
     auto* lamps = inst->addMenu("&Lamps");
     connect(lamps, &QMenu::aboutToShow, this, [this, lamps] { fillLampMenu(lamps); });
     inst->addAction("Ad&vanced settings…", this, &MainWindow::instrumentSettings);
-    inst->addAction("Ask again before the first connection", this, [this] {
-        m_session.setApprovedPorts({});
-        m_wf->settings().setValue("gui/approved_ports", QStringList());
-        message("LibreUVVis will ask again before it first talks to each instrument.");
-    });
     inst->addAction("&Reset (clear a stuck scan)", this, [this] { run({{"cmd", "reset"}}); })
         ->setToolTip("Lambda 750: SYST:STOP, as the vendor's Stop button. Use it if a scan says the instrument is busy.");
     inst->addSeparator();
@@ -1904,6 +1891,8 @@ void MainWindow::refresh() {
     QJsonObject caps = st["capabilities"].toObject();
     if (caps.isEmpty())
         if (auto d = makeDriver(kind)) caps = d->capabilities().toJson();
+    for (QPushButton* c : m_presetChips)   // NIR ranges only where the instrument reaches them (Lambda 750)
+        c->setVisible(c->property("maxNm").toDouble() <= caps["max_nm"].toDouble(900) + 1e-6);
     const QJsonObject defs = caps["defaults"].toObject();
     QJsonObject par = st["params"].toObject();
     for (const char* k : {"step", "slit", "integration", "speed"})
@@ -2318,6 +2307,53 @@ void MainWindow::openRow(const QJsonObject& r) {
 }
 // The session's notes, reworded for the operator; bytes stay in the traffic log.
 void MainWindow::onActivity() {
+    {   // the live scan line
+        const QJsonObject st = m_session.state();
+        const QJsonObject pr = st["progress"].toObject();
+        const QString job = st["job"].toString();
+        const int done = pr["done"].toInt(), total = pr["total"].toInt();
+        const bool scanning = job == "scan" || job == "baseline" || job == "autozero";
+        if (scanning && (!m_tickClock.isValid() || job != m_tickJob)) {
+            m_tickClock.start();
+            m_tickJob = job;
+            auto drv = makeDriver(m_session.kind());
+            m_tickEstimate = drv && job != "autozero" ? drv->estimateScanSeconds(m_session.params()) : NAN;
+        }
+        if (!scanning) m_tickClock.invalidate();
+        m_tick->setVisible(scanning);
+        auto mmss = [](int s) {
+            return s >= 60 ? QStringLiteral("%1 min %2 s").arg(s / 60).arg(s % 60, 2, 10, QChar('0'))
+                           : QStringLiteral("%1 s").arg(s);
+        };
+        if (scanning && job == "autozero") {
+            m_tick->setText(QStringLiteral("Auto zero (0 %T calibration)  ·  %1").arg(mmss(int(m_tickClock.elapsed() / 1000))));
+        } else if (scanning) {
+            const Spectrum s = m_session.spectrum();
+            QString where = QStringLiteral("starting");
+            if (!s.isEmpty()) {
+                const int i = s.size() - 1;
+                double y = s.y[i];
+                QString unit = s.ordinate;
+                const Spectrum bg = m_session.background();
+                if (s.ordinate == kRaw && job == "scan" && bg.size() > i && std::abs(bg.x[i] - s.x[i]) < 1e-6 && y > 0 && bg.y[i] > 0) {
+                    y = std::log10(bg.y[i] / y);   // the Lambda: A from the blank, as the result will be
+                    unit = kAbs;
+                }
+                where = QStringLiteral("%1 nm · %2 %3").arg(s.x[i], 0, 'f', 1)
+                            .arg(y, 0, 'f', unit == kRaw ? 4 : 3).arg(unit == kRaw ? QStringLiteral("(energy)") : unit);
+            }
+            // countdown: the scan-time estimate until points arrive, then the measured rate
+            const double el = m_tickClock.elapsed() / 1000.0;
+            double left = NAN;
+            if (done > 3 && total > 0) left = el / done * (total - done);
+            else if (std::isfinite(m_tickEstimate)) left = std::max(0.0, m_tickEstimate - el);
+            const QString l = std::isfinite(left) ? QStringLiteral("  ·  about %1 left").arg(mmss(int(left))) : QString();
+            const QString pts = total > 0 ? QStringLiteral("  ·  %1 of %2 points").arg(done).arg(total) : QString();
+            m_tick->setText(QStringLiteral("%1  %2%3%4")
+                                .arg(job == "baseline" ? QStringLiteral("Blank") : QStringLiteral("Scanning"),
+                                     s.isEmpty() ? QStringLiteral("setting up the instrument") : where, pts, l));
+        }
+    }
     static const QHash<QString, QString> jobs{{"connect", "Connecting to the instrument"},
                                               {"scan", "Scanning"},
                                               {"baseline", "Measuring the blank"},
