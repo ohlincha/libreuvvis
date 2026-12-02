@@ -41,7 +41,7 @@ if(LIBREUVVIS_GUI)
   file(GLOB GUI_SOURCES CONFIGURE_DEPENDS src/gui/*.cpp src/gui/*.h)
   qt_add_executable(libreuvvis-gui WIN32 MACOSX_BUNDLE ${GUI_SOURCES})
   # the icon, the stylesheet, and the bundled fonts (Inter, JetBrains Mono: SIL Open Font License 1.1)
-  qt_add_resources(libreuvvis-gui icon PREFIX "/" BASE resources FILES resources/icon.png resources/icon-small.png resources/theme.qss
+  qt_add_resources(libreuvvis-gui icon PREFIX "/" BASE resources FILES resources/icon.png resources/icon-small.png resources/theme.qss resources/check.png
                    resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
                    resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf
                    resources/fonts/JetBrainsMono-SemiBold.ttf resources/fonts/Inter-OFL.txt

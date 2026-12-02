@@ -181,6 +181,7 @@ private:
     QJsonObject cmdRead(const QJsonObject& r);
     QJsonObject cmdContinue(const QJsonObject& r = {});
     QJsonObject cmdCancel();
+    QJsonObject cmdSkipBlank();
     QJsonObject cmdSeriesStart(const QJsonObject& r);
     QJsonObject cmdSeriesStop();
     QJsonObject cmdQueueSet(const QJsonObject& r);
@@ -218,7 +219,7 @@ private:
     void setPrompt(const QString& kind, const QString& text, const QString& sample, ContinueFn onContinue);
     // Runs `then` now if the blank is good; otherwise asks for the blank (prompt) and then for the sample.
     QJsonObject withBlank(const QString& reason, const QString& sample, bool prompt, const QString& blankName,
-                          ContinueFn then, const QString& thenText);
+                          ContinueFn then, const QString& thenText, bool skippable = false);
     QString readBlankReason(const QVector<double>& nms) const;
     void clearPrompt();
 
@@ -261,6 +262,8 @@ private:
 
     Prompt m_prompt;
     ContinueFn m_onContinue;
+    ContinueFn m_onSkip;               // blank prompt before a scan: "Scan without a blank"
+    QString m_blankSkipped;            // why a blank was asked for, when the operator scanned without one
     QVector<double> m_lastValues;    // A at the wavelengths of the last reading
     Spectrum m_lastSpectrum;         // the last measured spectrum
     bool m_needReconnect = false;

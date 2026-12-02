@@ -412,6 +412,23 @@ private slots:
         r = rig.h({{"cmd", "export_day"}});
         QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
         QCOMPARE(r["spectra"].toInt(), 2);
+        // a blank is best practice, not a requirement: the operator may scan without one, and the files say so
+        r = rig.h({{"cmd", "measure"}});
+        QCOMPARE(r["waiting"].toString(), QStringLiteral("blank"));
+        QVERIFY(r["skippable"].toBool());
+        r = rig.h({{"cmd", "skip_blank"}});
+        QVERIFY2(r["started"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(!rig.wf->hasPrompt());
+        const QJsonObject s3 = readJson(f + "/caffeine_003.json");
+        QCOMPARE(s3["blank_skipped"].toString(), QStringLiteral("the range changed"));
+        QVERIFY(s3.contains("SIMULATED"));   // simulated data is marked in every file
+        QFile csv(f + "/caffeine_003.csv");
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        QVERIFY(csv.readAll().contains("# SIMULATED:"));
+        QVERIFY(!rig.h({{"cmd", "skip_blank"}})["ok"].toBool());   // nothing to skip now
+        r = rig.h({{"cmd", "measure"}, {"skip_blank", true}});        // agents: without asking
+        QVERIFY(r["started"].toBool());
+        QVERIFY(readJson(f + "/caffeine_004.json").contains("blank_skipped"));
     }
 
     void lambdaMeasureAndRead() {

@@ -12,7 +12,8 @@ the status, the traffic (every byte both ways), run scans, compare with the vend
    first byte is sent; you can't bypass that. Headless (`serve`, or the CLI in-process), `connect` to a real port needs
    `yes=true`, which means "the operator has agreed": only pass it after asking them in so many words, and tell them
    what will be sent (`plan action=connect`).
-2. Try things with a **simulator** (`port=sim`) or a **dry run** (`dry_run=true`) first.
+2. Try things with a **simulator** (`port=sim`) or a **dry run** (`dry_run=true`) first. Simulated spectra are marked
+   `SIMULATED` in every file (CSV comment, JCAMP `##$SIMULATED`, sidecar) and the GUI shows a red banner.
 3. LibreUVVis sends only command forms the vendor software was seen to send; everything else is refused before it
    reaches the port (and logged). Don't try to work around this. Lamps are switched only on the operator's explicit request (`lamp`); never on your own.
 4. Before a scan on a real instrument, the operator should confirm the sample compartment is closed and the vendor
@@ -103,8 +104,9 @@ LibreUVVisCLI --remote workflow                        # all of it: blank (age, 
 
 | command | arguments | notes |
 |---|---|---|
-| `measure` | `name`, `prompt` (true) | No blank, or a stale one: answers `waiting: "blank"` with a `prompt`; the operator puts the blank in, then `continue` measures it and asks for the sample, `continue` again measures. `prompt=false`: an error instead |
+| `measure` | `name`, `prompt` (true), `skip_blank` | No blank, or a stale one: answers `waiting: "blank"` with a `prompt`; the operator puts the blank in, then `continue` measures it and asks for the sample, `continue` again measures. `prompt=false`: an error instead. `skip_blank=true`: scan without a blank (only if the operator wants that) |
 | `blank` | `name` (water), `prompt` (false) | measures the blank now (Lambda: background scan; UV-2101PC: baseline, then auto zero with the blank in) |
+| `skip_blank` | | at the blank prompt before a scan: scan without a blank. The files record `blank_skipped` |
 | `continue` (`next`, `queue_next`) | `blank` (its name) | answers the current prompt: the operator pressed Enter. Only after the operator has done what the prompt says |
 | `cancel` | | drops the prompt; stops a waiting queue |
 | `read` | `nm` (260,280), `name`, `save` (true) | goes to each wavelength and reads (`read_at`); A (Lambda: from the blank) |
