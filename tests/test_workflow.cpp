@@ -349,6 +349,20 @@ private slots:
     }
 
     // ---------------------------------------------------------------- measure, blank, autosave
+    void blankBelongsToItsConnection() {   // Frankie, 2026-12-02: a dry-run blank was reused on the real scan
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        rig.h({{"cmd", "blank"}});
+        QVERIFY(rig.wf->blank().valid);
+        rig.h({{"cmd", "disconnect"}});
+        rig.h({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", "sim"}});   // the same connection again
+        QVERIFY(rig.wf->blank().valid);
+        rig.h({{"cmd", "disconnect"}});
+        rig.h({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", "sim"}, {"dry_run", true}});   // another one
+        QVERIFY(rig.session.isConnected());
+        QVERIFY(!rig.wf->blank().valid);
+        QCOMPARE(rig.wf->blankReason(), QStringLiteral("no blank yet"));
+    }
     void measureWithBlankPrompt() {
         Rig rig("uv2101pc");
         rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
@@ -421,6 +435,7 @@ private slots:
         QVERIFY(!rig.wf->hasPrompt());
         const QJsonObject s3 = readJson(f + "/caffeine_003.json");
         QCOMPARE(s3["blank_skipped"].toString(), QStringLiteral("the range changed"));
+        QVERIFY(s3["blank"].toObject()["skipped"].toBool());   // the stale blank is not named
         QVERIFY(s3.contains("SIMULATED"));   // simulated data is marked in every file
         QFile csv(f + "/caffeine_003.csv");
         QVERIFY(csv.open(QIODevice::ReadOnly));

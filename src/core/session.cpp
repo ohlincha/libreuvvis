@@ -512,6 +512,12 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             m_connected = true;
             m_identity = id;
             m_transportDesc = m_io->describe();
+            // a background from another connection (the simulator, another port) is never used on this one
+            const QString conn = m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real");
+            if (!m_background.isEmpty() && (m_backgroundConn != conn || !id["initialised_before"].toBool(true))) {
+                m_background = {};
+                m_log.note("the background was dropped: a different connection");
+            }
         }
         m_log.note("connected");
         {
@@ -704,6 +710,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
             QMutexLocker l(&m_mutex);
             markSimulated(&s);
             m_background = s;
+            m_backgroundConn = m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real");
             m_spectrum = s;
             return true;
         });

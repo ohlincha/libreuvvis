@@ -43,6 +43,7 @@ struct BlankInfo {
     ScanParams params;
     QString file;            // the saved record (name_NNN), if any
     bool autoZeroed = false;
+    QString connection;      // port and simulated/real when it was measured: a new connection drops the blank
     QJsonObject toJson(const QDateTime& now) const;
 };
 // Why a new blank is needed now ("" = the blank is still good): none yet, another instrument, other range or
@@ -182,6 +183,7 @@ private:
     QJsonObject cmdContinue(const QJsonObject& r = {});
     QJsonObject cmdCancel();
     QJsonObject cmdSkipBlank();
+    QString connectionKey() const;
     QJsonObject cmdSeriesStart(const QJsonObject& r);
     QJsonObject cmdSeriesStop();
     QJsonObject cmdQueueSet(const QJsonObject& r);

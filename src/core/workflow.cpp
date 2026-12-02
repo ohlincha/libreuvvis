@@ -503,7 +503,24 @@ void Workflow::nextStep() {
     }
 }
 
+QString Workflow::connectionKey() const {
+    const QJsonObject st = m_session->state();
+    return st["instrument"].toString() + "|" + st["port"].toString() + "|" + (st["simulated"].toBool() ? "sim" : "real");
+}
+
 void Workflow::onJobFinished(const QString& job, bool r, const QString& e) {
+    // A blank belongs to one connection: never reuse a simulated blank on the instrument (Frankie, 2026-12-02), nor
+    // one from another port, nor one from before a Photometer On (the instrument starts afresh).
+    if (job == "connect" && r && m_blank.valid) {
+        const QJsonObject id = m_session->state()["identity"].toObject();
+        const bool coldStart = id.contains("initialised_before") && !id["initialised_before"].toBool();
+        if (m_blank.connection != connectionKey() || coldStart) {
+            m_session->log()->note("the blank (" + m_blank.name + ") was dropped: " +
+                                   (coldStart ? "the instrument was initialised" : "a different connection"));
+            m_blank = {};
+            emit changed();
+        }
+    }
     if (!m_procActive || m_expectJob.isEmpty() || job != m_expectJob) return;
     m_expectJob.clear();
     if (!r) {
@@ -562,7 +579,10 @@ QJsonObject Workflow::sidecarBase(const QString& kind) const {
             {"untested_on_hardware", k != "uv2101pc"}};
     if (k == "uv2101pc") o["hardware_testing"] = "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan";
     if (st["simulated"].toBool()) o["SIMULATED"] = "not a measurement: the simulator answered (no instrument)";
-    if (!m_blankSkipped.isEmpty()) o["blank_skipped"] = m_blankSkipped;
+    if (!m_blankSkipped.isEmpty()) {   // no blank was used: don't name the stale one
+        o["blank_skipped"] = m_blankSkipped;
+        o["blank"] = QJsonObject{{"skipped", true}, {"reason", m_blankSkipped}};
+    }
     return o;
 }
 
@@ -572,8 +592,8 @@ QJsonObject Workflow::logRow(const QString& kind, const QString& name, const QSt
     return {{"time", now().toString(Qt::ISODate)}, {"name", name}, {"kind", kind}, {"file", file},
             {"operator", m_settings.currentOperator()}, {"instrument", k}, {"nickname", m_settings.nickname(k)},
             {"start_nm", p.startNm}, {"end_nm", p.endNm}, {"step_nm", num(p.stepNm)},
-            {"blank", m_blank.valid ? m_blank.name : QString()},
-            {"blank_time", m_blank.valid ? m_blank.time.toString(Qt::ISODate) : QString()},
+            {"blank", m_blank.valid && m_blankSkipped.isEmpty() ? m_blank.name : QString()},
+            {"blank_time", m_blank.valid && m_blankSkipped.isEmpty() ? m_blank.time.toString(Qt::ISODate) : QString()},
             {"simulated", m_session->state()["simulated"].toBool()},
             {"blank_skipped", !m_blankSkipped.isEmpty()}};
 }
@@ -665,6 +685,7 @@ bool Workflow::startBlank(const QString& blankName0, EndFn end, QString* error) 
         b.instrument = kind;
         b.params = p;
         b.autoZeroed = zero;
+        b.connection = connectionKey();
         m_blank = b;
         m_settings.setLastBlankName(blankName);
         QJsonObject side = sidecarBase("blank");
