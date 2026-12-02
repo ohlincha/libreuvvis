@@ -145,3 +145,5 @@ QPushButton#clear { background: {{panel2}}; color: {{text}}; border: 2px solid {
 QPushButton#clear:hover { border-color: {{accent}}; }
 
 QLabel#simBanner { background: #c62828; color: #ffffff; font-weight: 700; padding: 4px 12px; border-radius: 4px; }
+
+QLabel#tick { color: {{accent}}; font-size: 15px; font-weight: 600; padding: 6px 10px; }

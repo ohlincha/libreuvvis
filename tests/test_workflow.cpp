@@ -384,6 +384,17 @@ private slots:
         rig.h({{"cmd", "blank"}});
         QVERIFY(rig.session.state()["last_ok"].toBool());
     }
+    void nirOnTheLambdaOnly() {   // the Lambda 750's NIR range (PbS detector above 860.8 nm)
+        Rig rig("lambda750");
+        QJsonObject r = rig.h({{"cmd", "preset_set"}, {"name", "nir"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(rig.session.params().startNm, 2500.0);
+        rig.h({{"cmd", "blank"}});
+        QVERIFY2(rig.session.state()["last_ok"].toBool(), qPrintable(rig.session.state()["last_error"].toString()));
+        Rig uv("uv2101pc");
+        r = uv.h({{"cmd", "preset_set"}, {"name", "nir"}});
+        QVERIFY(!r["ok"].toBool());   // the UV-2101PC stops at 900 nm
+    }
     void blankBelongsToItsConnection() {   // Frankie, 2026-12-02: a dry-run blank was reused on the real scan
         Rig rig("uv2101pc");
         rig.h({{"cmd", "preset_set"}, {"name", "vis"}});

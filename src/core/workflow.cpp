@@ -33,6 +33,11 @@ QVector<Preset> rangePresets() {
     QVector<Preset> v;
     v.append({"vis", QStringLiteral("Vis 400–800"), 800, 400, 1, true, "Visible: 800 → 400 nm"});
     v.append({"uvvis", QStringLiteral("UV–Vis 200–800"), 800, 200, 1, true, "UV and visible: 800 → 200 nm"});
+    // Lambda 750 only (175-3300 nm): above 860.8 nm the instrument itself switches to the PbS detector and the
+    // NIR grating (its DEP tables, seen); NIR scans were seen from the vendor program
+    v.append({"nir", QStringLiteral("NIR 800–2500"), 2500, 800, 2, true, "Near infrared: 2500 → 800 nm (Lambda 750)"});
+    v.append({"uvvisnir", QStringLiteral("UV–Vis–NIR 200–2500"), 2500, 200, 2, true,
+              "UV, visible and near infrared: 2500 → 200 nm (Lambda 750)"});
     v.append({"sphere", QStringLiteral("%R (sphere)"), 800, 400, 1, false,
               "%R (sphere): not yet recorded. Reflectance with the Lambda 750's integrating sphere needs the vendor "
               "software's commands for it, which have not been recorded; LibreUVVis sends nothing it has not seen."});
@@ -329,7 +334,7 @@ QJsonObject Workflow::help() const {
         {"log_today", "[date=yyyy-mm-dd] [all=true]: the day's log (this operator, or everyone)"},
         {"operator_set", "name=<who is measuring> (added to the list if new)"},
         {"operators", "the operator list"},
-        {"preset_set", "name=vis|uvvis|custom [start= end= step= slit= integration= speed=]"},
+        {"preset_set", "name=vis|uvvis|nir|uvvisnir|custom [start= end= step= slit= integration= speed=]"},
         {"presets", "the range presets"},
         {"export_day", "[date=] : all of the day's spectra as one sheet (wavelength + one column each)"},
         {"settings", "[data_root=] [blank_max_age_min=] [autozero_each=] [nickname_lambda750=] [nickname_uv2101pc=]"},

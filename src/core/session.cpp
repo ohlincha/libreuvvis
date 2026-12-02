@@ -89,7 +89,8 @@ void Session::markSimulated(Spectrum* s) const {
 
 Spectrum Session::spectrum() const {
     QMutexLocker l(&m_mutex);
-    return m_job == "scan" && !m_partial.isEmpty() ? m_partial : m_spectrum;
+    // during a scan only its own points: never an older spectrum (the blank) labelled "Measuring…"
+    return m_job == "scan" ? m_partial : m_spectrum;
 }
 
 Spectrum Session::background() const {
