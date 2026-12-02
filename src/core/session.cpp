@@ -476,6 +476,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         driver->setInitProgress([this](int step, int total, const QString& text) {
             {
                 QMutexLocker l(&m_mutex);
+                if (m_job != "connect") return;   // only while connecting (not stray frames later)
                 if (!m_initRunning) m_initStartMs = QDateTime::currentMSecsSinceEpoch();
                 m_initRunning = true;
                 if (!text.isEmpty()) {
