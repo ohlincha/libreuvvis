@@ -809,6 +809,7 @@ QWidget* MainWindow::buildSinglePage() {
     });
     rl->addWidget(m_ratioNm, 1);
     auto* read = ghost("Read");
+    m_readBtn = read;
     read->setToolTip("Measure the absorbance at these wavelengths now (no scan) and save it.");
     connect(read, &QPushButton::clicked, this, [this] {
         m_wf->settings().setValue("gui/ratio_nm", m_ratioNm->text());
@@ -1992,6 +1993,7 @@ void MainWindow::refresh() {
         m_capNotes = "Scans run downward (start above end). " + notes.join(" ");
     }
     m_newBlank->setEnabled(connected && !busy && !s.running);
+    m_readBtn->setEnabled(connected && !busy && !s.running);   // nothing to the instrument while a job runs
     m_autoZero->setEnabled(connected && !busy && caps["auto_zero"].toBool() && !s.running);
     m_autoZero->setToolTip(caps["auto_zero_kind"].toString() == "blank"
                                ? "Auto zero (UV-2101PC): zeroes whatever is in the beam, so put the blank in first"
