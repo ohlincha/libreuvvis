@@ -625,6 +625,28 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l == "DIAG:SAMP:POS?") return answer("FRONT", 0.1);
     if (l == "DIAG:IDLE:DATA?") return answer(fmt6(energyAt(m_mono, m_sample) + noise(m_rng)), 0.13);
     if (l.startsWith("DIAG:") && l.endsWith("CAL?")) return answer("Date: 2026/01/01 00:00:00;Calibration: pass", 0.25);
+    // start-up queries of the vendor software, answered as Banshee did on 2026-11-30 (seen); lamp hours synthetic
+    if (l == "SERV:UVLA:LIFET?") return answer("2704.1", 1.8);
+    if (l == "SERV:VISLA:LIFET?") return answer("4111.1", 1.2);
+    if (l == "SERV:IICB:BASEADDR?") return answer("3", 0.1);
+    if (l.startsWith("SERV:IICB:DATA")) return answer("ERROR: -241, \"Hardware missing\"", 0.1);   // the accessory probe
+    if (l == "REG:UVLA:STAT? STA" || l == "REG:VISLA:STAT? STA") return answer("on", 0.1);
+    if (l == "REG:FILT:MOD? STA") return answer("auto", 0.1);
+    if (l == "REG:FILT:POS? STA") return answer("2", 0.1);
+    if (l == "REG:FILT:DEP:NUM? STA") return answer("10", 0.1);
+    if (l == "REG:FILT:DEP:WAV? STA")
+        return answer("3350.00,2680.80,1670.40,1190.40,810.40,690.40,562.40,379.20,319.20,150.00", 0.1);
+    if (l == "REG:FILT:DEP:POS? STA") return answer("10,9,8,7,6,5,4,3,2,1", 0.1);
+    // EMULATION ONLY (inferred): accessory name queries (cell changer, sipper, Peltier, detector modules) answer
+    // as the IICB probe did for an empty address: nothing fitted besides what DIAG:ACC:NAM? lists.
+    if (l.startsWith("REG:") && (l.endsWith(":NAM?") || l.endsWith(":NAM? STA")) && !l.startsWith("REG:DET:"))
+        return answer("ERROR: -241, \"Hardware missing\"", 0.1);
+    // EMULATION ONLY (inferred, never seen on an instrument): any other "REG:X:Y? STA" read-back answers the value
+    // last staged with "REG:X:Y <value>", so the vendor program can be driven through its menus. Unknown -> -113.
+    if (l.startsWith("REG:") && l.endsWith("? STA")) {
+        const QByteArray key = l.left(l.size() - 5);
+        if (m_staged.contains(key)) return answer(m_staged.value(key), 0.1);
+    }
     if (l == "SYST:STOP") {
         // the vendor's Stop: OK: SYST, ERROR 111 (unasked); again: OK: SYST, ERROR 110 (seen)
         answer("OK: SYST", 0.12);
@@ -695,6 +717,10 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l == "REG:0TCAL:EN") return answer("OK: REG", 4.9);
     if (l == "REG:0TCAL:SAVE") return answer("OK: REG", 2.3);
     if (l.endsWith(":EN")) return answer("OK: REG", 3.0);
+    if (l.startsWith("REG:") && l.contains(' ') && !l.contains('?')) {   // remembered for the read-back above
+        const int sp = int(l.indexOf(' '));
+        m_staged.insert(l.left(sp), l.mid(sp).trimmed());
+    }
     if (l.startsWith("REG:SCAN:STA ")) m_sta = valueAfter(l);
     else if (l.startsWith("REG:SCAN:END ")) m_end = valueAfter(l);
     else if (l.startsWith("REG:SCAN:INT ")) m_int = valueAfter(l);
@@ -704,6 +730,7 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l.startsWith("REG:") && l.contains(' ')) return answer("OK: REG", 0.15);
     if (l.startsWith("REG:") && l.endsWith(":EN")) return answer("OK: REG", 0.3);
     if (l.startsWith("SYST:") && l.contains(' ')) return answer("OK: SYST", 0.12);
+    if (l.startsWith("SERV:") && l.contains(' ')) return answer("OK: SERV", 0.1);   // seen for SERV:IICB:TERM/BASEADDR/SUBADDR
     answer("ERROR: -113, \"Undefined header\"", 0.1);   // simulator only; the real answer is not known
 }
 

@@ -9,6 +9,7 @@
 #include "core/driver.h"
 
 #include <QByteArray>
+#include <QHash>
 #include <QVector>
 #include <random>
 
@@ -95,6 +96,7 @@ private:
     double m_runT0 = 0, m_dt = 0.21;
     int m_n = 0, m_delivered = 0;
     std::mt19937 m_rng{750};
+    QHash<QByteArray, QByteArray> m_staged;   // emulation: "REG:X:Y" -> last staged value
 };
 
 }  // namespace uvvis
