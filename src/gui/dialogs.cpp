@@ -70,7 +70,7 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     const int i = m_port->findData(last);
     if (i >= 0) m_port->setCurrentIndex(i);
     else if (!last.isEmpty()) m_port->setEditText(last);
-    m_dry->setChecked(wf->settings().value("gui/dry_run", false).toBool());
+    m_dry->setChecked(false);   // never remembered: a dry run left on looked like the real instrument (Frankie, 2026-12-02)
     connect(m_port, &QComboBox::currentIndexChanged, this, [this] {
         const QString p = m_port->currentData().toString();
         if (p.startsWith("sim:")) {

@@ -112,6 +112,7 @@ private:
     bool m_connected = false;
     QString m_kind, m_port, m_transportDesc;
     bool m_simulated = false, m_dryRun = false;
+    void markSimulated(Spectrum* s) const;   // caller holds m_mutex
     QJsonObject m_identity;
     InstrumentStatus m_status;
     double m_statusTime = 0;

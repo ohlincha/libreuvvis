@@ -88,7 +88,7 @@ QPlainTextEdit#trafficLog { font-family: "{{mono}}"; font-size: 12px; border: 0;
 
 QCheckBox { spacing: 8px; font-size: 14px; }
 QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid {{border2}}; background: {{panel2}}; }
-QCheckBox::indicator:checked { background: {{accent}}; border-color: {{accent}}; }
+QCheckBox::indicator:checked { background: {{accent}}; border-color: {{accent}}; image: url(:/check.png); }
 
 QScrollArea { background: transparent; border: 0; }
 QScrollArea > QWidget > QWidget { background: transparent; }
@@ -143,3 +143,5 @@ QFrame#rule { background: {{border}}; border: 0; }
 QPushButton#clear { background: {{panel2}}; color: {{text}}; border: 2px solid {{border2}}; border-radius: 12px;
                     font-size: 15px; font-weight: 600; min-height: 50px; max-height: 50px; padding: 0 4px; }
 QPushButton#clear:hover { border-color: {{accent}}; }
+
+QLabel#simBanner { background: #c62828; color: #ffffff; font-weight: 700; padding: 4px 12px; border-radius: 4px; }

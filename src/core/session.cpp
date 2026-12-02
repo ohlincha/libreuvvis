@@ -80,6 +80,13 @@ bool Session::isSimulated() const {
     return m_connected && m_simulated;
 }
 
+// Simulated data must never pass for a measurement: the mark goes into the CSV (# SIMULATED) and JCAMP (##$SIMULATED).
+void Session::markSimulated(Spectrum* s) const {
+    if (!m_simulated) return;
+    s->meta["SIMULATED"] = m_dryRun ? QStringLiteral("dry run: not a measurement, the simulator answered, nothing was sent")
+                                    : QStringLiteral("not a measurement: the simulator answered (no instrument)");
+}
+
 Spectrum Session::spectrum() const {
     QMutexLocker l(&m_mutex);
     return m_job == "scan" && !m_partial.isEmpty() ? m_partial : m_spectrum;
@@ -375,12 +382,13 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         return err("the simulator " + port + " is for another instrument");
     const bool preApproved = r["reconnect"].toBool() && m_approvedPorts.contains(port);
     if (!sim && !preApproved) {
+        // a plain question first; the bytes after the "\n---\n" go under Details in the GUI
         const QString text =
-            QStringLiteral("LibreUVVis is about to open %1 (%2) and send to the %3:\n\n• %4\n\nOnly command forms the "
+            QStringLiteral("LibreUVVis will now talk to the %1 for the first time.\n\nIs the vendor program closed and the "
+                           "sample compartment shut?\n---\nPort %2 (%3). It will send:\n\n• %4\n\nOnly command forms the "
                            "vendor software was seen to send are used; none switches a lamp. This software is untested "
-                           "on real hardware.\n\nIs the instrument on, idle, with the sample compartment closed, and "
-                           "the vendor software closed?")
-                .arg(port, probe->serialSettings().describe(), probe->displayName(), probe->connectPlan().join("\n• "));
+                           "on real hardware.")
+                .arg(probe->displayName(), port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "));
         bool approved = false;
         if (m_confirm) approved = m_confirm(QStringLiteral("Connect to the %1?").arg(probe->displayName()), text);
         else approved = r["yes"].toBool(false);
@@ -647,6 +655,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
             if (!m_driver->scan(p, &s, progress, m_stop, e)) return false;
             s.title = "background";
             QMutexLocker l(&m_mutex);
+            markSimulated(&s);
             m_background = s;
             m_spectrum = s;
             return true;
@@ -668,6 +677,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                     s.meta["note"] = "raw: background does not match (" + e2 + "); take a new baseline";
                 }
             }
+            markSimulated(&s);
             m_spectrum = s;
             return true;
         });

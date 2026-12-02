@@ -309,10 +309,12 @@ QList<QJsonObject> Workflow::today(bool all) const {
 QJsonObject Workflow::help() const {
     return {
         {"measure", "[name=] [prompt=true]: measure the sample with the current range; autosaved as <name>_NNN. "
-                    "Asks for a blank first if there is none or it is stale (answer with continue)"},
+                    "Asks for a blank first if there is none or it is stale (answer with continue, or skip_blank; "
+                    "skip_blank=true scans without asking)"},
         {"blank", "[name=water] [prompt=false]: measure the blank now (it is in the beam)"},
         {"read", "nm=260,280 [name=] [save=true]: A at single wavelengths (and their ratio)"},
         {"continue", "[blank=<name>]: answer the current prompt (the operator pressed Enter): alias next, queue_next"},
+        {"skip_blank", "scan without a blank (when measure asks for one; recorded as blank_skipped in the files)"},
         {"cancel", "drop the current prompt; stops a waiting queue"},
         {"sample", "name=<sample name> (the next file: <name>_NNN)"},
         {"series_start", "every=30s (for=2h | count=240) (wavelengths=273,350 | scan=true) [start=now|15:30] [name=]"},
@@ -391,7 +393,8 @@ QJsonObject Workflow::state() const {
     o["blank"] = b;
     o["busy"] = m_procActive;
     if (m_procActive) o["procedure"] = m_procName;
-    if (hasPrompt()) o["prompt"] = QJsonObject{{"kind", m_prompt.kind}, {"text", m_prompt.text}, {"sample", m_prompt.sample}};
+    if (hasPrompt()) o["prompt"] = QJsonObject{{"kind", m_prompt.kind}, {"text", m_prompt.text}, {"sample", m_prompt.sample},
+                                               {"skippable", bool(m_onSkip)}};
     o["last_measurement"] = m_lastMeasurement;
     if (!m_lastResultError.isEmpty()) o["last_error"] = m_lastResultError;
     o["series"] = seriesJson();
@@ -410,6 +413,7 @@ bool Workflow::handle(const QJsonObject& r, QJsonObject* out) {
     if (cmd == "workflow") *out = ok({{"workflow", state()}});
     else if (cmd == "measure") *out = cmdMeasure(r);
     else if (cmd == "blank") *out = cmdBlank(r);
+    else if (cmd == "skip_blank") *out = cmdSkipBlank();
     else if (cmd == "read") *out = cmdRead(r);
     else if (cmd == "continue" || cmd == "next" || cmd == "enter" || cmd == "queue_next") *out = cmdContinue(r);
     else if (cmd == "cancel") *out = cmdCancel();
@@ -546,7 +550,7 @@ QList<Workflow::Step> Workflow::simSample(bool in) const {
 QJsonObject Workflow::sidecarBase(const QString& kind) const {
     const QJsonObject st = m_session->state();
     const QString k = st["instrument"].toString();
-    return {{"software", "LibreUVVis " LIBREUVVIS_VERSION}, {"kind", kind},
+    QJsonObject o{{"software", "LibreUVVis " LIBREUVVIS_VERSION}, {"kind", kind},
             {"instrument", QJsonObject{{"kind", k}, {"name", st["instrument_name"]},
                                        {"nickname", m_settings.nickname(k)}, {"identity", st["identity"]},
                                        {"port", st["port"]}, {"simulated", st["simulated"]},
@@ -554,6 +558,9 @@ QJsonObject Workflow::sidecarBase(const QString& kind) const {
             {"operator", m_settings.currentOperator()}, {"params", m_session->params().toJson()},
             {"blank", m_blank.toJson(now())}, {"saved", now().toString(Qt::ISODateWithMs)},
             {"untested_on_hardware", true}};
+    if (st["simulated"].toBool()) o["SIMULATED"] = "not a measurement: the simulator answered (no instrument)";
+    if (!m_blankSkipped.isEmpty()) o["blank_skipped"] = m_blankSkipped;
+    return o;
 }
 
 QJsonObject Workflow::logRow(const QString& kind, const QString& name, const QString& file) const {
@@ -563,7 +570,9 @@ QJsonObject Workflow::logRow(const QString& kind, const QString& name, const QSt
             {"operator", m_settings.currentOperator()}, {"instrument", k}, {"nickname", m_settings.nickname(k)},
             {"start_nm", p.startNm}, {"end_nm", p.endNm}, {"step_nm", num(p.stepNm)},
             {"blank", m_blank.valid ? m_blank.name : QString()},
-            {"blank_time", m_blank.valid ? m_blank.time.toString(Qt::ISODate) : QString()}};
+            {"blank_time", m_blank.valid ? m_blank.time.toString(Qt::ISODate) : QString()},
+            {"simulated", m_session->state()["simulated"].toBool()},
+            {"blank_skipped", !m_blankSkipped.isEmpty()}};
 }
 
 bool Workflow::writeLog(QJsonObject row, QString* error) {
@@ -731,6 +740,7 @@ void Workflow::setPrompt(const QString& kind, const QString& text, const QString
 void Workflow::clearPrompt() {
     m_prompt = {};
     m_onContinue = nullptr;
+    m_onSkip = nullptr;
     emit changed();
 }
 
@@ -742,7 +752,9 @@ static QJsonObject started(const QString& job, QJsonObject o = {}) {
 }
 
 QJsonObject Workflow::withBlank(const QString& reason, const QString& sample, bool prompt, const QString& blankName0,
-                                ContinueFn then, const QString& thenText) {
+                                ContinueFn then, const QString& thenText, bool skippable) {
+    m_blankSkipped.clear();
+    m_onSkip = nullptr;
     if (reason.isEmpty()) return then();
     if (!prompt)
         return err("a blank is needed first (" + reason + "): put the blank in and run blank, or use prompt=true");
@@ -755,7 +767,23 @@ QJsonObject Workflow::withBlank(const QString& reason, const QString& sample, bo
         }, &e);
         return r ? started("blank") : err(e);
     });
-    return ok({{"waiting", "blank"}, {"prompt", text}, {"reason", reason}});
+    if (skippable)   // a blank is best practice, not a requirement: the operator may scan without one
+        m_onSkip = [this, reason, then] {
+            m_blankSkipped = reason;
+            m_session->log()->note("scan without a blank (" + reason + ")");
+            return then();
+        };
+    return ok({{"waiting", "blank"}, {"prompt", text}, {"reason", reason}, {"skippable", skippable}});
+}
+
+QJsonObject Workflow::cmdSkipBlank() {
+    if (!hasPrompt() || m_prompt.kind != "blank" || !m_onSkip) return err("nothing to skip: no blank is asked for before a scan");
+    if (m_procActive) return err("busy with " + m_procName);
+    ContinueFn f = std::move(m_onSkip);
+    clearPrompt();
+    QJsonObject out = f();
+    emit changed();
+    return out;
 }
 
 QJsonObject Workflow::cmdContinue(const QJsonObject& r) {
@@ -966,8 +994,13 @@ QJsonObject Workflow::cmdMeasure(const QJsonObject& r) {
         QString e;
         return startMeasure(name, "spectrum", nullptr, &e) ? started("measure", {{"name", name}}) : err(e);
     };
+    if (r["skip_blank"].toBool()) {
+        m_onSkip = nullptr;
+        m_blankSkipped = blankReason();
+        return then();
+    }
     return withBlank(blankReason(), name, r["prompt"].toBool(true), r["blank"].toString(), then,
-                     QStringLiteral("Blank done. Put %1 in the beam and press Enter.").arg(name));
+                     QStringLiteral("Blank done. Put %1 in the beam and press Enter.").arg(name), true);
 }
 
 QJsonObject Workflow::cmdBlank(const QJsonObject& r) {

@@ -129,6 +129,8 @@ private:
     QLabel* m_promptText = nullptr;
     QLineEdit* m_promptBlank = nullptr;
     QPushButton* m_promptGo = nullptr;
+    QPushButton* m_promptSkip = nullptr;   // "Scan without a blank"
+    QLabel* m_simBanner = nullptr;         // header: SIMULATOR / DRY RUN, never mistaken for the instrument
     QLabel* m_message = nullptr;
     QProgressBar* m_progress = nullptr;
     QStackedWidget* m_modePages = nullptr;

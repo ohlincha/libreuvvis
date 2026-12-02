@@ -166,7 +166,9 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     setWindowIcon(icon);
     m_session.setLogDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs");
     m_session.setConfirm([this](const QString& title, const QString& text) {
-        QMessageBox box(QMessageBox::Warning, title, text, QMessageBox::Yes | QMessageBox::No, this);
+        const int cut = text.indexOf("\n---\n");
+        QMessageBox box(QMessageBox::Question, title, cut < 0 ? text : text.left(cut), QMessageBox::Yes | QMessageBox::No, this);
+        if (cut >= 0) box.setDetailedText(text.mid(cut + 5));   // the bytes, under "Show Details…"
         box.setDefaultButton(QMessageBox::No);
         box.button(QMessageBox::Yes)->setText("Send");
         box.button(QMessageBox::No)->setText("Don't send");
@@ -263,6 +265,10 @@ QWidget* MainWindow::buildHeader() {
     pl->addWidget(m_pillModel);
     connect(pill, &ClickFrame::clicked, this, &MainWindow::pillMenu);
     row->addWidget(pill);
+    m_simBanner = new QLabel;
+    m_simBanner->setObjectName("simBanner");
+    m_simBanner->setVisible(false);
+    row->addWidget(m_simBanner);
 
     auto* lampBox = new ClickFrame;
     m_lampBox = lampBox;
@@ -561,7 +567,11 @@ QWidget* MainWindow::buildMain() {
     connect(m_promptGo, &QPushButton::clicked, this, &MainWindow::onEnter);
     auto* cancel = ghost("Cancel");
     connect(cancel, &QPushButton::clicked, this, [this] { run({{"cmd", "cancel"}}); });
+    m_promptSkip = ghost("Scan without a blank");
+    m_promptSkip->setToolTip("A blank first is best practice, not a requirement. The files record that the blank was skipped.");
+    connect(m_promptSkip, &QPushButton::clicked, this, [this] { run({{"cmd", "skip_blank"}}); });
     prl->addWidget(m_promptGo);
+    prl->addWidget(m_promptSkip);
     prl->addWidget(cancel);
     m_prompt->setVisible(false);
     v->addWidget(m_prompt);
@@ -1205,10 +1215,26 @@ void MainWindow::buildMenus() {
     m_log->setMaximumBlockCount(5000);
     m_log->setMinimumHeight(140);
     m_logDock->setWidget(m_log);
+    {   // own title bar: the theme hides Qt's dock buttons, so a plain, visible Hide
+        auto* bar = new QFrame;
+        bar->setObjectName("logTitle");
+        auto* bl = new QHBoxLayout(bar);
+        bl->setContentsMargins(10, 4, 6, 4);
+        bl->addWidget(label("Traffic log: every byte both ways (also LibreUVVisCLI --remote log)", "muted"), 1);
+        auto* close = ghost("Hide  ✕");
+        close->setToolTip("Hide the traffic log (Instrument → Traffic log shows it again)");
+        connect(close, &QPushButton::clicked, m_logDock, &QDockWidget::hide);
+        bl->addWidget(close);
+        m_logDock->setTitleBarWidget(bar);
+    }
     addDockWidget(Qt::BottomDockWidgetArea, m_logDock);
-    m_logDock->hide();
-    QAction* tl = m_logDock->toggleViewAction();
+    m_logDock->setVisible(m_wf->settings().value("gui/traffic_log", false).toBool());
+    QAction* tl = m_logDock->toggleViewAction();   // checkable: ticked while shown
     tl->setText("&Traffic log");
+    connect(m_logDock, &QDockWidget::visibilityChanged, this, [this](bool) {
+        if (!isVisible()) return;   // the window closing hides docks too
+        m_wf->settings().setValue("gui/traffic_log", !m_logDock->isHidden());
+    });
     inst->addAction(tl);
     auto* hide = inst->addAction("Hide idle polling in the log");
     hide->setCheckable(true);
@@ -1430,7 +1456,6 @@ void MainWindow::connectDialog() {
     m_kind = d.instrument();
     m_wf->settings().setValue("gui/last_instrument", m_kind);
     m_wf->settings().setValue("gui/last_port", d.port());
-    m_wf->settings().setValue("gui/dry_run", d.dryRun());
     run({{"cmd", "connect"}, {"instrument", m_kind}, {"port", d.port()}, {"dry_run", d.dryRun()}});
 }
 
@@ -1445,7 +1470,7 @@ void MainWindow::pillMenu() {
         run({{"cmd", "disconnect"}});
     });
     m.addAction("Reconnect", this, [this] { run({{"cmd", "reconnect"}}); });
-    m.addAction("Traffic log", this, [this] { m_logDock->show(); });
+    m.addAction(m_logDock->toggleViewAction());
     m.exec(QCursor::pos());
 }
 
@@ -1561,8 +1586,14 @@ void MainWindow::refresh() {
     else if (warm == "warming up") { state = "warming up"; dot = th.accent; }
     else if (warm == "not ready") { state = "not ready"; dot = th.accent; }
     else { state = "ready"; dot = th.green; }
-    if (connected && st["dry_run"].toBool()) state += " · dry run";
-    else if (connected && st["simulated"].toBool()) state += " · simulator";
+    const bool simulated = connected && st["simulated"].toBool();
+    if (connected && st["dry_run"].toBool()) state += " · SIMULATED (dry run, nothing sent)";
+    else if (simulated) state += " · SIMULATED";
+    m_simBanner->setVisible(simulated);
+    m_simBanner->setText(st["dry_run"].toBool() ? "DRY RUN · SIMULATOR, NOT THE INSTRUMENT" : "SIMULATOR · NOT THE INSTRUMENT");
+    m_simBanner->setToolTip("Spectra come from the built-in simulator; files are marked SIMULATED. "
+                            "Disconnect and connect to the instrument's port (dry run off) to measure.");
+    setWindowTitle(simulated ? "LibreUVVis — SIMULATOR (not the instrument)" : "LibreUVVis");
     m_dot->setColor(dot);
     m_pillModel->setText(instrumentModel(kind) + " · " + state);
     for (QPushButton* b : m_instChips) {
@@ -1791,6 +1822,8 @@ void MainWindow::refresh() {
         m_promptBlank->parentWidget()->layout()->itemAt(1)->widget()->setVisible(blank);
         if (blank && !m_promptBlank->hasFocus()) m_promptBlank->setText(p["sample"].toString());
         m_promptGo->setEnabled(!busy);
+        m_promptSkip->setVisible(blank && p["skippable"].toBool());
+        m_promptSkip->setEnabled(!busy);
     }
 
     // progress
@@ -2122,7 +2155,10 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         m_session.handle({{"cmd", "measure"}});
         m_session.waitIdle(60000);
     }
-    if (mode == "series") {
+    if (mode == "blank-prompt") {   // the range changes, so the next scan asks for a blank (skippable)
+        m_session.handle({{"cmd", "preset_set"}, {"name", "uvvis"}});
+        m_session.handle({{"cmd", "measure"}, {"prompt", true}});
+    } else if (mode == "series") {
         m_session.handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", 900}});
         m_session.handle({{"cmd", "sample"}, {"name", "dye_kinetics"}});
         m_everyN->setValue(1);
