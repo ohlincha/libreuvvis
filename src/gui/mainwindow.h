@@ -144,7 +144,8 @@ private:
     QLabel* m_promptBlankLabel = nullptr;
     QWidget* m_scanBox = nullptr;                 // scan settings, shown in the left panel
     QPlainTextEdit* m_activity = nullptr;
-    QLabel* m_tick = nullptr;          // live scan line: nm, A, points, time left
+    QLabel* m_tick = nullptr;
+    QPushButton* m_readBtn = nullptr;          // live scan line: nm, A, points, time left
     QElapsedTimer m_tickClock;
     QString m_tickJob;
     double m_tickEstimate = 0;         // bottom strip: what the program is doing, in words

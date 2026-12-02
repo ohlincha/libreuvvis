@@ -327,7 +327,7 @@ bool LambdaDriver::drainScan() {
         if (!checkLine("REG:SCAN:DATA?", &why) || !m_io->send("REG:SCAN:DATA?\n")) return false;
         QByteArray l;
         bool answered = false;
-        while (readLine(&l, 3000)) {
+        while (readLine(&l, 10000)) {   // ERROR 110 came about 3 s after the last DATA? on Banshee
             answered = true;
             if (l.startsWith("ERROR: 110")) return true;
             if (l.startsWith("OK: ") || l.startsWith("ERROR: 111")) {   // late lines: keep reading
