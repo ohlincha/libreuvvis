@@ -205,7 +205,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     m_activity->setReadOnly(true);
     m_activity->setMaximumBlockCount(500);
     m_activity->setFixedHeight(3 * m_activity->fontMetrics().lineSpacing() + 14);
-    m_activity->setToolTip("What LibreUVVis is doing. Instrument → Traffic log shows all communication with the instrument.");
+    m_activity->setToolTip("What LibreUVVis is doing.");
     // while a scan runs: where it is, live (wavelength, absorbance, points, time left)
     m_tick = new QLabel;
     m_tick->setObjectName("tick");
@@ -226,7 +226,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
         }
         if (!ok && job == "connect" && m_initShown) return;   // the init dialog says what failed
         if (!ok && job == "connect")
-            QMessageBox::warning(this, "Connection failed", err + "\n\nInstrument → Traffic log shows the communication with the instrument.");
+            QMessageBox::warning(this, "Connection failed", err);
         else if (!ok)
             message(job + " failed: " + err, true);
     });
@@ -322,8 +322,7 @@ QWidget* MainWindow::buildHeader() {
 
     m_operator = new QComboBox;
     m_operator->setMinimumWidth(130);
-    m_operator->setToolTip("Who is measuring. Files go to a folder per person and day. Edit the list in "
-                           "Settings → Operators, data folder and blanks.");
+    m_operator->setToolTip("Who is measuring. Files go to a folder per person and day.");
     connect(m_operator, &QComboBox::activated, this, [this](int i) {
         run({{"cmd", "operator_set"}, {"name", m_operator->itemText(i)}});
     });
@@ -381,8 +380,7 @@ QWidget* MainWindow::buildPanel() {
     auto* bz = new QHBoxLayout;
     bz->setSpacing(8);
     m_newBlank = ghost("New blank");
-    m_newBlank->setToolTip("Measure the blank (solvent only) again now. You will be asked to put it in. LibreUVVis "
-                           "also asks for a new blank by itself when the settings change or the blank is old.");
+    m_newBlank->setToolTip("Measure a new blank (solvent only).");
     connect(m_newBlank, &QPushButton::clicked, this, [this] { run({{"cmd", "blank"}, {"prompt", true}}); });
     m_autoZero = ghost("Auto zero");
     connect(m_autoZero, &QPushButton::clicked, this, [this] { run({{"cmd", "autozero"}}); });
@@ -418,9 +416,8 @@ QWidget* MainWindow::buildPanel() {
     m_start->setToolTip("The scan runs from the first wavelength down to the second.");
     m_end->setToolTip("The scan runs from the first wavelength down to the second.");
     m_step->setToolTip("Distance between two data points. Smaller steps take longer.");
-    m_slit->setToolTip("Slit width (spectral bandwidth). Narrow: sharper peaks, more noise. Wide: smoother, less detail.");
-    m_resp->setToolTip("Averaging time: how long the instrument averages each data point. Longer: less noise, "
-                       "slower scan. Also called response time. Lambda 750 only.");
+    m_slit->setToolTip("Slit width: narrower gives sharper peaks and more noise.");
+    m_resp->setToolTip("Averaging time per data point: longer gives less noise and a slower scan.");
     m_stepBox = new QComboBox;
     m_stepBox->setToolTip(m_step->toolTip());
     m_slitBox = new QComboBox;
@@ -478,8 +475,7 @@ QWidget* MainWindow::buildPanel() {
     m_avgBox->addItem("Normal (0.2 s per point)", 0.2);
     m_avgBox->addItem("Low noise (1 s per point)", 1.0);
     m_avgBox->addItem("Custom…", -1.0);
-    m_avgBox->setToolTip("How long each data point is averaged. Normal suits most samples; Low noise helps with "
-                         "weak absorbance but makes the scan five times longer. Also called response time.");
+    m_avgBox->setToolTip("Averaging time per data point: longer gives less noise and a slower scan.");
     connect(m_avgBox, QOverload<int>::of(&QComboBox::activated), this, [this] {
         const double v = m_avgBox->currentData().toDouble();
         m_resp->setVisible(v < 0);
@@ -499,8 +495,7 @@ QWidget* MainWindow::buildPanel() {
     form->addRow(label("Averaging", "muted"), avgW);
     m_estimate = label("", "muted");
     m_estimate->setWordWrap(true);
-    m_estimate->setToolTip("Estimated from measured scan times. Changes with the range, step and "
-                           "speed or averaging.");
+    m_estimate->setToolTip("Estimated scan time for these settings.");
     form->addRow(new QLabel, m_estimate);
     m_form = form;
     sv->addLayout(form);
@@ -545,8 +540,7 @@ QWidget* MainWindow::buildRun() {
     m_sample = new QLineEdit(m_wf->sampleName());
     m_sample->setObjectName("sampleName");
     m_sample->setPlaceholderText("sample");
-    m_sample->setToolTip("Each measurement is saved as this name plus a number (sample_001, sample_002, …). "
-                         "Nothing is ever overwritten.");
+    m_sample->setToolTip("Saved as this name plus a number (sample_001, sample_002, …).");
     m_sampleNo = new QLabel;
     m_sampleNo->setObjectName("sampleNumber");
     sb->addWidget(m_sample, 1);
@@ -627,7 +621,7 @@ QWidget* MainWindow::buildMain() {
     auto* cancel = ghost("Cancel");
     connect(cancel, &QPushButton::clicked, this, [this] { run({{"cmd", "cancel"}}); });
     m_promptSkip = ghost("Scan without a blank");
-    m_promptSkip->setToolTip("A blank first is best practice, not a requirement. The files record that the blank was skipped.");
+    m_promptSkip->setToolTip("The files record that the blank was skipped.");
     connect(m_promptSkip, &QPushButton::clicked, this, [this] { run({{"cmd", "skip_blank"}}); });
     prl->addWidget(m_promptGo);
     prl->addWidget(m_promptSkip);
@@ -660,7 +654,7 @@ QWidget* MainWindow::buildMain() {
     m_unitA = chip("A");
     m_unitT = chip("%T");
     for (QPushButton* b : {m_unitA, m_unitT}) {
-        b->setToolTip("The y axis: absorbance or transmittance (%T = 100·10^−A). Files keep A.");
+        b->setToolTip("Show absorbance or transmittance (%T = 100·10^−A); files keep A.");
         head->addWidget(b);
     }
     auto setUnit = [this](bool t) {
@@ -808,9 +802,7 @@ QWidget* MainWindow::buildSinglePage() {
     rl->setSpacing(8);
     m_ratioNm = new QLineEdit(m_wf->settings().value("gui/ratio_nm", "").toString());
     m_ratioNm->setPlaceholderText("nm, e.g. 440");
-    m_ratioNm->setToolTip("Type a wavelength to see the absorbance of the spectrum shown there. Two wavelengths "
-                          "(e.g. 260, 280) also give their ratio. Read measures them now on the instrument and saves "
-                          "the result.");
+    m_ratioNm->setToolTip("Absorbance of the spectrum shown at these wavelengths; two (e.g. 260, 280) also give their ratio.");
     connect(m_ratioNm, &QLineEdit::editingFinished, this, [this] {
         m_wf->settings().setValue("gui/ratio_nm", m_ratioNm->text());
         updateRatio();
@@ -875,8 +867,7 @@ QWidget* MainWindow::buildSeriesPage() {
     f->addRow(label("Stop after", "muted"), pair(m_forN, m_forUnit));
     m_whatWl = new QRadioButton("Absorbance at");
     m_whatScan = new QRadioButton("Whole spectrum");
-    m_whatScan->setToolTip("A full scan each time (the range on the right). Click a wavelength on the spectra to "
-                           "follow its absorbance over time.");
+    m_whatScan->setToolTip("A full scan each time, over the range on the right.");
     m_wavelengths = new QLineEdit(s.value("gui/series_wavelengths", "520, 450").toString());
     m_wavelengths->setPlaceholderText("nm, e.g. 520, 450");
     (s.value("gui/series_scan", false).toBool() ? m_whatScan : m_whatWl)->setChecked(true);
@@ -950,7 +941,7 @@ QWidget* MainWindow::buildCalibPage() {
     m_calNm->setSpecialValueText("–");
     m_calNm->setKeyboardTracking(false);
     m_calNm->setButtonSymbols(QAbstractSpinBox::NoButtons);
-    m_calNm->setToolTip("The wavelength the absorbance is read at, usually the band maximum (λmax of a standard).");
+    m_calNm->setToolTip("The wavelength the absorbance is read at, usually λmax.");
     m_calPath = new QDoubleSpinBox;
     m_calPath->setRange(0.01, 10);
     m_calPath->setDecimals(2);
@@ -964,12 +955,11 @@ QWidget* MainWindow::buildCalibPage() {
     m_calBy = new QComboBox;
     m_calBy->addItem("Reading (fast)", "reading");
     m_calBy->addItem("Whole spectrum", "scan");
-    m_calBy->setToolTip("A reading measures only the wavelength (seconds). A whole spectrum also lets you check "
-                        "the band's shape, and is saved like any spectrum.");
+    m_calBy->setToolTip("Read one wavelength (seconds) or scan the whole spectrum.");
     m_calZero = new QCheckBox("Line through zero");
-    m_calZero->setToolTip("Force the line through A = 0 at zero concentration (only if the blank is right).");
+    m_calZero->setToolTip("Force the line through A = 0 at zero concentration.");
     m_calLmax = ghost("λmax");
-    m_calLmax->setToolTip("Use the band maximum of the spectrum shown (measure a standard in Spectrum mode first).");
+    m_calLmax->setToolTip("Use the band maximum of the spectrum shown.");
     connect(m_calLmax, &QPushButton::clicked, this, [this] {
         double lm, am;
         if (m_current.isEmpty() || m_current.ordinate != kAbs || !lambdaMax(m_current, &lm, &am))
@@ -1027,7 +1017,7 @@ QWidget* MainWindow::buildCalibPage() {
     add->setSpacing(6);
     m_calConc = new QLineEdit;
     m_calConc->setPlaceholderText("conc., e.g. 0.5");
-    m_calConc->setToolTip("The standard's concentration, in the unit above. Put the standard in, then press Measure standard.");
+    m_calConc->setToolTip("The standard's concentration, in the unit above.");
     auto* measStd = ghost("Measure standard");
     connect(measStd, &QPushButton::clicked, this, [this] {
         const QString c = m_calConc->text().trimmed();
@@ -1062,7 +1052,7 @@ QWidget* MainWindow::buildCalibPage() {
     v->addSpacing(4);
     v->addWidget(section("Unknowns"));
     m_calUnk = table({"Sample", "A", "Conc."});
-    m_calUnk->setToolTip("Measured with Measure on the right; the concentration comes from the line.");
+    m_calUnk->setToolTip("Concentrations from the calibration line.");
     v->addWidget(m_calUnk);
     auto* foot = label("Unknowns: put the sample in and press Measure on the right. Everything is saved in "
                        "calibration_NNN.csv in today's folder.", "muted");
@@ -1100,8 +1090,8 @@ void MainWindow::refreshCalib() {
     }
     m_calNm->setEnabled(!hasStd);
     m_calLmax->setEnabled(!hasStd);
-    m_calNm->setToolTip(hasStd ? "Fixed: the standards were measured at this wavelength. New calibration to change it."
-                               : "The wavelength the absorbance is read at, usually the band maximum (λmax of a standard).");
+    m_calNm->setToolTip(hasStd ? "Fixed by the standards. Start a new calibration to change it."
+                               : "The wavelength the absorbance is read at, usually λmax.");
     m_calSync = true;
     auto num = [](double x, int prec) { return std::isfinite(x) ? QString::number(x, 'g', prec) : QStringLiteral("–"); };
     QVector<CalibrationPlot::Point> sp, up;
@@ -1211,8 +1201,7 @@ QWidget* MainWindow::buildQueuePage() {
     row->addWidget(remove, 1, 0);
     row->addWidget(clearQ, 1, 1);
     v->addLayout(row);
-    auto* foot = label("Measure runs the list. Between samples you are asked to change the cuvette and press Enter. "
-                       "Files are never overwritten.", "muted");
+    auto* foot = label("Measure runs the list and asks for each cuvette in turn.", "muted");
     foot->setWordWrap(true);
     v->addWidget(foot);
     return page;
@@ -1278,7 +1267,7 @@ void MainWindow::buildMenus() {
     connect(lamps, &QMenu::aboutToShow, this, [this, lamps] { fillLampMenu(lamps); });
     inst->addAction("Ad&vanced settings…", this, &MainWindow::instrumentSettings);
     inst->addAction("&Reset (clear a stuck scan)", this, [this] { run({{"cmd", "reset"}}); })
-        ->setToolTip("Clears a scan left on the instrument (Lambda 750). Use it if a scan reports that the instrument is busy.");
+        ->setToolTip("Clear a scan left on the instrument.");
     inst->addSeparator();
     m_logDock = new QDockWidget("Traffic log: every byte both ways (also LibreUVVisCLI --remote log)", this);
     m_logDock->setObjectName("log");
@@ -1295,7 +1284,7 @@ void MainWindow::buildMenus() {
         bl->setContentsMargins(10, 4, 6, 4);
         bl->addWidget(label("Traffic log: every byte both ways (also LibreUVVisCLI --remote log)", "muted"), 1);
         auto* close = ghost("Hide  ✕");
-        close->setToolTip("Hide the traffic log (Instrument → Traffic log shows it again)");
+        close->setToolTip("Hide the traffic log");
         connect(close, &QPushButton::clicked, m_logDock, &QDockWidget::hide);
         bl->addWidget(close);
         m_logDock->setTitleBarWidget(bar);
@@ -1311,11 +1300,11 @@ void MainWindow::buildMenus() {
     inst->addAction(tl);
     auto* cold = inst->addAction("Simulator: photometer not initialised");
     cold->setCheckable(true);
-    cold->setToolTip("The UV-2101PC simulator starts like an instrument just switched on, to try Initialise offline");
+    cold->setToolTip("The UV-2101PC simulator starts not initialised");
     connect(cold, &QAction::toggled, this, [this](bool on) { m_simCold = on; });
     auto* raw = inst->addAction("Show raw signal (diagnostics)");
     raw->setCheckable(true);
-    raw->setToolTip("The light reaching the detector, with the lamp in it: not the sample's spectrum");
+    raw->setToolTip("The light reaching the detector, not the sample's spectrum");
     connect(raw, &QAction::toggled, this, [this](bool on) { m_plot->setShowRaw(on); });
     auto* hide = inst->addAction("Hide idle polling in the log");
     hide->setCheckable(true);
@@ -1508,8 +1497,7 @@ void MainWindow::fillLampMenu(QMenu* menu) {
         m.addAction(QStringLiteral("%1 is %2: switch %3").arg(name, isOn ? "on" : "off", isOn ? "off" : "on"), this,
                     [this, key, name, isOn] {
             if (isOn && QMessageBox::question(this, "Switch a lamp off",
-                    name + " off?\n\nAfter switching it on again, a lamp needs several minutes to become stable "
-                    "before measurements are reliable.") != QMessageBox::Yes)
+                    name + " off?\n\nIt needs several minutes to stabilise after switching on again.") != QMessageBox::Yes)
                 return;
             run({{"cmd", "lamp"}, {"name", key}, {"on", !isOn}});
         });
@@ -1746,7 +1734,7 @@ void MainWindow::pasteQueue() {
 
 void MainWindow::closeEvent(QCloseEvent* e) {
     if (m_wf->series().running &&
-        QMessageBox::question(this, "Quit", "A time series is running. Quit anyway (it stops)?") != QMessageBox::Yes) {
+        QMessageBox::question(this, "Quit", "A time series is running. Stop it and quit?") != QMessageBox::Yes) {
         e->ignore();
         return;
     }
@@ -1779,8 +1767,7 @@ void MainWindow::refresh() {
     // "simulated" is the red banner right next to the pill
     m_simBanner->setVisible(simulated);
     m_simBanner->setText(st["dry_run"].toBool() ? "DRY RUN · SIMULATOR" : "SIMULATOR");
-    m_simBanner->setToolTip("Spectra come from the built-in simulator; files are marked SIMULATED. "
-                            "Disconnect and connect to the instrument's port (dry run off) to measure.");
+    m_simBanner->setToolTip("Simulated spectra, not measurements. Files are marked SIMULATED.");
     setWindowTitle(simulated ? "LibreUVVis — SIMULATOR (not the instrument)" : "LibreUVVis");
     m_dot->setColor(dot);
     refreshInit(st);
@@ -1803,9 +1790,9 @@ void MainWindow::refresh() {
     m_blankLabel->setVisible(connected);
     m_lamps->setText(QStringLiteral("Lamps: <b style='color:%1'>%2</b>")
                          .arg(warm == "warming up" || d2off ? th.accentHover.name() : th.text.name(), lamps));
-    m_lamps->setToolTip((w["detail"].toString().isEmpty() ? QStringLiteral("Visible = tungsten lamp, UV = deuterium lamp, as the instrument reports them.")
+    m_lamps->setToolTip((w["detail"].toString().isEmpty() ? QStringLiteral("Visible = tungsten lamp, UV = deuterium lamp.")
                                                           : w["detail"].toString()) +
-                        (d2off ? QStringLiteral("\nThe UV (deuterium) lamp is off: there is little light below about 360 nm.") : QString()) +
+                        (d2off ? QStringLiteral("\nThe UV lamp is off: little light below about 360 nm.") : QString()) +
                         QStringLiteral("\nClick to switch a lamp."));
     const QJsonObject b = wf["blank"].toObject();
     QString bt;
@@ -1874,13 +1861,13 @@ void MainWindow::refresh() {
     m_measure->setText("  " + big);
     m_measure->setEnabled(enable);
     m_stop->setEnabled(connected && (busy || s.running || s.waitingToStart || st["scan_armed"].toBool()));
-    m_stop->setToolTip(st["scan_armed"].toBool() ? "The instrument still has a scan armed: Stop clears it."
+    m_stop->setToolTip(st["scan_armed"].toBool() ? "Clear the scan left on the instrument."
                                                  : "Stop the scan, reading or series that is running now.");
     {
         const bool readings = m_mode == 1 && !seriesIsScan();
         for (QWidget* w : QList<QWidget*>{m_start, m_end} + QList<QWidget*>(m_presetChips.begin(), m_presetChips.end()))
             w->setEnabled(!readings);
-        m_start->setToolTip(readings ? "Not used: this series reads single wavelengths, it does not scan."
+        m_start->setToolTip(readings ? "Not used when reading single wavelengths."
                                      : "The scan runs from the first wavelength down to the second.");
         const bool queue = m_mode == 2;
         m_sample->setEnabled(!queue);
@@ -1958,8 +1945,7 @@ void MainWindow::refresh() {
     }
     m_scanHead->setText(QStringLiteral("SCAN SETTINGS · %1").arg(m_wf->settings().nickname(kind).toUpper()));
     m_scanHead->setToolTip(QStringLiteral("These settings are for %1 (%2).").arg(m_wf->settings().nickname(kind), instrumentModel(kind)).replace(
-                                  QStringLiteral(" (%1)").arg(m_wf->settings().nickname(kind)), QString()) +
-                           "\n\n" + m_capNotes);
+                                  QStringLiteral(" (%1)").arg(m_wf->settings().nickname(kind)), QString()));
     if (auto d = makeDriver(kind)) {   // the scan time for these settings
         const double secs = d->estimateScanSeconds(ScanParams::fromJson(par, {}));
         const double step = par["step"].toDouble(1);
@@ -1997,9 +1983,6 @@ void MainWindow::refresh() {
         m_slit->setEnabled(caps["slit"].toBool());
         m_slitBox->setEnabled(caps["slit"].toBool());
         m_resp->setEnabled(caps["integration"].toBool());
-        QStringList notes;
-        for (const QJsonValue& n : caps["notes"].toArray()) notes << n.toString();
-        m_capNotes = "Scans run downward (start above end). " + notes.join(" ");
     }
     m_newBlank->setEnabled(connected && !busy && !s.running);
     m_readBtn->setEnabled(connected && !busy && !s.running);   // nothing to the instrument while a job runs
@@ -2013,7 +1996,7 @@ void MainWindow::refresh() {
     }
     m_autoZero->setEnabled(connected && !busy && caps["auto_zero"].toBool() && !s.running);
     m_autoZero->setToolTip(caps["auto_zero_kind"].toString() == "blank"
-                               ? "Auto zero (UV-2101PC): zeroes whatever is in the beam, so put the blank in first"
+                               ? "Auto zero on what is in the beam: put the blank in first"
                                : "Auto zero (0 %T calibration)");
 
     // prompt
@@ -2260,7 +2243,7 @@ void MainWindow::updateRatio() {
     bool any = false;
     for (double v : vals) any = any || std::isfinite(v);
     if (!any) {
-        m_ratioResult->setText(esc(m_ratioNm->text()) + " nm: outside the shown spectrum; Read now measures them");
+        m_ratioResult->setText(esc(m_ratioNm->text()) + " nm: outside the shown spectrum");
         return;
     }
     QString t = parts.join(" · ");

@@ -427,16 +427,15 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     if (!sim && !preApproved) {
         // a plain question first; the bytes after the "\n---\n" go under Details in the GUI
         const QString text =
-            QStringLiteral("LibreUVVis will now connect to the %1 for the first time.\n\nIs any other program that uses "
-                           "this port closed, and the sample compartment shut?\n---\nPort %2 (%3). It will send:\n\n• %4\n\n"
-                           "None of these commands switches a lamp.")
-                .arg(probe->displayName(), port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "));
+            QStringLiteral("Close any other program that uses this port and shut the sample compartment.\n---\n"
+                           "Port %1 (%2). It will send:\n\n• %3\n\nNone of these commands switches a lamp.")
+                .arg(port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "));
         bool approved = false;
         if (m_confirm) approved = m_confirm(QStringLiteral("Connect to the %1?").arg(probe->displayName()), text);
         else approved = r["yes"].toBool(false);
         if (!approved) {
             m_log.note("connection to " + port + " not approved; nothing sent");
-            return err(m_confirm ? "the operator did not approve the connection; nothing was sent"
+            return err(m_confirm ? "the operator did not approve the connection"
                                  : "a real instrument: pass yes=true once the operator has agreed (nothing was sent). "
                                    "Try dry_run=true to see what would be sent.");
         }
@@ -669,7 +668,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         for (double nm : nms)
             if (!std::isfinite(nm) || nm < caps.minNm || nm > caps.maxNm)
                 return err(QStringLiteral("wavelengths between %1 and %2 nm").arg(caps.minNm).arg(caps.maxNm));
-        if (!caps.gotoWavelength) return err("no known go-to-wavelength command for this instrument");
+        if (!caps.gotoWavelength) return err("not available for this instrument");
         startJob(job, [this, nms](QString* e) {
             QJsonArray out;
             for (double nm : nms) {
@@ -709,7 +708,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         return ok({{"job", job}, {"started", true}});
     }
     if (job == "autozero") {
-        if (!caps.autoZero) return err("no known auto-zero command for this instrument");
+        if (!caps.autoZero) return err("auto zero is not available for this instrument");
         startJob(job, [this](QString* e) { return m_driver->autoZero(e); });
         return ok({{"job", job}, {"started", true}});
     }
@@ -877,8 +876,7 @@ void Session::pollStatus() {   // worker thread
 }
 
 QString Session::lostMessage() const {
-    return QStringLiteral("The serial adapter was unplugged, so LibreUVVis disconnected. Plug it into the instrument "
-                          "and press Connect.");
+    return QStringLiteral("The serial adapter was unplugged. Plug it in and connect again.");
 }
 
 // worker thread: if the port itself has gone (adapter unplugged), close everything so Connect works again

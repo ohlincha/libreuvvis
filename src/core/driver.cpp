@@ -89,28 +89,27 @@ QJsonObject Capabilities::toJson() const {
 }
 
 bool Driver::autoZero(QString* error) {
-    if (error) *error = QStringLiteral("%1: no known auto-zero command").arg(displayName());
+    if (error) *error = QStringLiteral("%1: auto zero is not available").arg(displayName());
     return false;
 }
 
 bool Driver::baseline(const ScanParams&, const ProgressFn&, const std::atomic_bool&, QString* error) {
-    if (error) *error = QStringLiteral("%1: no known baseline command").arg(displayName());
+    if (error) *error = QStringLiteral("%1: baseline is not available").arg(displayName());
     return false;
 }
 
 bool Driver::gotoWavelength(double, QString* error) {
-    if (error) *error = QStringLiteral("%1: no known go-to-wavelength command").arg(displayName());
+    if (error) *error = QStringLiteral("%1: going to a wavelength is not available").arg(displayName());
     return false;
 }
 
 bool Driver::setLamp(const QString&, bool, QJsonObject*, QString* error) {
-    if (error) *error = QStringLiteral("%1: switching lamps from LibreUVVis is not known yet; use the instrument's own "
-                                       "software").arg(displayName());
+    if (error) *error = QStringLiteral("%1: lamp switching is not available").arg(displayName());
     return false;
 }
 
 bool Driver::applySettings(const QJsonObject&, QJsonObject*, QString* error) {
-    if (error) *error = QStringLiteral("%1: no instrument settings known").arg(displayName());
+    if (error) *error = QStringLiteral("%1: no instrument settings available").arg(displayName());
     return false;
 }
 

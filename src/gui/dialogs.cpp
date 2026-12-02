@@ -43,7 +43,7 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
         m_instrument->addItem(nick == model ? model : nick + "  —  " + model, k);
     }
     m_instrument->setCurrentIndex(std::max(0, m_instrument->findData(kind)));
-    m_instrument->setToolTip("Choose the instrument on this port. It is not detected automatically.");
+    m_instrument->setToolTip("The instrument on this port.");
     m_port = new QComboBox;
     m_port->setEditable(true);
     m_port->setMinimumWidth(320);
@@ -57,8 +57,7 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     f->addRow("Port", prow);
     f->addRow("", m_dry);
     v->addLayout(f);
-    v->addWidget(muted("LibreUVVis asks before it first connects to a port. Close any other program that uses the "
-                       "port first."));
+    v->addWidget(muted("Close any other program that uses the port."));
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     bb->button(QDialogButtonBox::Ok)->setText("Connect");
     bb->button(QDialogButtonBox::Ok)->setProperty("primary", true);
@@ -107,9 +106,8 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
     setWindowTitle("Advanced settings");
     auto* v = new QVBoxLayout(this);
     v->addWidget(muted(sent.isEmpty()
-                           ? "The instrument keeps these settings until they are changed; the values shown are the "
-                             "usual ones. OK sends all four to the instrument."
-                           : "As last set by LibreUVVis. OK sends all four to the instrument."));
+                           ? "The values shown are the usual ones. OK sets all four on the instrument."
+                           : "As last set. OK sets all four on the instrument."));
     auto* f = new QFormLayout;
     for (const QJsonValue& sv : schema) {
         const QJsonObject d = sv.toObject();
@@ -187,8 +185,7 @@ SettingsDialog::SettingsDialog(Workflow* wf, QWidget* parent) : QDialog(parent),
     f->addRow("New blank after", m_age);
     m_zero = new QCheckBox("Auto zero for each measurement where it is safe");
     m_zero->setChecked(s.autoZeroEach());
-    m_zero->setToolTip("Lambda 750: a 0 %T calibration before each scan.\n"
-                       "UV-2101PC: auto zero zeroes whatever is in the beam, so it is done after each blank.");
+    m_zero->setToolTip("Lambda 750: before each scan. UV-2101PC: after each blank.");
     f->addRow("", m_zero);
     v->addLayout(f);
     v->addWidget(muted("Settings file: " + s.file()));

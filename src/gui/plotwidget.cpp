@@ -355,8 +355,7 @@ void PlotWidget::paintEvent(QPaintEvent*) {
         p.setPen(th.faint);
         p.setFont(Theme::ui(15));
         p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap,
-                   hidesRaw() ? QStringLiteral("No blank: the lamp can't be removed. Measure a blank first.\n"
-                                               "(The raw signal: Instrument → Show raw signal.)")
+                   hidesRaw() ? QStringLiteral("No blank. Measure a blank first.")
                               : m_placeholder);
         return;
     }
