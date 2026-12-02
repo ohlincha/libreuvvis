@@ -1305,6 +1305,10 @@ void MainWindow::buildMenus() {
     cold->setCheckable(true);
     cold->setToolTip("The UV-2101PC simulator starts like an instrument just switched on, to try Initialise offline");
     connect(cold, &QAction::toggled, this, [this](bool on) { m_simCold = on; });
+    auto* raw = inst->addAction("Show raw signal (diagnostics)");
+    raw->setCheckable(true);
+    raw->setToolTip("The light reaching the detector, with the lamp in it: not the sample's spectrum");
+    connect(raw, &QAction::toggled, this, [this](bool on) { m_plot->setShowRaw(on); });
     auto* hide = inst->addAction("Hide idle polling in the log");
     hide->setCheckable(true);
     hide->setChecked(m_logHideIdle);
@@ -1994,6 +1998,14 @@ void MainWindow::refresh() {
     }
     m_newBlank->setEnabled(connected && !busy && !s.running);
     m_readBtn->setEnabled(connected && !busy && !s.running);   // nothing to the instrument while a job runs
+    {   // A / %T only mean something for absorbance: off for a raw (no blank) result
+        const bool raw = m_current.ordinate == kRaw && !m_current.isEmpty();
+        const bool t = m_wf->settings().value("gui/percent_t", false).toBool();
+        m_unitA->setEnabled(!raw);
+        m_unitT->setEnabled(!raw);
+        m_unitA->setChecked(!raw && !t);
+        m_unitT->setChecked(!raw && t);
+    }
     m_autoZero->setEnabled(connected && !busy && caps["auto_zero"].toBool() && !s.running);
     m_autoZero->setToolTip(caps["auto_zero_kind"].toString() == "blank"
                                ? "Auto zero (UV-2101PC): zeroes whatever is in the beam, so put the blank in first"

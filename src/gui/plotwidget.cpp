@@ -34,12 +34,25 @@ QColor PlotWidget::timeColour(double f) {
 }
 
 Spectrum PlotWidget::shown(const Spectrum& s) const {
+    // the lamp is never shown as if it were the sample: raw signal only when asked (diagnostics)
+    if (s.ordinate == kRaw && !m_showRaw) return {};
     if (!m_percentT || s.ordinate != kAbs) return s;
     Spectrum t = s;
     t.ordinate = kPercentT;
     for (double& y : t.y) y = std::isfinite(y) ? 100.0 * std::pow(10.0, -y) : y;
     return t;
 }
+
+void PlotWidget::setShowRaw(bool on) {
+    m_showRaw = on;
+    m_main = shown(m_rawMain);
+    m_prev = shown(m_rawPrev);
+    m_overlay.clear();
+    for (const Spectrum& s : m_rawOverlay) m_overlay << shown(s);
+    rescale();
+}
+
+bool PlotWidget::hidesRaw() const { return !m_showRaw && m_rawMain.ordinate == kRaw && !m_rawMain.isEmpty(); }
 
 void PlotWidget::setPercentT(bool on) {
     if (on == m_percentT) return;
@@ -223,7 +236,7 @@ void PlotWidget::paintEvent(QPaintEvent*) {
     p.save();
     p.setPen(th.faint);
     p.setFont(Theme::ui(12));
-    const QString yl = m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? "%T" : m_main.isEmpty() ? "A" : "raw signal (lamp × detector), not the sample's spectrum";
+    const QString yl = m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? "%T" : m_main.isEmpty() ? "A" : "raw signal";
     p.drawText(QRectF(0, 4, r.left() - 10, 20), Qt::AlignRight | Qt::AlignVCenter, yl);
     p.restore();
 
@@ -341,7 +354,10 @@ void PlotWidget::paintEvent(QPaintEvent*) {
     if (m_main.isEmpty()) {
         p.setPen(th.faint);
         p.setFont(Theme::ui(15));
-        p.drawText(r, Qt::AlignCenter, m_placeholder);
+        p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap,
+                   hidesRaw() ? QStringLiteral("No blank: the lamp can't be removed. Measure a blank first.\n"
+                                               "(The raw signal: Instrument → Show raw signal.)")
+                              : m_placeholder);
         return;
     }
     // value under the mouse
