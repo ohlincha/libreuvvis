@@ -8,7 +8,7 @@ software over their RS-232 ports:
 | PerkinElmer **Lambda 750** UV/Vis/NIR (very likely also the Lambda 900, whose firmware it shares) | [protocols/perkinelmer-lambda-750.md](protocols/perkinelmer-lambda-750.md) | status, scan (start, end, data interval, UV/Vis slit, response time), background and absorbance, auto zero (0 %T), go to wavelength, stop |
 | Shimadzu **UV-2101PC** | [protocols/shimadzu-uv-2101pc.md](protocols/shimadzu-uv-2101pc.md) | status, Photometer On if needed, scan (start, end, data interval, slit, speed), stop, the instrument's baseline, auto zero, go to wavelength, lamp state (read only); reads the vendor's `.SPC` files (Abs, %T, %R, Energy) |
 
-> **Shimadzu UV-2101PC: tested 2026-12-02: cold connect, self-test, one scan** (with 0.6.1 on Frankie). **Lambda 750: untested on real hardware.** The protocols were worked out by listening to the vendor software (a passive
+> **Shimadzu UV-2101PC: tested 2026-12-02: cold connect, self-test, one scan** (with 0.6.1). **Lambda 750: untested on real hardware.** The protocols were worked out by listening to the vendor software (a passive
 > serial tap and [LibreTap](https://github.com/ohlincha/libretap)'s Tick recorder on the instrument PCs); the drivers
 > were tested only against simulators that answer as the instruments did in those recordings, and the parsers against
 > the recordings themselves. Try it with the operator watching.
@@ -54,8 +54,7 @@ logging by hand.
   reported, the program connects again and goes on; missed points are counted.
 - **Queue**: a list of sample names (type or paste from a spreadsheet); the program asks for each cuvette in turn
   ("insert cuvette, press Enter") and saves each under its own name.
-- **Header**: the instrument (nickname, model, ready/busy; "Banshee" is the Lambda 750, "Frankie" the UV-2101PC,
-  renamable in Settings), the warm-up state the instrument reports (UV-2101PC self-test after power-on), the blank
+- **Header**: the instrument (its model, ready/busy; a name can be set in Settings), the warm-up state the instrument reports (UV-2101PC self-test after power-on), the blank
   and its age, where files go, and who is measuring.
 - The traffic log (Instrument → Traffic log) still shows every byte both ways. Dark theme; fonts Inter and
   JetBrains Mono are bundled (SIL Open Font License, `resources/fonts/`).

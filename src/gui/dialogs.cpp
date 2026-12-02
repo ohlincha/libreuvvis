@@ -38,8 +38,10 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     auto* f = new QFormLayout;
     f->setSpacing(12);
     m_instrument = new QComboBox;
-    for (const QString& k : driverKinds())
-        m_instrument->addItem(wf->settings().nickname(k) + "  —  " + makeDriver(k)->displayName(), k);
+    for (const QString& k : driverKinds()) {
+        const QString nick = wf->settings().nickname(k), model = makeDriver(k)->displayName();
+        m_instrument->addItem(nick == model ? model : nick + "  —  " + model, k);
+    }
     m_instrument->setCurrentIndex(std::max(0, m_instrument->findData(kind)));
     m_instrument->setToolTip("No automatic detection: each instrument's identify command was never seen sent to the "
                              "other, so trying one on the wrong instrument would send something unseen.");
@@ -108,7 +110,7 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
     auto* v = new QVBoxLayout(this);
     v->addWidget(muted(sent.isEmpty()
                            ? "The instrument keeps these until they are changed. LibreUVVis has not changed them, so "
-                             "Frankie still has what its old program set, normally the values shown here. "
+                             "the instrument still has what its old program set, normally the values shown here. "
                              "OK sends all four to the instrument."
                            : "As LibreUVVis last set them. OK sends all four to the instrument."));
     auto* f = new QFormLayout;

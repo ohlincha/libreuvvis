@@ -268,8 +268,8 @@ private slots:
         WorkflowSettings s(d.filePath("settings.ini"));
         QCOMPARE(s.operators(), (QStringList{"Guest", "Person One", "Person Two"}));
         QCOMPARE(s.currentOperator(), QStringLiteral("Guest"));
-        QCOMPARE(s.nickname("lambda750"), QStringLiteral("Banshee"));
-        QCOMPARE(s.nickname("uv2101pc"), QStringLiteral("Frankie"));
+        QCOMPARE(s.nickname("lambda750"), QStringLiteral("PerkinElmer Lambda 750"));
+        QCOMPARE(s.nickname("uv2101pc"), QStringLiteral("Shimadzu UV-2101PC"));
         QCOMPARE(s.blankMaxAgeMin(), 60);
         s.setCurrentOperator("Someone New");
         QVERIFY(s.operators().contains("Someone New"));
@@ -378,7 +378,7 @@ private slots:
         const QJsonObject side = readJson(f + "/caffeine_001.json");
         QCOMPARE(side["operator"].toString(), QStringLiteral("Test Person"));
         QCOMPARE(side["instrument"].toObject()["kind"].toString(), QStringLiteral("uv2101pc"));
-        QCOMPARE(side["instrument"].toObject()["nickname"].toString(), QStringLiteral("Frankie"));
+        QCOMPARE(side["instrument"].toObject()["nickname"].toString(), QStringLiteral("Shimadzu UV-2101PC"));
         QCOMPARE(side["blank"].toObject()["name"].toString(), QStringLiteral("buffer"));
         QCOMPARE(side["software"].toString(), QStringLiteral("LibreUVVis " LIBREUVVIS_VERSION));
         QVERIFY(side.contains("started") && side.contains("finished") && side.contains("params"));

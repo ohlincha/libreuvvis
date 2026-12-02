@@ -116,6 +116,12 @@ static QString instrumentModel(const QString& kind) {
            : kind == "uv2101pc" ? QStringLiteral("Shimadzu UV-2101PC") : kind;
 }
 
+// the instrument switch in the header: short, unless a name was set in Settings
+static QString chipName(const QString& nick, const QString& kind) {
+    if (nick != instrumentModel(kind)) return nick;
+    return kind == "lambda750" ? QStringLiteral("Lambda 750") : kind == "uv2101pc" ? QStringLiteral("UV-2101PC") : nick;
+}
+
 static QString ago(const QDateTime& t, const QDateTime& now) {
     const qint64 s = t.secsTo(now);
     if (s < 60) return QStringLiteral("just now");
@@ -308,7 +314,7 @@ QWidget* MainWindow::buildHeader() {
     xl->setContentsMargins(8, 0, 0, 0);
     xl->setSpacing(6);
     for (const QString& k : driverKinds()) {
-        auto* b = chip(m_wf->settings().nickname(k));
+        auto* b = chip(chipName(m_wf->settings().nickname(k), k));
         b->setProperty("kind", k);
         b->setToolTip(instrumentModel(k));
         connect(b, &QPushButton::clicked, this, [this, k] {
@@ -376,7 +382,7 @@ QWidget* MainWindow::buildPanel() {
     m_step->setToolTip("Distance between two data points. Smaller steps take longer.");
     m_slit->setToolTip("Slit width (spectral bandwidth). Narrow: sharper peaks, more noise. Wide: smoother, less detail.");
     m_resp->setToolTip("Averaging time: how long the instrument averages each data point. Longer: less noise, "
-                       "slower scan. UV WinLab calls it response time. Banshee only.");
+                       "slower scan. UV WinLab calls it response time. Lambda 750 only.");
     m_stepBox = new QComboBox;
     m_stepBox->setToolTip(m_step->toolTip());
     m_slitBox = new QComboBox;
@@ -1266,7 +1272,7 @@ void MainWindow::buildMenus() {
     settings->addAction("&Operators, data folder and blanks…", this, [this] {
         SettingsDialog d(m_wf.get(), this);
         if (d.exec() == QDialog::Accepted) {
-            for (QPushButton* b : m_instChips) b->setText(m_wf->settings().nickname(b->property("kind").toString()));
+            for (QPushButton* b : m_instChips) b->setText(chipName(m_wf->settings().nickname(b->property("kind").toString()), b->property("kind").toString()));
             refreshToday();
             refresh();
         }
@@ -1286,7 +1292,7 @@ void MainWindow::buildMenus() {
                            "<br><br>Not affiliated with PerkinElmer or Shimadzu.");
     });
     auto* untested = label("UV-2101PC tested 2026-12-02 · Lambda 750 untested", "warn");
-    untested->setToolTip("UV-2101PC: cold connect, self-test and one scan on Frankie. The drivers were also tested against simulators built from recordings of the vendor software. "
+    untested->setToolTip("UV-2101PC: cold connect, self-test and one scan on the real instrument. The drivers were also tested against simulators built from recordings of the vendor software. "
                          "Only command forms the vendor software was seen to send are used.");
     statusBar()->addPermanentWidget(untested);
 
@@ -1477,20 +1483,19 @@ void MainWindow::offerInitialise() {
     const QString name = m_wf->settings().nickname(m_kind);
     QDialog d(this);
     d.setWindowTitle(name + " is not initialised");
-    d.setMinimumWidth(560);
+    d.setMinimumWidth(520);
     auto* v = new QVBoxLayout(&d);
     v->setSpacing(12);
-    auto* head = new QLabel(name + "'s photometer has not been initialised since it was switched on.");
+    auto* head = new QLabel("Initialise the " + name + "?");
     head->setWordWrap(true);
     head->setStyleSheet("font-size: 16px; font-weight: 600;");
-    auto* text = new QLabel("Initialise it now? This is the vendor's Photometer On: a self-test of 12 steps, about "
-                            "4.5 minutes. Keep the sample compartment shut, and don't disconnect or switch off while "
-                            "it runs.");
+    auto* text = new QLabel("Keep the sample compartment shut, and don't disconnect or switch off while it initialises "
+                            "(about 4.5 minutes).");
     text->setWordWrap(true);
     v->addWidget(head);
     v->addWidget(text);
     auto* bb = new QDialogButtonBox;
-    auto* go = bb->addButton("Initialise (about 4.5 min)", QDialogButtonBox::AcceptRole);
+    auto* go = bb->addButton("Initialise", QDialogButtonBox::AcceptRole);
     go->setProperty("primary", true);
     go->setDefault(true);
     bb->addButton("Not now", QDialogButtonBox::RejectRole);
@@ -1552,7 +1557,7 @@ void MainWindow::refreshInit(const QJsonObject& st) {
     m_initBar->setValue(done);
     m_initDlg->setWindowTitle("Initialising " + name);
     if (running) {
-        m_initHead->setText("Initialising " + name + " (Photometer On). Don't disconnect, switch off or open the "
+        m_initHead->setText("Initialising " + name + ". Don't disconnect, switch off or open the "
                             "sample compartment.");
         const int left = int(in["left_s"].toDouble());
         m_initLeft->setText(QStringLiteral("Step %1 of 12 · about %2 left").arg(std::min(done + 1, 12))
@@ -1719,7 +1724,8 @@ void MainWindow::refresh() {
     setWindowTitle(simulated ? "LibreUVVis — SIMULATOR (not the instrument)" : "LibreUVVis");
     m_dot->setColor(dot);
     refreshInit(st);
-    m_pillModel->setText(instrumentModel(kind) + " · " + state);
+    const QString nick = m_wf->settings().nickname(kind);
+    m_pillModel->setText(nick == instrumentModel(kind) ? state : instrumentModel(kind) + " · " + state);
     for (QPushButton* b : m_instChips) {
         b->setChecked(b->property("kind").toString() == kind);
         b->setEnabled(!connected || b->isChecked());
@@ -1818,7 +1824,7 @@ void MainWindow::refresh() {
         m_sample->setEnabled(!queue);
         m_sampleBox->setToolTip(queue ? "In Queue mode the names come from the list on the left." : QString());
         m_plot->setPlaceholder(connected ? QStringLiteral("No spectrum yet. Press Measure.")
-                                         : QStringLiteral("Not connected. Click Banshee or Frankie at the top right."));
+                                         : QStringLiteral("Not connected. Click an instrument at the top right."));
     }
     if (m_measure->property("stop").toBool() != stop) {
         m_measure->setProperty("stop", stop);
@@ -1887,7 +1893,8 @@ void MainWindow::refresh() {
         m_resp->setVisible(i == m_avgBox->count() - 1);
     }
     m_scanHead->setText(QStringLiteral("SCAN SETTINGS · %1").arg(m_wf->settings().nickname(kind).toUpper()));
-    m_scanHead->setToolTip(QStringLiteral("These settings are for %1 (%2).").arg(m_wf->settings().nickname(kind), instrumentModel(kind)) +
+    m_scanHead->setToolTip(QStringLiteral("These settings are for %1 (%2).").arg(m_wf->settings().nickname(kind), instrumentModel(kind)).replace(
+                                  QStringLiteral(" (%1)").arg(m_wf->settings().nickname(kind)), QString()) +
                            "\n\n" + m_capNotes);
     if (auto d = makeDriver(kind)) {   // the scan time for these settings
         const double secs = d->estimateScanSeconds(ScanParams::fromJson(par, {}));
