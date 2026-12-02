@@ -205,8 +205,8 @@ Capabilities ShimadzuDriver::capabilities() const {
         "Scans run downward (start > end) and return absorbance (value/65536); %T is computed on the PC.",
         "Data interval 0.05, 0.1, 0.2, 0.5, 1.0 or 2.0 nm; slit 0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0 or 5.0 nm; "
         "speed fast, medium, slow or very slow (all seen from the vendor program on 2026-12-01).",
-        "Connect: if the photometer is not initialised, LibreUVVis runs the vendor's Photometer On "
-        "(self-test, about 4.5 min).",
+        "Connect: if the photometer is not initialised, LibreUVVis stops and asks; Initialise runs the vendor's "
+        "Photometer On (self-test, about 4.5 min).",
         "Lamps are switched only when the operator asks (Y0/Y1, Z0/Z1 as UVPC sends them); Energy mode is not offered.",
         "Untested on the real instrument.",
     };
@@ -302,8 +302,8 @@ bool ShimadzuDriver::applySettings(const QJsonObject& values, QJsonObject* now, 
 QStringList ShimadzuDriver::connectPlan() const {
     return {"(waits for a running self-test to finish, if the photometer was just switched on)",
             "ESC EOT (the instrument answers ACK if initialised, NAK if not), C (answer C1)",
-            "if not initialised, Photometer On as the vendor program: C, A\"Hello Out There!\" (echoed), B, I, then the "
-            "12-step self-test I B0 .. I M0 (about 4.5 min)",
+            "if not initialised: stops and asks the operator; only on Initialise, Photometer On as the vendor program: "
+            "C, A\"Hello Out There!\" (echoed), B, I, then the 12-step self-test I B0 .. I M0 (about 4.5 min)",
             "Y, Z (read the WI and D2 lamp state; nothing is switched)",
             "then idle polling: ?, R, W"};
 }
@@ -447,8 +447,18 @@ bool ShimadzuDriver::query(const QByteArray& payload, QByteArray* answer, QStrin
 bool ShimadzuDriver::waitSelfTest(QString* error) {
     // 12 steps, I B0 .. I M0, about 270 s in all (seen); a step that does not pass ends it
     QDeadlineTimer dl(400000);
+    QString reported;
+    auto report = [this, &reported] {
+        if (m_selfTest == reported || !m_initProgress) return;
+        reported = m_selfTest;
+        m_initProgress(m_selfTest.isEmpty() ? 0 : m_selfTest[1].unicode() - 'A', 12,
+                       m_selfTest.isEmpty() ? QString() : selfTestStep(m_selfTest.toLatin1()));
+    };
+    if (m_initProgress) m_initProgress(0, 12, {});
+    report();
     while (!dl.hasExpired() && (m_selfTest.isEmpty() || m_selfTest[1] != QChar('M'))) {
         pump();
+        report();
         if (!m_selfTest.isEmpty() && m_selfTest[2] != QChar('0')) break;
     }
     if (m_selfTest.isEmpty() || m_selfTest[1] != QChar('M') || m_selfTest[2] != QChar('0')) {
@@ -492,8 +502,14 @@ bool ShimadzuDriver::connectInstrument(QJsonObject* id, QString* error) {
     QByteArray a;
     if (!query("C", &a, error)) return false;
     if (a != "C1") return fail("unexpected answer to C: " + QString::fromLatin1(a) + " (expected C1)");
+    if (!initialised && !m_allowInit) {   // the operator starts Photometer On (Initialise), never connect by itself
+        m_io->note("photometer not initialised (ESC EOT answered NAK): waiting for the operator to initialise it");
+        return fail(QString(kNotInitialised) +
+                    "the photometer has not been initialised since it was switched on. Initialise it (the vendor's "
+                    "Photometer On: a 12-step self-test, about 4.5 min).");
+    }
     if (!initialised) {
-        m_io->note("photometer not initialised (ESC EOT answered NAK): Photometer On, as the vendor program");
+        m_io->note("photometer not initialised (ESC EOT answered NAK): Photometer On, as the operator asked");
         if (!query("C", &a, error)) return false;   // the vendor program sent C twice here
         if (!query("AHello Out There!", &a, error)) return false;
         if (a != "AHello Out There!") return fail("the instrument did not echo the A frame: " + QString::fromLatin1(a));

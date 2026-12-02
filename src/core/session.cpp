@@ -184,6 +184,15 @@ QJsonObject Session::state() const {
     o["busy"] = bool(m_busy);
     o["job"] = m_job;
     o["progress"] = QJsonObject{{"done", m_done}, {"total", m_total}};
+    {
+        QJsonObject in{{"needed", m_needsInit}, {"running", m_initRunning}, {"steps", QJsonArray::fromStringList(m_initSteps)}};
+        if (m_initStartMs) {
+            const double el = (QDateTime::currentMSecsSinceEpoch() - m_initStartMs) / 1000.0;
+            in["elapsed_s"] = el;
+            if (m_initRunning) in["left_s"] = std::max(0.0, m_done > 0 ? el / m_done * (12 - m_done) : 270 - el);
+        }
+        o["initialise"] = in;
+    }
     o["last_job"] = m_lastJob;
     o["last_ok"] = m_lastOk;
     o["last_error"] = m_lastError;
@@ -204,7 +213,10 @@ QJsonObject Session::commandHelp() {
         {"state", "everything at a glance: connection, instrument status, job, progress, parameters, capabilities"},
         {"ports", "serial ports, plus sim:lambda750 and sim:uv2101pc"},
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
-        {"connect", "instrument=lambda750|uv2101pc port=<name>|sim [dry_run=true] [yes=true]  (a job)"},
+        {"connect", "instrument=lambda750|uv2101pc port=<name>|sim [dry_run=true] [yes=true]  (a job). A UV-2101PC "
+                    "that is not initialised stops the connect (initialise.needed in state) [sim_cold=true simulates that]"},
+        {"initialise", "UV-2101PC Photometer On (12-step self-test, about 4.5 min), only when the operator asks: "
+                       "connects again and runs it; progress in state.initialise"},
         {"disconnect", "close the port"},
         {"set", "start= end= step= slit= integration= speed=  (nm, nm, nm, nm, s, fast|medium|slow|very slow; null = the instrument's default)"},
         {"scan", "measure with the parameters (a job; Lambda: shown as A when a background exists)"},
@@ -285,6 +297,7 @@ QJsonObject Session::handle(const QJsonObject& r) {
         return ok({{"log_file", path}});
     }
     if (cmd == "plan") return cmdPlan(r);
+    if (cmd == "initialise" || cmd == "initialize") return cmdInitialise(r);
     if (cmd == "instrument" || cmd == "instrument_settings") return cmdInstrumentSettings(r);
     if (cmd == "lamp") {
         if (m_busy) return err("busy with " + m_job);
@@ -402,6 +415,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     if (!sim) m_approvedPorts.insert(port);
     m_lastConnect = r;
     m_lastConnect.remove("yes");
+    m_lastConnect.remove("initialise");   // a reconnect never initialises by itself
+    const bool initialise = r["initialise"].toBool(false);
     if (sim) port = dryRun ? QStringLiteral("dry-run") : "sim:" + kind;
     if (!m_logDir.isEmpty()) {
         const QString dir = m_logDir + "/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + "-" + kind +
@@ -439,12 +454,30 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     }
     const double scale = r.contains("time_scale") ? r["time_scale"].toDouble(1) : m_simScale;
     const ScanParams p = params();
-    startJob("connect", [this, kind, port, sim, dryRun, scale](QString* e) {
+    {
+        QMutexLocker l(&m_mutex);
+        m_initRunning = false;
+        m_initSteps.clear();
+        m_initStartMs = 0;
+    }
+    const bool simCold = sim && r["sim_cold"].toBool(false);
+    startJob("connect", [this, kind, port, sim, dryRun, scale, initialise, simCold](QString* e) {
         auto driver = makeDriver(kind);
+        driver->setAllowInitialise(initialise);
+        driver->setInitProgress([this](int step, int total, const QString& text) {
+            {
+                QMutexLocker l(&m_mutex);
+                if (!m_initRunning) m_initStartMs = QDateTime::currentMSecsSinceEpoch();
+                m_initRunning = true;
+                if (!text.isEmpty()) m_initSteps << text;
+            }
+            setProgress(step, total, {});
+        });
         std::unique_ptr<Transport> io;
         if (sim) {
             auto s = makeSimulator(kind);
             s->setTimeScale(scale);
+            if (simCold) s->setOption("cold", true, e);   // simulate a photometer that is not initialised
             io = std::make_unique<SimTransport>(std::move(s), dryRun);
         } else {
             io = std::make_unique<SerialTransport>(port, driver->serialSettings());
@@ -718,6 +751,10 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
         if (job == "connect" && !r) {
             m_connected = false;
         }
+        if (job == "connect") {
+            m_needsInit = !r && e.startsWith(kNotInitialised);
+            m_initRunning = false;
+        }
     }
     m_log.note(QStringLiteral("job %1 %2%3").arg(job, r ? "done" : "failed", e.isEmpty() ? "" : ": " + e));
     m_busy = false;
@@ -725,6 +762,19 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
     emit stateChanged();
     emit spectrumChanged();
     checkIdle();
+}
+
+QJsonObject Session::cmdInitialise(const QJsonObject& r) {
+    QJsonObject c;
+    {
+        QMutexLocker l(&m_mutex);
+        c = m_lastConnect;
+    }
+    if (c.isEmpty()) return err("connect first");
+    if (isConnected()) return err("already connected and initialised");
+    c["initialise"] = true;
+    if (r.contains("sim_cold")) c["sim_cold"] = r["sim_cold"];
+    return cmdReconnect(c);
 }
 
 QJsonObject Session::cmdReconnect(const QJsonObject& r) {
@@ -739,7 +789,9 @@ QJsonObject Session::cmdReconnect(const QJsonObject& r) {
     c["cmd"] = "connect";
     c["reconnect"] = true;
     if (r.contains("yes")) c["yes"] = r["yes"];
-    m_log.note("reconnecting");
+    if (r["initialise"].toBool()) c["initialise"] = true;
+    if (r.contains("sim_cold")) c["sim_cold"] = r["sim_cold"];
+    m_log.note(r["initialise"].toBool() ? "initialising (the operator asked)" : "reconnecting");
     return cmdConnect(c);
 }
 

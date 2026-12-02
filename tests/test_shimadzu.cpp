@@ -195,10 +195,22 @@ private slots:
         SimTransport io(std::move(simu), false);
         io.setLog(&log);
         QVERIFY(io.open(nullptr));
-        ShimadzuDriver d;
-        d.setTransport(&io);
+        ShimadzuDriver d0;   // not asked to initialise: stops after ESC EOT/NAK and C, sends no A, B or I
+        d0.setTransport(&io);
         QJsonObject id;
+        QVERIFY(!d0.connectInstrument(&id, &e));
+        QVERIFY(e.startsWith(kNotInitialised));
+        QVERIFY(!sim->received().contains("AHello"));
+        QVERIFY(!sim->received().contains(QByteArray("II\0", 3)));
+        ShimadzuDriver d;    // the operator pressed Initialise
+        d.setTransport(&io);
+        d.setAllowInitialise(true);
+        QStringList steps;
+        d.setInitProgress([&steps](int, int, const QString& s) { if (!s.isEmpty()) steps << s; });
+        id = {};
         QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        QCOMPARE(steps.size(), 12);
+        QVERIFY(steps.last().contains("12/12") && steps.last().contains("passed"));
         QVERIFY(!id["initialised_before"].toBool());
         QCOMPARE(id["self_test"].toString(), QStringLiteral("IM0"));
         QCOMPARE(id["firmware"].toString(), QStringLiteral("Rev.A(7D 4F)"));
