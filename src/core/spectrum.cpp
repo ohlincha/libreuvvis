@@ -70,18 +70,19 @@ bool Spectrum::fromJson(const QJsonObject& o, Spectrum* out) {
 }
 
 bool absorbanceFromRatio(const Spectrum& bg, const Spectrum& sample, Spectrum* out, QString* error) {
-    if (bg.size() != sample.size() || bg.isEmpty()) {
+    // the sample may be the first part of the background's points (a scan stopped part way)
+    if (sample.size() > bg.size() || sample.isEmpty()) {
         setErr(error, QStringLiteral("background has %1 points, sample %2").arg(bg.size()).arg(sample.size()));
         return false;
     }
-    for (int i = 0; i < bg.size(); ++i)
+    for (int i = 0; i < sample.size(); ++i)
         if (std::abs(bg.x[i] - sample.x[i]) > 1e-6) {
             setErr(error, QStringLiteral("background and sample wavelengths differ at point %1").arg(i));
             return false;
         }
     *out = sample;
     out->ordinate = kAbs;
-    for (int i = 0; i < bg.size(); ++i) {
+    for (int i = 0; i < sample.size(); ++i) {
         const double b = bg.y[i], s = sample.y[i];
         out->y[i] = (b > 0 && s > 0) ? std::log10(b / s) : NAN;   // NaN where the signal is gone (saturation)
     }

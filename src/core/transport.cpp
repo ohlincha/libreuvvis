@@ -162,7 +162,13 @@ void Simulator::feed(const QByteArray& b) {
     onBytes(b);
 }
 
-double Simulator::now() const { return m_clock.isValid() ? m_clock.nsecsElapsed() / 1e9 / m_scale : 0.0; }
+double Simulator::now() const { return m_clock.isValid() ? m_base + m_clock.nsecsElapsed() / 1e9 / m_scale : m_base; }
+
+void Simulator::setTimeScale(double s) {
+    m_base = now();
+    if (m_clock.isValid()) m_clock.restart();
+    m_scale = s > 0 ? s : 1e-6;
+}
 
 void Simulator::send(const QByteArray& bytes, double delay) {
     if (!m_clock.isValid()) m_clock.start();

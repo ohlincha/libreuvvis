@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QVBoxLayout>
+#include <algorithm>
 
 using namespace uvvis;
 
@@ -40,7 +41,7 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     m_instrument = new QComboBox;
     for (const QString& k : driverKinds()) {
         const QString nick = wf->settings().nickname(k), model = makeDriver(k)->displayName();
-        m_instrument->addItem(nick == model ? model : nick + "  —  " + model, k);
+        m_instrument->addItem(nick == model || model.startsWith(nick) ? nick : nick + "  —  " + model, k);
     }
     m_instrument->setCurrentIndex(std::max(0, m_instrument->findData(kind)));
     m_instrument->setToolTip("The instrument on this port.");
@@ -85,6 +86,11 @@ void ConnectDialog::refresh() {
     for (const QJsonValue& v : m_session->handle({{"cmd", "ports"}})["ports"].toArray()) {
         const QJsonObject p = v.toObject();
         const QString name = p["name"].toString(), d = p["description"].toString();
+        if (name.startsWith("sim:")) {   // "Simulator: Lambda 750", not the internal port name
+            auto drv = makeDriver(name.mid(4));
+            m_port->addItem(QStringLiteral("Simulator: %1 (no instrument)").arg(drv ? drv->displayName() : name.mid(4)), name);
+            continue;
+        }
         m_port->addItem(d.isEmpty() ? name : name + "  —  " + d, name);
     }
     const int i = m_port->findData(cur);
@@ -105,10 +111,13 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
     : QDialog(parent), m_schema(schema) {
     setWindowTitle("Advanced settings");
     auto* v = new QVBoxLayout(this);
+    v->setContentsMargins(24, 22, 24, 20);   // as the other dialogs
+    v->setSpacing(12);
     v->addWidget(muted(sent.isEmpty()
                            ? "The values shown are the usual ones. OK sets all four on the instrument."
                            : "As last set. OK sets all four on the instrument."));
     auto* f = new QFormLayout;
+    f->setSpacing(12);
     for (const QJsonValue& sv : schema) {
         const QJsonObject d = sv.toObject();
         const QJsonValue cur = sent.contains(d["key"].toString()) ? sent[d["key"].toString()] : d["default"];
@@ -135,6 +144,7 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
     }
     v->addLayout(f);
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    bb->button(QDialogButtonBox::Ok)->setProperty("primary", true);
     connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
     v->addWidget(bb);
@@ -160,13 +170,12 @@ SettingsDialog::SettingsDialog(Workflow* wf, QWidget* parent) : QDialog(parent),
     f->setSpacing(12);
     m_ops = new QPlainTextEdit(s.value("operators/names").toStringList().join('\n'));
     m_ops->setMinimumHeight(120);
-    f->addRow("Who measures\n(one per line)", m_ops);
     const QString txt = QFileInfo(s.file()).absolutePath() + "/operators.txt";
-    f->addRow("", muted("Names in " + txt + " are added too (one per line)."));
+    f->addRow("Who measures\n(one per line)", m_ops);
     m_nickLambda = new QLineEdit(s.nickname("lambda750"));
     m_nickShimadzu = new QLineEdit(s.nickname("uv2101pc"));
-    f->addRow("PerkinElmer Lambda 750", m_nickLambda);
-    f->addRow("Shimadzu UV-2101PC", m_nickShimadzu);
+    f->addRow("Lambda 750 shown as", m_nickLambda);
+    f->addRow("UV-2101PC shown as", m_nickShimadzu);
     m_root = new QLineEdit(wf->store().root());
     auto* browse = new QPushButton("Choose…");
     connect(browse, &QPushButton::clicked, this, [this] {
@@ -188,13 +197,18 @@ SettingsDialog::SettingsDialog(Workflow* wf, QWidget* parent) : QDialog(parent),
     m_zero->setToolTip("Lambda 750: before each scan. UV-2101PC: after each blank.");
     f->addRow("", m_zero);
     v->addLayout(f);
+    // below the form: as a form row under the list, this note was drawn over the list
+    auto* opsNote = muted("Names in operators.txt, next to the settings file, are added to Who measures.");
+    opsNote->setToolTip(txt);
+    v->addWidget(opsNote);
     v->addWidget(muted("Settings file: " + s.file()));
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     bb->button(QDialogButtonBox::Ok)->setProperty("primary", true);
     connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
     v->addWidget(bb);
-    resize(620, 0);
+    // tall enough for the wrapped notes at this width (resize(620, 0) left the rows squeezed over each other)
+    resize(620, std::max(minimumSizeHint().height(), v->hasHeightForWidth() ? v->totalHeightForWidth(620) : 0));
 }
 
 void SettingsDialog::accept() {

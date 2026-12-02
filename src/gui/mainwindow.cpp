@@ -60,6 +60,24 @@ using namespace uvvis;
 
 // ---------------------------------------------------------------- small helpers
 
+// A mouse wheel over a list or number field in a scrolling panel scrolls the panel; it changes the field only once
+// the field has been clicked (otherwise scrolling past the speed list changed the speed and called for a new blank).
+class WheelGuard : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject* o, QEvent* e) override {
+        if (e->type() != QEvent::Wheel) return false;
+        auto* w = qobject_cast<QWidget*>(o);
+        if (!w || w->hasFocus()) return false;
+        for (QWidget* p = w->parentWidget(); p; p = p->parentWidget())
+            if (auto* a = qobject_cast<QScrollArea*>(p)) {
+                QCoreApplication::sendEvent(a->viewport(), e);
+                return true;
+            }
+        return false;
+    }
+};
+
 static QIcon measureIcon() {
     QPixmap pm(44, 44);
     pm.fill(Qt::transparent);
@@ -250,6 +268,13 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
         connect(sc, &QShortcut::activated, this, &MainWindow::onEnter);
     }
     statusBar()->addWidget(m_saving);
+    auto* wheelGuard = new WheelGuard(this);
+    for (QScrollArea* a : findChildren<QScrollArea*>())
+        for (QWidget* f : a->widget() ? a->widget()->findChildren<QWidget*>() : QList<QWidget*>())
+            if (qobject_cast<QComboBox*>(f) || qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QTimeEdit*>(f)) {
+                f->setFocusPolicy(Qt::StrongFocus);
+                f->installEventFilter(wheelGuard);
+            }
     resize(1440, 860);
     setMode(0);
     m_sample->setFocus();
@@ -358,7 +383,7 @@ static QLabel* section(const QString& text) {
     return l;
 }
 
-// The settings panel on the left: sample and Measure, the mode, the scan settings, blank and zero, a reading at
+// The settings panel on the right: sample and Measure, blank and zero, the scan settings, the mode, the colour, a reading at
 // one wavelength, and the instrument settings. Always visible; it scrolls only if the window is very low.
 QWidget* MainWindow::buildPanel() {
     auto* area = new QScrollArea;
@@ -389,7 +414,7 @@ QWidget* MainWindow::buildPanel() {
     v->addLayout(bz);
     v->addSpacing(6);
 
-    // scan settings: shown in the left panel, under the mode (how to measure)
+    // scan settings: in the right panel, above the mode
     m_scanBox = new QWidget;
     auto* sv = new QVBoxLayout(m_scanBox);
     sv->setContentsMargins(0, 0, 0, 0);
@@ -501,15 +526,16 @@ QWidget* MainWindow::buildPanel() {
     sv->addLayout(form);
     v->addWidget(m_scanBox);
     v->addSpacing(6);
+    // the order the user set (0.6.8): sample and Measure, blank and zero, scan settings, mode; the colour after it
+    v->addWidget(section("Mode"));
+    v->addWidget(m_modeBox);
+    v->addSpacing(6);
     v->addWidget(section("Colour"));
     m_wheel = new ColourWheel;
     connect(m_wheel, &ColourWheel::bandClicked, this, [this](double nm) {
         m_plot->setMarkers({nm}, {ColourWheel::colour(ColourWheel::segment(nm))});
     });
     v->addWidget(m_wheel);
-    v->addSpacing(6);
-    v->addWidget(section("Mode"));
-    v->addWidget(m_modeBox);
     for (QWidget* f : m_scanBox->findChildren<QWidget*>())
         if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
             f->setMinimumWidth(40);
@@ -867,7 +893,7 @@ QWidget* MainWindow::buildSeriesPage() {
     f->addRow(label("Stop after", "muted"), pair(m_forN, m_forUnit));
     m_whatWl = new QRadioButton("Absorbance at");
     m_whatScan = new QRadioButton("Whole spectrum");
-    m_whatScan->setToolTip("A full scan each time, over the range on the right.");
+    m_whatScan->setToolTip("A full scan each time, over the range in Scan settings.");
     m_wavelengths = new QLineEdit(s.value("gui/series_wavelengths", "520, 450").toString());
     m_wavelengths->setPlaceholderText("nm, e.g. 520, 450");
     (s.value("gui/series_scan", false).toBool() ? m_whatScan : m_whatWl)->setChecked(true);
@@ -917,7 +943,7 @@ QWidget* MainWindow::buildSeriesPage() {
     m_seriesTiming->setWordWrap(true);
     v->addWidget(m_seriesStatus);
     v->addWidget(m_seriesTiming);
-    auto* hint = label("Measure starts the series; Stop ends it. Each point is saved as it comes in.", "muted");
+    auto* hint = label("Start series starts it; Stop ends it.", "muted");
     hint->setWordWrap(true);
     v->addWidget(hint);
     v->addStretch(1);
@@ -1054,7 +1080,7 @@ QWidget* MainWindow::buildCalibPage() {
     m_calUnk = table({"Sample", "A", "Conc."});
     m_calUnk->setToolTip("Concentrations from the calibration line.");
     v->addWidget(m_calUnk);
-    auto* foot = label("Unknowns: put the sample in and press Measure on the right. Everything is saved in "
+    auto* foot = label("Unknowns: put the sample in and press Measure. Everything is saved in "
                        "calibration_NNN.csv in today's folder.", "muted");
     foot->setWordWrap(true);
     v->addWidget(foot);
@@ -1080,7 +1106,7 @@ void MainWindow::refreshCalib() {
     }
     const bool hasStd = !c["standards"].toArray().isEmpty();
     m_calConcUnit->setText(unit);
-    if (m_calTabs->currentIndex() == 0 && !m_splitBtn->isChecked()) {   // the title names what is shown
+    if (m_mode == 3 && m_calTabs->currentIndex() == 0 && !m_splitBtn->isChecked()) {   // the title names what is shown
         m_lastName->setText(c["name"].toString().isEmpty() ? QStringLiteral("New calibration") : c["name"].toString());
         const int ns = int(c["standards"].toArray().size()), nu = int(c["unknowns"].toArray().size());
         m_readout->setText(c["nm"].isDouble() ? QStringLiteral("A at %1 nm · %2 standard%3 · %4 unknown%5")
@@ -1201,7 +1227,7 @@ QWidget* MainWindow::buildQueuePage() {
     row->addWidget(remove, 1, 0);
     row->addWidget(clearQ, 1, 1);
     v->addLayout(row);
-    auto* foot = label("Measure runs the list and asks for each cuvette in turn.", "muted");
+    auto* foot = label("Run queue goes through the list and asks for each cuvette in turn.", "muted");
     foot->setWordWrap(true);
     v->addWidget(foot);
     return page;
@@ -1238,7 +1264,7 @@ void MainWindow::buildMenus() {
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
 
-    // Measure: the same actions as the buttons in the panel on the left
+    // Measure: the same actions as the buttons in the panel on the right
     auto* meas = menuBar()->addMenu("&Measure");
     meas->addAction("&Measure", this, &MainWindow::onBigButton);
     // no Escape shortcut: Escape closing a dialog must never stop a measurement (Banshee, 2026-12-02)
@@ -1366,6 +1392,13 @@ void MainWindow::message(const QString& text, bool error) {
 }
 
 void MainWindow::setMode(int mode) {
+    if ((m_mode == 1 || m_mode == 3) && (mode == 0 || mode == 2)) {   // the series' or calibration's title goes with its view
+        m_readout->clear();
+        m_lastName->setText(m_current.isEmpty() ? QStringLiteral("No measurement shown")
+                            : m_lastName->property("shown").toString().isEmpty() ? m_current.title
+                                                                                 : m_lastName->property("shown").toString());
+        if (!m_current.isEmpty()) updateReadout();
+    }
     m_mode = mode;
     m_modePages->setCurrentIndex(mode);
     for (int i = 0; i < m_modeButtons.size(); ++i) m_modeButtons[i]->setChecked(i == mode);
@@ -1497,7 +1530,8 @@ void MainWindow::fillLampMenu(QMenu* menu) {
         m.addAction(QStringLiteral("%1 is %2: switch %3").arg(name, isOn ? "on" : "off", isOn ? "off" : "on"), this,
                     [this, key, name, isOn] {
             if (isOn && QMessageBox::question(this, "Switch a lamp off",
-                    name + " off?\n\nIt needs several minutes to stabilise after switching on again.") != QMessageBox::Yes)
+                    "Switch the " + name.left(1).toLower() + name.mid(1) +
+                        " off? Switched on again, it needs several minutes to stabilise.") != QMessageBox::Yes)
                 return;
             run({{"cmd", "lamp"}, {"name", key}, {"on", !isOn}});
         });
@@ -1639,7 +1673,7 @@ void MainWindow::pillMenu() {
     QMenu m(this);
     m.addAction("Disconnect", this, [this] {
         if (m_wf->series().running &&
-            QMessageBox::question(this, "Disconnect", "A time series is running. Stop it and disconnect?") != QMessageBox::Yes)
+            QMessageBox::question(this, "Disconnect", "Disconnect? The time series stops; the points so far are saved.") != QMessageBox::Yes)
             return;
         if (m_wf->series().running) run({{"cmd", "series_stop"}});
         run({{"cmd", "disconnect"}});
@@ -1734,7 +1768,7 @@ void MainWindow::pasteQueue() {
 
 void MainWindow::closeEvent(QCloseEvent* e) {
     if (m_wf->series().running &&
-        QMessageBox::question(this, "Quit", "A time series is running. Stop it and quit?") != QMessageBox::Yes) {
+        QMessageBox::question(this, "Quit", "Quit? The time series stops; the points so far are saved.") != QMessageBox::Yes) {
         e->ignore();
         return;
     }
@@ -1744,11 +1778,19 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 // ---------------------------------------------------------------- state -> widgets
 
 void MainWindow::refresh() {
+    {   // a series or queue that starts (also from the local API) shows its own view
+        const bool series = m_wf->series().running || m_wf->series().waitingToStart, queue = m_wf->queueRunning();
+        const bool started = (series && !property("seriesOn").toBool()) || (queue && !property("queueOn").toBool());
+        setProperty("seriesOn", series);
+        setProperty("queueOn", queue);
+        if (started && m_mode != (series ? 1 : 2)) return setMode(series ? 1 : 2);
+    }
     const Theme& th = Theme::current();
     const QJsonObject st = m_session.state();
     const QJsonObject wf = st["workflow"].toObject();
     const bool connected = st["connected"].toBool(), busy = m_session.isActive();
     const QString kind = connected ? st["instrument"].toString() : m_kind;
+    if (connected) m_kind = kind;   // also when connected from the local API: after a disconnect, the same instrument
     const QDateTime now = m_wf->now();
 
     // pill
@@ -1759,7 +1801,17 @@ void MainWindow::refresh() {
     const bool needsInit = st["initialise"].toObject()["needed"].toBool();
     if (!connected) state = busy ? (st["initialise"].toObject()["running"].toBool() ? "initialising…" : "connecting…")
                                  : needsInit ? "not initialised: click to initialise" : "not connected";
-    else if (busy) { state = wf["procedure"].toString(st["job"].toString()); state = state.isEmpty() ? "busy" : state + "…"; dot = th.accent; }
+    else if (busy) {   // what it is doing, in words (not the command's name)
+        static const QHash<QString, QString> doing{
+            {"measure", "measuring"}, {"blank", "measuring the blank"}, {"read", "reading"},
+            {"reconnect", "reconnecting"}, {"scan", "scanning"}, {"baseline", "measuring the blank"},
+            {"autozero", "auto zero"}, {"goto", "moving"}, {"read_at", "reading"}, {"connect", "connecting"},
+            {"settings", "sending the settings"}, {"instrument", "sending the settings"}, {"lamp", "switching a lamp"},
+            {"clear", "resetting"}};
+        const QString what = wf["procedure"].toString(st["job"].toString());
+        state = what.isEmpty() ? QStringLiteral("busy") : doing.value(what, what) + "…";
+        dot = th.accent;
+    }
     else if (warm == "warming up") { state = "warming up"; dot = th.accent; }
     else if (warm == "not ready") { state = "not ready"; dot = th.accent; }
     else { state = "ready"; dot = th.green; }
@@ -1854,7 +1906,7 @@ void MainWindow::refresh() {
         m_measure->setToolTip("Measure an unknown: its concentration comes from the calibration line.");
     }
     if (prompt && !(m_mode == 1 && stop)) { big = "Continue"; enable = !busy; }
-    if (busy && !stop) big = (m_mode == 0 || m_mode == 3 ? QStringLiteral("Measuring…") : big);
+    if (busy && !stop) big = !connected ? QStringLiteral("Connecting…") : (m_mode == 0 || m_mode == 3 ? QStringLiteral("Measuring…") : big);
     if (m_mode == 0 && s.running) { enable = false; m_measure->setToolTip("A time series is running"); }
     else if (!connected) m_measure->setToolTip("Connect to an instrument first (click the instrument at the top)");
     else if (m_mode != 3) m_measure->setToolTip("");
@@ -1871,7 +1923,7 @@ void MainWindow::refresh() {
                                      : "The scan runs from the first wavelength down to the second.");
         const bool queue = m_mode == 2;
         m_sample->setEnabled(!queue);
-        m_sampleBox->setToolTip(queue ? "In Queue mode the names come from the list on the left." : QString());
+        m_sampleBox->setToolTip(queue ? "In Queue mode the names come from the queue list." : QString());
         m_plot->setPlaceholder(connected ? QStringLiteral("No spectrum yet. Press Measure.")
                                          : QStringLiteral("Not connected. Click an instrument at the top right."));
     }
@@ -1885,7 +1937,7 @@ void MainWindow::refresh() {
     const QString preset = wf["preset"].toString();
     for (QPushButton* c : m_presetChips) c->setChecked(c->property("preset").toString() == preset);
     // the selected instrument's lists and defaults, also before connecting
-    QJsonObject caps = st["capabilities"].toObject();
+    QJsonObject caps = connected ? st["capabilities"].toObject() : QJsonObject();   // not the last instrument's
     if (caps.isEmpty())
         if (auto d = makeDriver(kind)) caps = d->capabilities().toJson();
     for (QPushButton* c : m_presetChips)   // NIR ranges only where the instrument reaches them (Lambda 750)
@@ -1893,7 +1945,7 @@ void MainWindow::refresh() {
     const QJsonObject defs = caps["defaults"].toObject();
     QJsonObject par = st["params"].toObject();
     for (const char* k : {"step", "slit", "integration", "speed"})
-        if (par[k].isNull() || par[k].isUndefined() || par[k].toString() == "") {
+        if (par[k].isNull() || par[k].isUndefined() || (par[k].isString() && par[k].toString().isEmpty())) {
             if (defs.contains(k)) par[k] = defs[k];
         }
     auto sync = [](QDoubleSpinBox* sp, const QJsonValue& v) {
@@ -2209,6 +2261,7 @@ void MainWindow::showFile(const QString& path, const QString& kind) {
     m_plot->setSpectra(m_current, m_previous);
     m_wheel->setSpectrum(m_current);
     m_lastName->setText(QFileInfo(path).completeBaseName());
+    m_lastName->setProperty("shown", m_lastName->text());   // back to this title after the calibration view
     m_readout->setProperty("saved", kind == "spectrum");
     updateReadout();
     updateRatio();
@@ -2399,13 +2452,18 @@ void MainWindow::onActivity() {
             const QString what = jobs.value(m.captured(1), m.captured(1));
             s = m.captured(2) == "started" ? what + "…" : m.captured(2) == "done" ? what + ": done"
                                                                                    : what + " failed: " + m.captured(4);
+            if (m.captured(4).startsWith(QLatin1String(kNotInitialised)))   // the question about it is on screen
+                s = QStringLiteral("The photometer is not initialised.");
         } else if (const auto p = proc.match(s); p.hasMatch() && procs.contains(p.captured(1))) {   // a whole procedure
-            s = procs[p.captured(1)] + (p.captured(2) == "done"   ? QStringLiteral(": done")
+            if (p.captured(1) == "connection" && p.captured(2) == "failed" && !p.captured(4).isEmpty()) s = p.captured(4);
+            else s = procs[p.captured(1)] + (p.captured(2) == "done"   ? QStringLiteral(": done")
                                         : p.captured(4).isEmpty() ? QStringLiteral(": failed")
                                                                   : ": failed: " + p.captured(4));
         } else if (s.startsWith("waiting for the operator: ")) {
             s = s.mid(26);
         }
+        if (s == m_activity->property("last").toString()) continue;   // a repeated error (idle polling) once only
+        m_activity->setProperty("last", s);
         const QString time = QDateTime::fromMSecsSinceEpoch(qint64(e.t * 1000)).toString("HH:mm:ss");
         m_activity->appendPlainText(time + "  " + s);
     }

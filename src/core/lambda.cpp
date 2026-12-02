@@ -416,8 +416,8 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         ~Disarm() {
             const bool stopped = stop && *stop;
             if (armed || stopped) {
-                d->m_io->note(armed ? "scan abandoned after it was set up: stopped (SYST:STOP)"
-                                    : "stop requested (SYST:STOP)");
+                d->m_io->note(armed ? "scan abandoned after it was set up: stopped"
+                                    : "stop requested");
                 QString e;
                 d->sendStop(&e);
             }
@@ -456,7 +456,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     ErrorLine runErr;
     if (!a.startsWith("OK:") && parseError(a, &runErr) && runErr.code == 140) {
         // a scan left armed earlier: clear it once (SYST:STOP), set up again, and try once more
-        m_io->note("a scan was still set up on the instrument: cleared and started again (ERROR 140)");
+        m_io->note("a scan was still set up on the instrument: cleared and started again");
         disarm.armed = false;
         QString e2;
         drainScan();
@@ -487,7 +487,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     bool stopped = false;
     while (vals.size() < n) {
         if (stop) {
-            m_io->note("stop requested (SYST:STOP)");
+            m_io->note("stop requested");
             QString e2;
             disarm.armed = false;
             disarm.stop = nullptr;   // the stop is sent here; the guard must not send it again
@@ -526,7 +526,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         }
     }
     if (!stopped) {   // all points arrived: read on to ERROR 110, as the vendor does, before anything else
-        if (!drainScan()) m_io->note("the scan did not end cleanly; if the next scan reports busy, use Instrument → Reset (no ERROR 110)");
+        if (!drainScan()) m_io->note("the scan did not end cleanly; if the next scan reports busy, use Instrument → Reset");
         disarm.armed = false;
     }
     if (vals.size() > n) {

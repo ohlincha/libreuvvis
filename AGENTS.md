@@ -74,14 +74,14 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `calib_unknown` | [`name`] | measure an unknown; concentration from the line |
 | `calib_use` / `calib_remove` / `calib_new` / `calib_status` | `index`, `use` / `kind`, `index` | edit, start again, read the fit (slope, intercept, R², absorptivity) |
 | `instrument` | settings from `state.capabilities.settings` (UV-2101PC: `detector` pm/aux/auto, `detector_change_nm`, `source_change_nm`, `sr_exchange` normal/inverse) | without values: the list and `sent`; with values: a job. Advanced: change only when the operator asks |
-| `stop` | | Lambda: SYST:STOP as the vendor's Stop button. UV-2101PC: ESC ENQ in place of the next ACK, as UVPC's Stop; the scan keeps the points so far |
+| `stop` | | Lambda: SYST:STOP as the vendor's Stop button. UV-2101PC: ESC ENQ in place of the next ACK, as UVPC's Stop. A stopped scan keeps the points so far: saved (marked `stopped`) like a finished one |
 | `wait` | `timeout` (s) | until the job is done; its result |
 | `spectrum` | `which` (current, background), `ordinate` (A, %T, raw), `points` | |
 | `save` / `open` | `path` | save .csv/.jdx; open .SPC/.csv |
 | `log` | `tail` or `since`, `max` | `entries`: `seq`, `time`, `kind` (out, in, note, error), `hex`, `text` (control bytes as `<ENQ>`, `<ACK>`, `\n`) |
 | `log_file` | `path` | also append the log there (LibreTap session format) |
 | `plan` | `action` (connect, scan), `instrument` | what would be sent |
-| `sim` | `key` (`sample`, `time_scale`, `kinetics` (τ, s), `unplugged`, UV-2101PC: `power_on`), `value` | simulator only |
+| `sim` | `key` (`sample`, `time_scale`, `kinetics` (τ, s), `concentration`, `unplugged` (a pulled cable), `adapter_unplugged` (the USB adapter pulled out), UV-2101PC: `power_on`), `value` | simulator only |
 | `read_at` | `nm` (a number or a list) | a job: go to each wavelength, read; result in `readings` |
 | `poll` | `interval_ms` | idle status polling (default 1500; 0 = off) |
 
@@ -107,7 +107,7 @@ LibreUVVisCLI --remote workflow                        # all of it: blank (age, 
 
 | command | arguments | notes |
 |---|---|---|
-| `measure` | `name`, `prompt` (true), `skip_blank` | No blank, or a stale one: answers `waiting: "blank"` with a `prompt`; the operator puts the blank in, then `continue` measures it and asks for the sample, `continue` again measures. `prompt=false`: an error instead. `skip_blank=true`: scan without a blank (only if the operator wants that) |
+| `measure` | `name`, `prompt` (true), `skip_blank` | No blank, or a stale one: answers `waiting: "blank"` with a `prompt`; the operator puts the blank in, then `continue` measures it and stops (idle); `measure` again measures the sample. `prompt=false`: an error instead. `skip_blank=true`: scan without a blank (only if the operator wants that) |
 | `blank` | `name` (water), `prompt` (false) | measures the blank now (Lambda: background scan; UV-2101PC: baseline, then auto zero with the blank in) |
 | `skip_blank` | | at the blank prompt before a scan: scan without a blank. The files record `blank_skipped` |
 | `continue` (`next`, `queue_next`) | `blank` (its name) | answers the current prompt: the operator pressed Enter. Only after the operator has done what the prompt says |

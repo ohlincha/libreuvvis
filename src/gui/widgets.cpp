@@ -238,9 +238,9 @@ void CalibrationPlot::paintEvent(QPaintEvent*) {
         p.setPen(th.faint);
         p.setFont(Theme::ui(15));
         p.drawText(rect(), Qt::AlignCenter,
-                   std::isfinite(m_nm) ? QStringLiteral("No standards yet. Enter a concentration on the left and press "
+                   std::isfinite(m_nm) ? QStringLiteral("No standards yet. Enter a concentration under Standards and press "
                                                         "Measure standard.")
-                                       : QStringLiteral("Set the wavelength on the left, then measure the standards."));
+                                       : QStringLiteral("Set the wavelength under Calibrate, then measure the standards."));
         return;
     }
     cmax = cmax > 0 ? cmax * 1.1 : 1;

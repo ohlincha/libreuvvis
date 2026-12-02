@@ -250,7 +250,7 @@ QJsonObject Session::commandHelp() {
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
         {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},
         {"plan", "action=connect|scan [instrument=...]: what would be sent"},
-        {"sim", "key=sample|time_scale|unplugged value=...: simulator controls (simulated connections only)"},
+        {"sim", "key=sample|time_scale|unplugged|adapter_unplugged value=...: simulator controls (simulated connections only)"},
         {"poll", "interval_ms=<ms>: idle status polling (0 = off)"},
     };
     QJsonObject o;
@@ -738,7 +738,12 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         const QString title = r["title"].toString();
         startJob(job, [this, p, progress, title](QString* e) {
             Spectrum s;
-            if (!m_driver->scan(p, &s, progress, m_stop, e)) return false;
+            if (!m_driver->scan(p, &s, progress, m_stop, e)) {
+                // Stop keeps the points so far (as the vendor programs did); a stopped background is not kept
+                if (!s.meta.value("stopped").toBool() || s.size() < 2) return false;
+                m_log.note(*e + "; the points so far are kept");
+                e->clear();
+            }
             s.title = title.isEmpty() ? QStringLiteral("scan ") + s.time.toString("yyyy-MM-dd HH:mm:ss") : title;
             QMutexLocker l(&m_mutex);
             if (s.ordinate == kRaw && !m_background.isEmpty()) {
@@ -978,6 +983,12 @@ QJsonObject Session::cmdSim(const QJsonObject& r) {
             if (value.isBool()) st->setUnplugged(value.toBool());
             done = true;
             now = st->unplugged();
+            return;
+        }
+        if (key == "adapter_unplugged") {   // the adapter itself: the session disconnects by itself
+            if (value.isBool()) st->setAdapterGone(value.toBool());
+            done = true;
+            now = st->lost();
             return;
         }
         if (!value.isUndefined() && !value.isNull()) done = st->simulator()->setOption(key, value, &e);
