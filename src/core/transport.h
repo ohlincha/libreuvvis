@@ -35,6 +35,8 @@ public:
     virtual QString describe() const = 0;
     virtual bool isSimulated() const { return false; }
     virtual bool isDryRun() const { return false; }
+    // True once the port itself has gone (USB adapter unplugged): nothing more can be sent or received.
+    virtual bool lost() const { return false; }
 
     void setLog(TrafficLog* log) { m_log = log; }
     TrafficLog* log() const { return m_log; }
@@ -64,6 +66,7 @@ public:
     void close() override;
     bool isOpen() const override;
     QString describe() const override;
+    bool lost() const override;
     // Advice for the operator when a port will not open (QSerialPort::SerialPortError as int); "" if none.
     static QString openHint(int err, const QString& portName);
 

@@ -408,7 +408,11 @@ static void fillDefaults(ScanParams* p, const Capabilities& c, double slitNow = 
 
 QJsonObject Session::cmdConnect(const QJsonObject& r) {
     if (m_busy) return err("busy with " + m_job);
-    if (isConnected()) return err("already connected; disconnect first");
+    if (isConnected()) {
+        bool gone = false;
+        QMetaObject::invokeMethod(m_worker, [this, &gone] { gone = dropIfLost(); }, Qt::BlockingQueuedConnection);
+        if (!gone) return err("already connected; disconnect first");
+    }
     const QString kind = normalizeKind(r["instrument"].toString());
     auto probe = makeDriver(kind);
     if (!probe) return err("instrument=lambda750 (PerkinElmer Lambda 750/900) or instrument=uv2101pc (Shimadzu UV-2101PC)");
@@ -774,6 +778,7 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
         if (job != "connect" && !m_driver) e = "not connected";
         else r = work(&e);
         if (!r && m_io && !m_io->fault().isEmpty()) e = m_io->fault();
+        if (!r && job != "connect" && dropIfLost()) e = lostMessage();
         QMetaObject::invokeMethod(this, [this, job, r, e] { finishJob(job, r, e); }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
 }
@@ -864,7 +869,35 @@ void Session::pollStatus() {   // worker thread
         }
     }
     m_inPoll = false;
+    if (!r && dropIfLost()) {
+        QMetaObject::invokeMethod(this, [this] { reportResult("connection", false, lostMessage()); },
+                                  Qt::QueuedConnection);
+        return;
+    }
     emit stateChanged();
+}
+
+QString Session::lostMessage() const {
+    return QStringLiteral("The serial adapter was unplugged, so LibreUVVis disconnected. Plug it into the instrument "
+                          "and press Connect.");
+}
+
+// worker thread: if the port itself has gone (adapter unplugged), close everything so Connect works again
+bool Session::dropIfLost() {
+    if (!m_io || !m_io->lost()) return false;
+    m_pollTimer->stop();
+    m_io->note("the port has gone (adapter unplugged): disconnected");
+    m_io->close();
+    m_driver.reset();
+    m_io.reset();
+    {
+        QMutexLocker l(&m_mutex);
+        m_connected = false;
+        m_status = {};
+        m_transportDesc.clear();
+    }
+    m_log.note("disconnected: the adapter was unplugged");
+    return true;
 }
 
 QJsonObject Session::cmdSpectrum(const QJsonObject& r) {
