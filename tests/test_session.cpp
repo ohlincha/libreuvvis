@@ -68,6 +68,30 @@ private slots:
         QSKIP("needs a pty");
 #endif
     }
+    void initialiseOnlyWhenAsked() {   // Frankie, 2026-12-02: Photometer On is the operator's decision
+        Session s;
+        s.setSimTimeScale(0.005);
+        QJsonObject r = s.handle({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", "sim"}, {"sim_cold", true}});
+        QVERIFY(r["ok"].toBool());
+        QVERIFY(waitJob(s));
+        QVERIFY(!s.state()["last_ok"].toBool());
+        QVERIFY(!s.isConnected());
+        QJsonObject in = s.state()["initialise"].toObject();
+        QVERIFY(in["needed"].toBool());
+        QVERIFY(s.state()["last_error"].toString().startsWith(kNotInitialised));
+        r = s.handle({{"cmd", "initialise"}, {"sim_cold", true}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(waitJob(s));
+        QVERIFY(s.isConnected());
+        in = s.state()["initialise"].toObject();
+        QVERIFY(!in["needed"].toBool() && !in["running"].toBool());
+        QCOMPARE(in["steps"].toArray().size(), 12);
+        s.handle({{"cmd", "disconnect"}});
+        r = s.handle({{"cmd", "reconnect"}});   // a reconnect does not initialise by itself
+        QVERIFY(waitJob(s));
+        QVERIFY(!s.state()["last_ok"].toBool());
+        QVERIFY(s.state()["initialise"].toObject()["needed"].toBool());
+    }
     void shimadzuThroughSession() {
         QTemporaryDir dir;
         Session s;

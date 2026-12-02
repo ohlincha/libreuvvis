@@ -92,6 +92,7 @@ private:
     QJsonObject cmdPlan(const QJsonObject& r);
     QJsonObject cmdSim(const QJsonObject& r);
     QJsonObject cmdBackground(const QJsonObject& r);
+    QJsonObject cmdInitialise(const QJsonObject& r);
     QJsonObject cmdReconnect(const QJsonObject& r);
     QJsonObject cmdInstrumentSettings(const QJsonObject& r);
 
@@ -120,6 +121,10 @@ private:
     QString m_job, m_lastJob, m_lastError;
     bool m_lastOk = true;
     int m_done = 0, m_total = 0;
+    // Photometer On: needed (connect stopped at NAK), running (self-test steps arriving), its steps so far
+    bool m_needsInit = false, m_initRunning = false;
+    QStringList m_initSteps;
+    qint64 m_initStartMs = 0;
     ScanParams m_params;
     QJsonObject m_instSettings;   // instrument settings as last sent by this session (empty: none sent)
     Spectrum m_spectrum, m_background, m_partial;

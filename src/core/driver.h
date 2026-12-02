@@ -64,6 +64,7 @@ struct Capabilities {
     QJsonObject toJson() const;
 };
 
+inline constexpr const char* kNotInitialised = "not initialised: ";
 using ProgressFn = std::function<void(int done, int total, const Spectrum& partial)>;
 
 class Driver {
@@ -86,6 +87,11 @@ public:
     Transport* transport() const { return m_io; }
 
     virtual bool connectInstrument(QJsonObject* identity, QString* error) = 0;
+    // UV-2101PC Photometer On (a 12-step self-test): connect runs it only when the operator asked (Initialise);
+    // otherwise connect fails with an error that starts with kNotInitialised.
+    void setAllowInitialise(bool on) { m_allowInit = on; }
+    using InitFn = std::function<void(int step, int total, const QString& text)>;
+    void setInitProgress(InitFn f) { m_initProgress = std::move(f); }
     virtual bool status(InstrumentStatus* st, QString* error) = 0;
     virtual bool validate(const ScanParams& p, QString* error) const = 0;
     // About how long a scan with these parameters takes (s), from the recordings; NaN if not known.
@@ -106,6 +112,8 @@ public:
 
 protected:
     Transport* m_io = nullptr;
+    bool m_allowInit = false;
+    InitFn m_initProgress;
 };
 
 QStringList driverKinds();                                     // {"lambda750", "uv2101pc"}

@@ -11,6 +11,8 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
@@ -197,6 +199,11 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     connect(&m_session, &Session::stateChanged, this, &MainWindow::refresh);
     connect(&m_session, &Session::spectrumChanged, this, &MainWindow::onSpectrum);
     connect(&m_session, &Session::jobFinished, this, [this](const QString& job, bool ok, const QString& err) {
+        if (!ok && job == "connect" && err.startsWith(kNotInitialised)) {
+            QTimer::singleShot(0, this, [this] { offerInitialise(); });
+            return;
+        }
+        if (!ok && job == "connect" && m_initShown) return;   // the init dialog says what failed
         if (!ok && job == "connect")
             QMessageBox::warning(this, "Connection failed", err + "\n\nThe traffic log (Instrument → Traffic log) shows every byte.");
         else if (!ok)
@@ -1236,6 +1243,10 @@ void MainWindow::buildMenus() {
         m_wf->settings().setValue("gui/traffic_log", !m_logDock->isHidden());
     });
     inst->addAction(tl);
+    auto* cold = inst->addAction("Simulator: photometer not initialised");
+    cold->setCheckable(true);
+    cold->setToolTip("The UV-2101PC simulator starts like an instrument just switched on, to try Initialise offline");
+    connect(cold, &QAction::toggled, this, [this](bool on) { m_simCold = on; });
     auto* hide = inst->addAction("Hide idle polling in the log");
     hide->setCheckable(true);
     hide->setChecked(m_logHideIdle);
@@ -1456,10 +1467,114 @@ void MainWindow::connectDialog() {
     m_kind = d.instrument();
     m_wf->settings().setValue("gui/last_instrument", m_kind);
     m_wf->settings().setValue("gui/last_port", d.port());
-    run({{"cmd", "connect"}, {"instrument", m_kind}, {"port", d.port()}, {"dry_run", d.dryRun()}});
+    QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d.port()}, {"dry_run", d.dryRun()}};
+    if (m_simCold && (d.port().startsWith("sim") || d.dryRun())) r["sim_cold"] = true;
+    run(r);
+}
+
+void MainWindow::offerInitialise() {
+    const QString name = m_wf->settings().nickname(m_kind);
+    QDialog d(this);
+    d.setWindowTitle(name + " is not initialised");
+    d.setMinimumWidth(560);
+    auto* v = new QVBoxLayout(&d);
+    v->setSpacing(12);
+    auto* head = new QLabel(name + "'s photometer has not been initialised since it was switched on.");
+    head->setWordWrap(true);
+    head->setStyleSheet("font-size: 16px; font-weight: 600;");
+    auto* text = new QLabel("Initialise it now? This is the vendor's Photometer On: a self-test of 12 steps, about "
+                            "4.5 minutes. Keep the sample compartment shut, and don't disconnect or switch off while "
+                            "it runs.");
+    text->setWordWrap(true);
+    v->addWidget(head);
+    v->addWidget(text);
+    auto* bb = new QDialogButtonBox;
+    auto* go = bb->addButton("Initialise (about 4.5 min)", QDialogButtonBox::AcceptRole);
+    go->setProperty("primary", true);
+    go->setDefault(true);
+    bb->addButton("Not now", QDialogButtonBox::RejectRole);
+    connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    v->addWidget(bb);
+    if (!m_demoInit && d.exec() != QDialog::Accepted) return;
+    QJsonObject r{{"cmd", "initialise"}};
+    if (m_simCold) r["sim_cold"] = true;
+    run(r);
+}
+
+void MainWindow::refreshInit(const QJsonObject& st) {
+    const QJsonObject in = st["initialise"].toObject();
+    const bool running = in["running"].toBool();
+    if (!running && !m_initShown) return;
+    if (!m_initDlg) {
+        m_initDlg = new QDialog(this);
+        m_initDlg->setModal(true);   // nothing else while the self-test runs
+        m_initDlg->setMinimumWidth(520);
+        auto* v = new QVBoxLayout(m_initDlg);
+        v->setSpacing(10);
+        m_initHead = new QLabel;
+        m_initHead->setWordWrap(true);
+        m_initHead->setStyleSheet("font-size: 16px; font-weight: 600;");
+        m_initBar = new QProgressBar;
+        m_initBar->setRange(0, 12);
+        m_initBar->setTextVisible(false);
+        m_initLeft = label("", "muted");
+        m_initSteps = new QLabel;
+        m_initSteps->setTextFormat(Qt::RichText);
+        m_initSteps->setWordWrap(true);
+        m_initClose = new QPushButton("Close");
+        m_initClose->setProperty("primary", true);
+        connect(m_initClose, &QPushButton::clicked, m_initDlg, &QDialog::accept);
+        v->addWidget(m_initHead);
+        v->addWidget(m_initBar);
+        v->addWidget(m_initLeft);
+        v->addWidget(m_initSteps);
+        v->addWidget(m_initClose, 0, Qt::AlignRight);
+        connect(m_initDlg, &QDialog::finished, this, [this] { m_initShown = false; });
+    }
+    const QString name = m_wf->settings().nickname(st["instrument"].toString().isEmpty() ? m_kind : st["instrument"].toString());
+    const QJsonArray steps = in["steps"].toArray();
+    const int done = steps.size();
+    QStringList lines;
+    bool failed = false;
+    for (const QJsonValue& s : steps) {
+        const QString t = s.toString();
+        const bool ok = t.endsWith("passed");
+        failed |= !ok;
+        lines << QStringLiteral("<span style='color:%1'>%2</span> %3")
+                     .arg(ok ? Theme::current().green.name() : "#e53935", ok ? "✓" : "✗", t.toHtmlEscaped());
+    }
+    if (running) lines << QStringLiteral("<span style='color:%1'>… step %2/12</span>").arg(Theme::current().faint.name()).arg(done + 1);
+    m_initSteps->setText(lines.join("<br>"));
+    m_initBar->setValue(done);
+    m_initDlg->setWindowTitle("Initialising " + name);
+    if (running) {
+        m_initHead->setText("Initialising " + name + " (Photometer On). Don't disconnect, switch off or open the "
+                            "sample compartment.");
+        const int left = int(in["left_s"].toDouble());
+        m_initLeft->setText(QStringLiteral("Step %1 of 12 · about %2 left").arg(std::min(done + 1, 12))
+                                .arg(left >= 60 ? QStringLiteral("%1 min %2 s").arg(left / 60).arg(left % 60, 2, 10, QChar('0'))
+                                                : QStringLiteral("%1 s").arg(left)));
+        m_initClose->setVisible(false);
+    } else {
+        const bool ok = st["connected"].toBool() && done == 12 && !failed;
+        m_initHead->setText(ok ? "All 12 steps passed. " + name + " is ready."
+                               : "Initialisation failed: " + st["last_error"].toString());
+        m_initLeft->setText(ok ? QString() : QStringLiteral("Switch the instrument off and on, then initialise again."));
+        m_initClose->setVisible(true);
+    }
+    if (!m_initDlg->isVisible()) m_initDlg->show();
+    m_initShown = true;
 }
 
 void MainWindow::pillMenu() {
+    if (!m_session.isConnected() && m_session.state()["initialise"].toObject()["needed"].toBool()) {
+        QMenu m(this);
+        m.addAction("Initialise the photometer (about 4.5 min)…", this, &MainWindow::offerInitialise);
+        m.addAction("Connect…", this, &MainWindow::connectDialog);
+        m.exec(QCursor::pos());
+        return;
+    }
     if (!m_session.isConnected()) return connectDialog();
     QMenu m(this);
     m.addAction("Disconnect", this, [this] {
@@ -1581,7 +1696,9 @@ void MainWindow::refresh() {
     QString state;
     QColor dot = th.faint;
     const QString warm = st["warm_up"].toObject()["state"].toString();
-    if (!connected) state = busy ? "connecting…" : "not connected";
+    const bool needsInit = st["initialise"].toObject()["needed"].toBool();
+    if (!connected) state = busy ? (st["initialise"].toObject()["running"].toBool() ? "initialising…" : "connecting…")
+                                 : needsInit ? "not initialised: click to initialise" : "not connected";
     else if (busy) { state = wf["procedure"].toString(st["job"].toString()); state = state.isEmpty() ? "busy" : state + "…"; dot = th.accent; }
     else if (warm == "warming up") { state = "warming up"; dot = th.accent; }
     else if (warm == "not ready") { state = "not ready"; dot = th.accent; }
@@ -1595,6 +1712,7 @@ void MainWindow::refresh() {
                             "Disconnect and connect to the instrument's port (dry run off) to measure.");
     setWindowTitle(simulated ? "LibreUVVis — SIMULATOR (not the instrument)" : "LibreUVVis");
     m_dot->setColor(dot);
+    refreshInit(st);
     m_pillModel->setText(instrumentModel(kind) + " · " + state);
     for (QPushButton* b : m_instChips) {
         b->setChecked(b->property("kind").toString() == kind);
@@ -2145,6 +2263,12 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
     const QString kind = normalizeKind(kind0).isEmpty() ? QStringLiteral("uv2101pc") : normalizeKind(kind0);
     m_session.setSimTimeScale(0.02);
     m_kind = kind;
+    if (mode.startsWith("init")) {   // init-offer: the question; init: the self-test running
+        m_simCold = true;
+        m_demoInit = mode == "init";
+        m_session.handle({{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}, {"sim_cold", true}});
+        return;
+    }
     m_session.handle({{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}});
     m_session.waitIdle(30000);
     m_session.handle({{"cmd", "preset_set"}, {"name", "vis"}});

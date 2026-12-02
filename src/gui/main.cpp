@@ -67,6 +67,8 @@ int main(int argc, char** argv) {
         const int ms = int((p.size() > 1 ? p[1].toDouble() : 3) * 1000);
         QTimer::singleShot(ms, &w, [&w, p] {
             w.grab().save(p[0]);
+            for (QWidget* t : QApplication::topLevelWidgets())   // an open dialog too: x-dialog.png
+                if (t != &w && t->isVisible() && t->inherits("QDialog")) t->grab().save(QString(p[0]).replace(".png", "-dialog.png"));
             QApplication::quit();
         });
     }

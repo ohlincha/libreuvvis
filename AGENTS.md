@@ -60,6 +60,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 |---|---|---|
 | `state` | | `connected`, `instrument`, `status` (phase, wavelength, live reading, age), `warm_up` (what the instrument reports), `busy`, `job`, `progress`, `last_job`/`last_ok`/`last_error`, `params`, `capabilities` (incl. `notes`: what is unknown), `log_file`, `workflow` |
 | `connect` | `instrument` (`lambda750`, `uv2101pc`), `port` (or `sim`), `dry_run`, `yes` | a job |
+| `initialise` | | UV-2101PC only, and only when the operator asks: a connect that found the photometer not initialised fails with `not initialised: …` and `state.initialise.needed`; this connects again and runs the vendor's Photometer On (12-step self-test, about 4.5 min). Progress: `state.initialise` (`steps`, `left_s`). `sim_cold=true` on connect simulates it |
 | `disconnect` | | |
 | `set` | `start`, `end`, `step`, `slit`, `integration` | nm, nm, nm, nm, s; `null` = leave as it is. Scans run downward (start > end) |
 | `scan` | the same, optional | a job. UV-2101PC: absorbance. Lambda: raw energy, or A if a matching background exists |

@@ -83,6 +83,15 @@ private:
     void onEnter();
     void connectDialog();
     void pillMenu();
+    void offerInitialise();                    // UV-2101PC not initialised: the operator decides
+    void refreshInit(const QJsonObject& st);   // the Photometer On progress dialog
+    bool m_simCold = false;                    // simulator: a photometer that is not initialised
+    class QDialog* m_initDlg = nullptr;
+    QLabel *m_initHead = nullptr, *m_initSteps = nullptr, *m_initLeft = nullptr;
+    class QProgressBar* m_initBar = nullptr;
+    QPushButton* m_initClose = nullptr;
+    bool m_initShown = false;
+    bool m_demoInit = false;   // demo "init": answer the offer with Initialise
     void showFile(const QString& path, const QString& kind);
     void updateReadout();
     void updateRatio();
