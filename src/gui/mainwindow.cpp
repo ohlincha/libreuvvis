@@ -2163,8 +2163,23 @@ void MainWindow::onSpectrum() {
     // live: the scan as it comes in, with the last measurement faint behind it
     const QJsonObject st = m_session.state();
     if (st["job"].toString() != "scan") return;
-    const Spectrum s = m_session.spectrum();
+    Spectrum s = m_session.spectrum();
     if (s.isEmpty()) return;
+    // The Lambda streams raw energy (lamp × grating × detector): with a blank, show A point by point, as the result
+    // will be. The raw curve looks like a spectrum but is not the sample's (Banshee, 2026-12-02).
+    if (s.ordinate == kRaw) {
+        const Spectrum bg = m_session.background();
+        bool ok = bg.size() >= s.size();
+        for (int i = 0; ok && i < s.size(); ++i) ok = std::abs(bg.x[i] - s.x[i]) < 1e-6;
+        if (ok) {
+            for (int i = 0; i < s.size(); ++i)
+                s.y[i] = s.y[i] > 0 && bg.y[i] > 0 ? std::log10(bg.y[i] / s.y[i]) : NAN;
+            s.ordinate = kAbs;
+        }
+    }
+    const ScanParams sp = m_session.params();   // the whole range on the axis while the scan fills in
+    if (!s.meta.contains("start_nm")) s.meta["start_nm"] = sp.startNm;
+    if (!s.meta.contains("end_nm")) s.meta["end_nm"] = sp.endNm;
     if (m_mode == 1 && seriesIsScan()) m_plot->setSpectra(s, {});
     else m_plot->setSpectra(s, m_current);
     m_lastName->setText(s.title.isEmpty() ? QStringLiteral("Measuring…") : s.title + "…");
