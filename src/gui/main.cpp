@@ -2,6 +2,9 @@
 //   LibreUVVis [--server NAME] [--settings FILE] [--data-root DIR] [--theme dark|light]
 //              [--demo lambda750|uv2101pc [--mode single|series|queue]] [FILE.SPC|FILE.csv]
 // Environment: LIBREUVVIS_SHOT=file.png[,seconds] saves a picture of the window and quits (tests, documentation).
+#include <cstdio>
+#include <QScreen>
+#include <algorithm>
 #include "gui/mainwindow.h"
 #include "gui/theme.h"
 
@@ -55,7 +58,18 @@ int main(int argc, char** argv) {
     Theme::apply(&app, cl.isSet(theme) ? cl.value(theme) : QStringLiteral("dark"));
     MainWindow w(cl.value(server), cl.value(settings), cl.value(dataRoot));
     if (!cl.isSet(theme)) w.setTheme(w.workflow()->settings().value("gui/theme", "dark").toString(), false);
-    w.show();
+    // never larger than the screen (selenium: 1536x864 at 125 %); small screens start maximised
+    if (QScreen* scr = w.screen()) {
+        const QRect avail = scr->availableGeometry();
+        if (w.width() > avail.width() - 40 || w.height() > avail.height() - 40) {
+            w.resize(std::min(w.width(), avail.width() - 40), std::min(w.height(), avail.height() - 60));
+            w.showMaximized();
+        } else {
+            w.show();
+        }
+    } else {
+        w.show();
+    }
     if (!cl.positionalArguments().isEmpty())
         w.session()->handle({{"cmd", "open"}, {"path", cl.positionalArguments().first()}});
     if (cl.isSet(demo))
@@ -67,6 +81,8 @@ int main(int argc, char** argv) {
         const int ms = int((p.size() > 1 ? p[1].toDouble() : 3) * 1000);
         QTimer::singleShot(ms, &w, [&w, p] {
             w.grab().save(p[0]);
+            fprintf(stderr, "window %dx%d, minimum %dx%d\n", w.width(), w.height(), w.minimumSizeHint().width(),
+                    w.minimumSizeHint().height());
             for (QWidget* t : QApplication::topLevelWidgets())   // an open dialog too: x-dialog.png
                 if (t != &w && t->isVisible() && t->inherits("QDialog")) t->grab().save(QString(p[0]).replace(".png", "-dialog.png"));
             QApplication::quit();
