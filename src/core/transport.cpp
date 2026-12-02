@@ -90,6 +90,10 @@ bool SerialTransport::open(QString* error) {
 }
 
 void SerialTransport::close() {
+    if (m_dropped) {
+        note(QStringLiteral("%1 more garbage bytes were dropped").arg(m_dropped));
+        m_dropped = 0;
+    }
     if (m_port && m_port->isOpen()) {
         m_port->close();
         note(QStringLiteral("closed %1").arg(m_portName));
@@ -109,7 +113,35 @@ bool SerialTransport::writeRaw(const QByteArray& bytes) {
 QByteArray SerialTransport::readRaw(int timeoutMs) {
     if (!isOpen()) return {};
     if (m_port->bytesAvailable() == 0) m_port->waitForReadyRead(timeoutMs);
-    return m_port->readAll();
+    return checkGarbage(m_port->readAll());
+}
+
+// A PL2303 on Frankie once flooded 187,266 NUL bytes in 35 s after ESC EOT (5,290 B/s; 9600 7O1 carries 873),
+// until it was replugged. Neither instrument sends long runs of NUL/0xFF, and no port delivers faster than its
+// baud rate. Once seen, the rest is dropped (counted, not logged byte by byte) and fault() says what to do.
+QByteArray SerialTransport::checkGarbage(const QByteArray& b) {
+    if (!m_fault.isEmpty()) {
+        m_dropped += b.size();
+        return {};
+    }
+    for (char c : b) m_junkRun = (c == '\0' || uchar(c) == 0xff) ? m_junkRun + 1 : 0;
+    if (!m_window.isValid()) m_window.start();
+    m_windowBytes += b.size();
+    const int bitsPerChar = 1 + m_settings.dataBits + (m_settings.parity == 'N' ? 0 : 1) + m_settings.stopBits;
+    const double maxRate = double(m_settings.baud) / bitsPerChar;
+    const double secs = m_window.elapsed() / 1000.0;
+    const bool tooFast = secs >= 1.0 && m_windowBytes > 1.5 * maxRate * secs + 64;
+    if (secs >= 2.0) {   // a fresh window every 2 s
+        m_window.restart();
+        m_windowBytes = 0;
+    }
+    if (m_junkRun < 256 && !tooFast) return b;
+    m_fault = QStringLiteral("The USB-serial adapter is sending garbage (%1). Unplug it, plug it back in, and "
+                             "connect again.")
+                  .arg(tooFast ? QStringLiteral("bytes faster than %1 baud can carry").arg(m_settings.baud)
+                               : QStringLiteral("%1 NUL/0xFF bytes in a row").arg(m_junkRun));
+    note("ADAPTER FAULT: " + m_fault + " Further bytes are counted, not logged.");
+    return b;
 }
 
 // ---- simulator base

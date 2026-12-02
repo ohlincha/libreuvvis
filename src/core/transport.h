@@ -39,6 +39,10 @@ public:
     void setLog(TrafficLog* log) { m_log = log; }
     TrafficLog* log() const { return m_log; }
 
+    // Set when the port delivers what no instrument sends (an adapter flooding NUL/0xFF, or bytes faster than the
+    // baud rate can carry): the advice for the operator, which replaces "no answer" errors. "" if none.
+    QString fault() const { return m_fault; }
+
     bool send(const QByteArray& bytes);         // logged as "out"
     QByteArray receive(int timeoutMs);          // waits up to timeoutMs for some bytes; logged as "in"
     void note(const QString& text);
@@ -46,6 +50,7 @@ public:
 protected:
     virtual bool writeRaw(const QByteArray& bytes) = 0;
     virtual QByteArray readRaw(int timeoutMs) = 0;
+    QString m_fault;
 
 private:
     TrafficLog* m_log = nullptr;
@@ -70,6 +75,10 @@ private:
     QString m_portName;
     SerialSettings m_settings;
     std::unique_ptr<QSerialPort> m_port;
+    // garbage detection (see fault())
+    qint64 m_junkRun = 0, m_dropped = 0, m_windowBytes = 0;
+    QElapsedTimer m_window;
+    QByteArray checkGarbage(const QByteArray& b);
 };
 
 // ---- simulators

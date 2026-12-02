@@ -455,6 +455,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         QJsonObject id;
         m_log.note("connecting: " + driver->displayName() + " on " + io->describe());
         if (!driver->connectInstrument(&id, e)) {
+            if (!io->fault().isEmpty()) *e = io->fault();
             io->close();
             return false;
         }
@@ -701,6 +702,7 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
         bool r = false;
         if (job != "connect" && !m_driver) e = "not connected";
         else r = work(&e);
+        if (!r && m_io && !m_io->fault().isEmpty()) e = m_io->fault();
         QMetaObject::invokeMethod(this, [this, job, r, e] { finishJob(job, r, e); }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
 }
