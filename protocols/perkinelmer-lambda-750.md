@@ -190,6 +190,14 @@ REG:MONO:POS 800.000000, REG:MONO:EN      park at the start again
 | `111` | Manual stop | a run or a blocking `:EN` was stopped |
 | `-241` | Hardware missing | nothing at the probed accessory address (section 10) |
 
+**Start-up setup** (seen once at the vendor's cold start, 2026-11-30; LibreUVVis 0.6.13 sends it at connect):
+`REG:DET:MOD auto`/`:EN`, `REG:BEAM:MOD DB`/`:EN`, `REG:MPLIER:GAIN 30`/`:EN`, `REG:CBM:MOD fix`, `:POS 100`/`:EN`,
+`REG:SAMP:POS front`/`:EN`, `REG:RBATT:MOD fix`, `:POS 100`/`:EN`, `REG:SBATT:MOD fix`, `:POS 100`/`:EN`,
+`REG:PBS:MOD fix`, `:GAIN 1`/`:EN` (plus lamp commands and `REG:MONO:IN`, which LibreUVVis does not send).
+Without it (0.6.x on Banshee, 2026-12-02, after a power cycle) a sample scan showed a 0.01 A box-shaped step
+where the raw signal exceeded ~0.37, consistent with the PMT gain changing range; whether this cures it is
+untested.
+
 **Stop** (the vendor's Stop button):
 
 ```

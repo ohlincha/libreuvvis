@@ -355,11 +355,12 @@ private slots:
         QJsonObject r = rig.h({{"cmd", "measure"}});
         QCOMPARE(r["waiting"].toString(), QStringLiteral("blank"));
         QVERIFY(!r["skippable"].toBool());   // the Lambda needs its blank
-        r = rig.h({{"cmd", "continue"}});
+        r = rig.h({{"cmd", "continue"}});   // the blank is in: it is measured, then back to idle
         QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
-        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("sample"));
-        r = rig.h({{"cmd", "continue"}});
-        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(!rig.wf->hasPrompt());
+        QVERIFY(rig.wf->blank().valid);
+        r = rig.h({{"cmd", "measure"}});      // the operator presses Measure when the sample is in
+        QVERIFY2(r["started"].toBool(), qPrintable(r["error"].toString()));
         QVERIFY2(rig.session.state()["last_ok"].toBool(), qPrintable(rig.session.state()["last_error"].toString()));
         QCOMPARE(rig.session.spectrum().ordinate, QStringLiteral("A"));
     }
@@ -427,8 +428,8 @@ private slots:
         QVERIFY(rig.wf->blank().valid);
         QCOMPARE(rig.wf->blank().name, QStringLiteral("buffer"));
         QVERIFY(rig.wf->blank().autoZeroed);   // UV-2101PC: auto zero with the blank in
-        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("sample"));
-        r = rig.h({{"cmd", "continue"}});   // the sample is in
+        QVERIFY(!rig.wf->hasPrompt());          // back to idle: "Blank done"; the operator presses Measure
+        r = rig.h({{"cmd", "measure"}});        // the sample is in
         QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
         QVERIFY(!rig.wf->hasPrompt());
         const QString f = rig.folder();
