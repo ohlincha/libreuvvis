@@ -12,7 +12,12 @@ protocol. Only a 750 has been recorded so far.
 
 **Status.** *Seen* means it appears in the recordings. *Inferred* means it was concluded from the traffic or the
 screen and has not been confirmed by trying it. LibreUVVis implements this protocol (`src/core/lambda.cpp`) but is
-**untested on the real instrument**.
+was **first used on the real instrument on 2026-12-02** (LibreUVVis 0.6.5: connect, 0 %T, scans). That run
+showed that a scan must be read on to ERROR 110 "End of data" before anything else, as the vendor software does:
+0.6.5 parked the monochromator after the last point, the instrument kept the scan as running, and every later
+REG:SCAN:RUN answered ERROR 140 "Scan already running" (REG:SCAN:DATA? then went unanswered). 0.6.7 drains to
+ERROR 110, stops with the vendor's full sequence (SYST:STOP, OK: SYST, ERROR 111, SYST:STOP, OK: SYST, ERROR 110),
+and skips late replies; untested on the instrument.
 
 ## 1. Physical link (seen)
 

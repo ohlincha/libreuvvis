@@ -81,6 +81,11 @@ int main(int argc, char** argv) {
         const int ms = int((p.size() > 1 ? p[1].toDouble() : 3) * 1000);
         QTimer::singleShot(ms, &w, [&w, p] {
             w.grab().save(p[0]);
+            if (qEnvironmentVariableIsSet("LIBREUVVIS_DUMP"))
+                for (QWidget* x : w.findChildren<QWidget*>())
+                    if (x->objectName() == "sidePanel" || x->inherits("QStackedWidget"))
+                        fprintf(stderr, "%s %s %d,%d %dx%d vis=%d\n", x->metaObject()->className(),
+                                qPrintable(x->objectName()), x->x(), x->y(), x->width(), x->height(), x->isVisible());
             fprintf(stderr, "window %dx%d, minimum %dx%d\n", w.width(), w.height(), w.minimumSizeHint().width(),
                     w.minimumSizeHint().height());
             for (QWidget* t : QApplication::topLevelWidgets())   // an open dialog too: x-dialog.png

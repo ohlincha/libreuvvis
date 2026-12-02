@@ -65,6 +65,7 @@ struct Capabilities {
 };
 
 inline constexpr const char* kNotInitialised = "not initialised: ";
+inline constexpr const char* kScanArmed = "scan armed: ";   // error prefix: Stop (clearScan) clears it
 using ProgressFn = std::function<void(int done, int total, const Spectrum& partial)>;
 
 class Driver {
@@ -101,6 +102,8 @@ public:
     virtual bool autoZero(QString* error);
     virtual bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error);
     virtual bool gotoWavelength(double nm, QString* error);
+    // A scan left armed on the instrument (set up, never run or stopped): clear it as the vendor's Stop does.
+    virtual bool clearScan(QString* error) { Q_UNUSED(error); return true; }
     // Sends instrument settings (keys from capabilities().settings; missing keys keep their last value).
     // *now: all settings as they are after this call.
     virtual bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error);

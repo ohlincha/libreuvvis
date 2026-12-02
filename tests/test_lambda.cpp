@@ -4,6 +4,7 @@
 #include "core/trafficlog.h"
 
 #include <QtTest>
+#include <QThread>
 #include <thread>
 
 using namespace uvvis;
@@ -61,6 +62,42 @@ private slots:
                                "REG:SLIT:DEP:POS[2] 1.900000", "REG:SLIT:DEP:POS[2]  9.000000",
                                "REG:SLIT:DEP:POS[1]  1.000000", "REG:SCAN:INT 0.001000", "SYST:STAT?\n", ""})
             QVERIFY2(!checkLine(no, nullptr), no);
+    }
+
+    void stopAfterSetupSendsSystStop() {   // Banshee, 2026-12-02: a stop between REG:SCAN:EN and RUN
+        TrafficLog log;
+        auto simu = std::make_unique<LambdaSimulator>();
+        simu->setTimeScale(0.01);
+        LambdaSimulator* sim = simu.get();
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        LambdaDriver d;
+        d.setTransport(&io);
+        QJsonObject id;
+        QString e;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        ScanParams p;
+        p.startNm = 800;
+        p.endNm = 790;
+        p.stepNm = 1;
+        Spectrum s;
+        std::atomic_bool stop{true};
+        QVERIFY(!d.scan(p, &s, {}, stop, &e));
+        const QByteArray r = sim->received();
+        QVERIFY(r.indexOf("SYST:STOP") > r.indexOf("REG:SCAN:EN"));   // disarmed, as the vendor's Stop
+        QVERIFY(!r.contains("REG:SCAN:RUN"));
+        std::atomic_bool go{false};
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));   // the next scan runs
+        // a late OK: SYST (Banshee, 2026-12-02) is skipped, not taken as the answer
+        QVERIFY(sim->setOption("say", "OK: SYST", &e));
+        QThread::msleep(30);
+        InstrumentStatus st;
+        QVERIFY2(d.status(&st, &e), qPrintable(e));
+        QVERIFY(st.ready);
+        QVERIFY(sim->setOption("say", "OK: SYST", &e));
+        QThread::msleep(30);
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));   // discarded at connect
     }
 
     void driverAgainstSimulator() {

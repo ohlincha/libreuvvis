@@ -14,6 +14,7 @@ public:
     explicit PlotWidget(QWidget* parent = nullptr);
     void setSpectra(const uvvis::Spectrum& main, const uvvis::Spectrum& previous = {});
     void setPlaceholder(const QString& text);
+    void setPercentT(bool on);   // show absorbance as %T (100·10^-A); other ordinates as they are
     void setShowLambdaMax(bool on);
     // A series of spectra: drawn oldest first in the given colours (red → blue), the main spectrum on top.
     void setOverlay(const QVector<uvvis::Spectrum>& spectra, const QVector<QColor>& colours);
@@ -59,6 +60,10 @@ private:
     class QTimer* m_clickTimer = nullptr;
     double m_pendingPick = 0;
     uvvis::Spectrum m_main, m_prev;
+    uvvis::Spectrum m_rawMain, m_rawPrev;   // as given; m_main/m_prev/m_overlay are what is drawn
+    QVector<uvvis::Spectrum> m_rawOverlay;
+    bool m_percentT = false;
+    uvvis::Spectrum shown(const uvvis::Spectrum& s) const;
     double m_x0 = 200, m_x1 = 800, m_y0 = 0, m_y1 = 1;      // shown
     double m_fx0 = 200, m_fx1 = 800, m_fy0 = 0, m_fy1 = 1;  // everything
     bool m_zoomX = false, m_zoomY = false;

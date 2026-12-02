@@ -33,8 +33,29 @@ QColor PlotWidget::timeColour(double f) {
     return QColor::fromHsvF(std::fmod(1.0 - 130.0 / 360.0 * f, 1.0), light ? 0.85 : 0.72, light ? 0.88 : 1.0);
 }
 
+Spectrum PlotWidget::shown(const Spectrum& s) const {
+    if (!m_percentT || s.ordinate != kAbs) return s;
+    Spectrum t = s;
+    t.ordinate = kPercentT;
+    for (double& y : t.y) y = std::isfinite(y) ? 100.0 * std::pow(10.0, -y) : y;
+    return t;
+}
+
+void PlotWidget::setPercentT(bool on) {
+    if (on == m_percentT) return;
+    m_percentT = on;
+    m_main = shown(m_rawMain);
+    m_prev = shown(m_rawPrev);
+    m_overlay.clear();
+    for (const Spectrum& s : m_rawOverlay) m_overlay << shown(s);
+    m_zoomY = false;
+    rescale();
+}
+
 void PlotWidget::setOverlay(const QVector<Spectrum>& spectra, const QVector<QColor>& colours) {
-    m_overlay = spectra;
+    m_rawOverlay = spectra;
+    m_overlay.clear();
+    for (const Spectrum& s : spectra) m_overlay << shown(s);
     m_overlayColours = colours;
     rescale();
 }
@@ -121,8 +142,10 @@ QColor PlotWidget::wavelengthColor(double nm) {
 
 void PlotWidget::setSpectra(const Spectrum& main, const Spectrum& prev) {
     if (main.title != m_main.title && m_overlay.isEmpty()) m_zoomX = m_zoomY = false;   // a new measurement: show all
-    m_main = main;
-    m_prev = prev;
+    m_rawMain = main;
+    m_rawPrev = prev;
+    m_main = shown(main);
+    m_prev = shown(prev);
     rescale();
 }
 
@@ -195,7 +218,7 @@ void PlotWidget::paintEvent(QPaintEvent*) {
     p.save();
     p.setPen(th.faint);
     p.setFont(Theme::ui(12));
-    const QString yl = m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? "%T" : m_main.isEmpty() ? "A" : "raw";
+    const QString yl = m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? "%T" : m_main.isEmpty() ? "A" : "Energy (no blank)";
     p.drawText(QRectF(0, 4, r.left() - 10, 20), Qt::AlignRight | Qt::AlignVCenter, yl);
     p.restore();
 

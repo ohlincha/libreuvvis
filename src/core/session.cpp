@@ -184,6 +184,7 @@ QJsonObject Session::state() const {
     o["busy"] = bool(m_busy);
     o["job"] = m_job;
     o["progress"] = QJsonObject{{"done", m_done}, {"total", m_total}};
+    o["scan_armed"] = m_scanArmed;
     {
         QJsonObject in{{"needed", m_needsInit}, {"running", m_initRunning}, {"steps", QJsonArray::fromStringList(m_initSteps)}};
         if (m_initStartMs) {
@@ -210,8 +211,8 @@ QJsonObject Session::state() const {
     o["log_file"] = m_logFile;
     o["readings"] = m_readings;
     o["log_last_seq"] = m_log.lastSeq();
-    o["untested_on_hardware"] = m_kind != "uv2101pc";
-    if (m_kind == "uv2101pc") o["hardware_testing"] = "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan";
+    o["untested_on_hardware"] = false;
+    o["hardware_testing"] = "UV-2101PC and Lambda 750 tested 2026-12-02 (first runs)";
     return o;
 }
 
@@ -223,6 +224,8 @@ QJsonObject Session::commandHelp() {
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
         {"connect", "instrument=lambda750|uv2101pc port=<name>|sim [dry_run=true] [yes=true]  (a job). A UV-2101PC "
                     "that is not initialised stops the connect (initialise.needed in state) [sim_cold=true simulates that]"},
+        {"reset", "clear a scan left on the instrument (Lambda: SYST:STOP, as the vendor's Stop; UV-2101PC: nothing "
+                  "to send while idle). A job"},
         {"initialise", "UV-2101PC Photometer On (12-step self-test, about 4.5 min), only when the operator asks: "
                        "connects again and runs it; progress in state.initialise"},
         {"disconnect", "close the port"},
@@ -236,7 +239,8 @@ QJsonObject Session::commandHelp() {
                        "values: the list and what was last sent. With values: a job that sends them"},
         {"read_at", "nm=<wavelength>|[...]: go to each wavelength and read the live value (a job; see readings)"},
         {"reconnect", "connect again as last time (a real port only if the operator approved it in this session)"},
-        {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: ESC ENQ as UVPC's Stop)"},
+        {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: ESC ENQ as UVPC's Stop); when idle and "
+                 "state.scan_armed (Lambda ERROR 140), clear the scan left armed on the instrument"},
         {"wait", "timeout=<s>: wait until the running job is done; returns its result"},
         {"spectrum", "which=current|background ordinate=A|%T|raw points=true|false"},
         {"background", "clear=true to forget the Lambda background"},
@@ -278,6 +282,18 @@ QJsonObject Session::handle(const QJsonObject& r) {
     if (cmd == "scan" || cmd == "baseline" || cmd == "autozero" || cmd == "goto" || cmd == "read_at")
         return cmdJob(cmd, r);
     if (cmd == "reconnect") return cmdReconnect(r);
+    if (cmd == "reset") {   // the operator's Reset: clear a scan left on the instrument (Lambda: SYST:STOP)
+        if (m_busy) return err("busy with " + m_job + "; stop it first");
+        if (!m_driver) return err("not connected");
+        m_log.note("reset asked by the operator");
+        startJob("clear", [this](QString* e) { return m_driver->clearScan(e); });
+        return ok({{"started", true}, {"job", "clear"}});
+    }
+    if (cmd == "stop" && !m_busy && m_scanArmed && m_driver) {   // nothing running: clear the armed scan
+        m_log.note("stop asked while idle: clearing the scan left armed on the instrument");
+        startJob("clear", [this](QString* e) { return m_driver->clearScan(e); });
+        return ok({{"stopping", false}, {"clearing", true}});
+    }
     if (cmd == "stop") {
         m_stop = true;
         m_log.note("stop asked");
@@ -401,14 +417,15 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     if (!sim && port.isEmpty()) return err("port=<serial port> (see ports), or port=sim");
     if (sim && port.startsWith("sim:") && normalizeKind(port.mid(4)) != kind)
         return err("the simulator " + port + " is for another instrument");
-    const bool preApproved = r["reconnect"].toBool() && m_approvedPorts.contains(port);
+    // asked once per instrument and port; the GUI keeps the approvals across restarts (approvedPorts)
+    const bool preApproved = m_approvedPorts.contains(kind + "|" + port);
     if (!sim && !preApproved) {
         // a plain question first; the bytes after the "\n---\n" go under Details in the GUI
         const QString text =
             QStringLiteral("LibreUVVis will now talk to the %1 for the first time.\n\nIs the vendor program closed and the "
                            "sample compartment shut?\n---\nPort %2 (%3). It will send:\n\n• %4\n\nOnly command forms the "
                            "vendor software was seen to send are used; none switches a lamp. Real hardware: UV-2101PC tested "
-                           "2026-12-02 (cold connect, self-test, one scan); Lambda 750 untested.")
+                           "2026-12-02 (cold connect, self-test, one scan); Lambda 750 tested 2026-12-02 (connect, 0 %T, scans; the 0.6.7 scan-end fix untested).")
                 .arg(probe->displayName(), port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "));
         bool approved = false;
         if (m_confirm) approved = m_confirm(QStringLiteral("Connect to the %1?").arg(probe->displayName()), text);
@@ -420,7 +437,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
                                    "Try dry_run=true to see what would be sent.");
         }
     }
-    if (!sim) m_approvedPorts.insert(port);
+    if (!sim) m_approvedPorts.insert(kind + "|" + port);
     m_lastConnect = r;
     m_lastConnect.remove("yes");
     m_lastConnect.remove("initialise");   // a reconnect never initialises by itself
@@ -771,6 +788,9 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
         if (job == "connect" && !r) {
             m_connected = false;
         }
+        if (job == "clear" && r) m_scanArmed = false;
+        else if (!r && e.startsWith(kScanArmed)) m_scanArmed = true;
+        else if (r && (job == "scan" || job == "baseline")) m_scanArmed = false;
         if (job == "connect") {
             m_needsInit = !r && e.startsWith(kNotInitialised);
             m_initRunning = false;

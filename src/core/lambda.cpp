@@ -208,10 +208,23 @@ bool LambdaDriver::ask(const QByteArray& cmd, QByteArray* answer, int timeoutMs,
     };
     QString why;
     if (!checkLine(cmd, &why)) return fail(QStringLiteral("refused to send %1: %2").arg(QString::fromLatin1(cmd), why));
-    if (!m_io->send(cmd + '\n')) return fail("write failed");
-    if (!readLine(answer, timeoutMs))
-        return fail(QStringLiteral("no answer to %1 within %2 s").arg(QString::fromLatin1(cmd)).arg(timeoutMs / 1000.0));
-    return true;
+    if (!m_io->send(cmd + '\n'))
+        return fail("could not write to the port within 2 s (flow control holding it?): unplug the adapter, plug it "
+                    "back in, and connect again");
+    // A late reply to an earlier command (OK: SYST arrived seconds after a SYST:STOP on Banshee, 2026-12-02)
+    // is not this command's answer: OK: for another subsystem, any OK: to a query, or a Manual stop outside a scan.
+    const bool query = cmd.endsWith('?');
+    const QByteArray subsystem = cmd.left(cmd.indexOf(':'));
+    QDeadlineTimer dl(timeoutMs);
+    for (;;) {
+        if (!readLine(answer, int(std::max<qint64>(0, dl.remainingTime()))))
+            return fail(QStringLiteral("no answer to %1 within %2 s").arg(QString::fromLatin1(cmd)).arg(timeoutMs / 1000.0));
+        const bool stale = (answer->startsWith("OK: ") && (query || answer->mid(4).trimmed() != subsystem)) ||
+                           ((answer->startsWith("ERROR: 111") || answer->startsWith("ERROR: 110")) &&
+                            cmd != "REG:SCAN:DATA?");
+        if (!stale) return true;
+        m_io->note("stale line skipped (a late reply to an earlier command): " + TrafficLog::render(*answer));
+    }
 }
 
 bool LambdaDriver::set(const QByteArray& cmd, int timeoutMs, QString* error) {
@@ -224,7 +237,16 @@ bool LambdaDriver::set(const QByteArray& cmd, int timeoutMs, QString* error) {
 }
 
 bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
-    pump();
+    // whatever the instrument still had to say from before (an aborted job, a late OK) is not for us
+    {
+        QByteArray stale;
+        QDeadlineTimer settle(300);
+        while (!settle.hasExpired()) stale += m_io->receive(int(std::max<qint64>(1, settle.remainingTime())));
+        stale = m_rx + stale;
+        m_rx.clear();
+        if (!stale.isEmpty())
+            m_io->note(QStringLiteral("discarded %1 stale bytes: %2").arg(stale.size()).arg(TrafficLog::render(stale.left(200))));
+    }
     QByteArray a;
     if (!ask("SYST:STAT?", &a, 3000, error)) return false;
     QString phase, activity;
@@ -296,13 +318,47 @@ bool LambdaDriver::validate(const ScanParams& p, QString* error) const {
     return true;
 }
 
+// As the vendor after every scan: REG:SCAN:DATA? until ERROR 110 "End of data". Without it the instrument keeps the
+// scan as running and every later REG:SCAN:RUN answers ERROR 140 (Banshee, 2026-12-02). In that stuck state DATA?
+// may not be answered at all, so silence ends the drain too.
+bool LambdaDriver::drainScan() {
+    for (int i = 0; i < 40; ++i) {
+        QString why;
+        if (!checkLine("REG:SCAN:DATA?", &why) || !m_io->send("REG:SCAN:DATA?\n")) return false;
+        QByteArray l;
+        bool answered = false;
+        while (readLine(&l, 3000)) {
+            answered = true;
+            if (l.startsWith("ERROR: 110")) return true;
+            if (l.startsWith("OK: ") || l.startsWith("ERROR: 111")) {   // late lines: keep reading
+                m_io->note("while draining: " + TrafficLog::render(l));
+                continue;
+            }
+            break;   // left-over data: ask again
+        }
+        if (!answered) {
+            m_io->note("REG:SCAN:DATA? not answered while draining (the instrument may hold a stuck scan)");
+            return false;
+        }
+    }
+    m_io->note("no ERROR 110 after 40 REG:SCAN:DATA?");
+    return false;
+}
+
 bool LambdaDriver::sendStop(QString* error) {
-    // As the vendor's Stop button: SYST:STOP -> OK: SYST, ERROR: 111 "Manual stop", SYST:STOP -> OK: SYST.
-    if (!set("SYST:STOP", 5000, error)) return false;
+    // As the vendor's Stop button: SYST:STOP -> OK: SYST, ERROR: 111 "Manual stop", SYST:STOP -> OK: SYST,
+    // ERROR: 110 "End of data" (seen in the PE750 captures).
+    // OK: SYST can take more than 4 s when a scan was left armed (Banshee, 2026-12-02)
+    if (!set("SYST:STOP", 12000, error)) return false;
     QByteArray l;
     while (readLine(&l, 500)) m_io->note("after stop: " + TrafficLog::render(l));
-    if (!set("SYST:STOP", 5000, error)) return false;
-    while (readLine(&l, 300)) m_io->note("after stop: " + TrafficLog::render(l));
+    if (!set("SYST:STOP", 12000, error)) return false;
+    QDeadlineTimer dl(3000);
+    while (readLine(&l, int(std::max<qint64>(1, dl.remainingTime())))) {
+        m_io->note("after stop: " + TrafficLog::render(l));
+        if (l.startsWith("ERROR: 110")) return true;
+    }
+    drainScan();   // no ERROR 110 by itself: ask for it, as after a scan
     return true;
 }
 
@@ -329,11 +385,47 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         !set("REG:SCAN:INT " + fmt6(p.stepNm), 5000, error) || !set("REG:SCAN:END " + fmt6(p.endNm), 5000, error) ||
         !set("REG:SCAN:EN", kEn, error))
         return false;
+    // From here the instrument has a scan armed. Leaving without SYST:STOP makes the next RUN answer ERROR 140
+    // "Scan already running" (Banshee, 2026-12-02), so every way out sends it, as the vendor's Stop button.
+    struct Disarm {
+        LambdaDriver* d;
+        bool armed = true;
+        ~Disarm() {
+            if (!armed) return;
+            d->m_io->note("scan abandoned after it was set up: SYST:STOP, as the vendor's Stop button");
+            QString e;
+            d->sendStop(&e);
+        }
+    } disarm{this};
     if (stop) {
         if (error) *error = "stopped before the scan started";
         return false;
     }
-    if (!set("REG:SCAN:RUN", 10000, error)) return false;
+    if (!ask("REG:SCAN:RUN", &a, 10000, error)) return false;
+    ErrorLine runErr;
+    if (!a.startsWith("OK:") && parseError(a, &runErr) && runErr.code == 140) {
+        // a scan left armed earlier: clear it once (SYST:STOP), set up again, and try once more
+        m_io->note("ERROR 140 (a scan was still armed): SYST:STOP, then set up and run again once");
+        disarm.armed = false;
+        QString e2;
+        drainScan();
+        sendStop(&e2);
+        disarm.armed = true;
+        if (!set("REG:SCAN:EN", kEn, error)) return false;
+        if (!ask("REG:SCAN:RUN", &a, 10000, error)) return false;
+    }
+    if (!a.startsWith("OK:")) {
+        ErrorLine e;
+        if (parseError(a, &e) && e.code == 140) {
+            if (error)
+                *error = QString(kScanArmed) + "the instrument still has a scan armed, also after SYST:STOP. Try "
+                         "Instrument → Reset; if that does not help, switch the instrument off and on.";
+        } else if (error) {
+            *error = "REG:SCAN:RUN answered " + QString::fromLatin1(a);
+        }
+        if (m_io->log() && error) m_io->log()->error(*error);
+        return false;
+    }
 
     Spectrum s;
     s.instrument = kind();
@@ -346,6 +438,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         if (stop) {
             m_io->note("stop asked: sending SYST:STOP as the vendor's Stop button");
             QString e2;
+            disarm.armed = false;
             sendStop(&e2);
             stopped = true;
             break;
@@ -355,7 +448,8 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         const int before = vals.size();
         if (!parseData(a, &vals, &end)) {
             ErrorLine e;
-            if (parseError(a, &e) && e.code == 111) {
+            if (parseError(a, &e) && e.code == 111) {   // stopped on the instrument: nothing armed
+                disarm.armed = false;
                 stopped = true;
                 break;
             }
@@ -377,6 +471,10 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
             }
             QThread::msleep(60);
         }
+    }
+    if (!stopped) {   // all points arrived: read on to ERROR 110, as the vendor does, before anything else
+        if (!drainScan()) m_io->note("the scan did not end with ERROR 110; the next scan may need Instrument → Reset");
+        disarm.armed = false;
     }
     if (vals.size() > n) {
         m_io->note(QStringLiteral("%1 values for %2 points; extra ignored").arg(vals.size()).arg(n));
@@ -443,6 +541,22 @@ void LambdaSimulator::onBytes(const QByteArray& bytes) {
     }
 }
 
+bool LambdaSimulator::setOption(const QString& key, const QJsonValue& value, QString* error) {
+    if (key == "armed") {
+        m_armed = m_stale = value.toBool();
+        return true;
+    }
+    if (key == "say") {   // a line now, unasked (a late reply to an earlier command)
+        answer(value.toString().toLatin1(), 0.01);
+        return true;
+    }
+    if (key == "stuck") {   // nothing clears it, and DATA? is not answered (as Banshee at 13:05)
+        m_armed = m_stale = m_stuck = m_silent = value.toBool();
+        return true;
+    }
+    return Simulator::setOption(key, value, error);
+}
+
 void LambdaSimulator::handle(const QByteArray& l) {
     std::normal_distribution<double> noise(0, 0.00015);
     auto num2 = [](double v) { return QByteArray::number(v, 'f', 2); };
@@ -460,6 +574,7 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l.startsWith("DIAG:") && l.endsWith("CAL?")) return answer("Date: 2026/01/01 00:00:00;Calibration: pass", 0.25);
     if (l == "SYST:STOP") {
         answer("OK: SYST", 0.12);
+        if (!m_stuck) m_armed = m_stale = false;
         if (m_running) {
             m_running = false;
             answer("ERROR: 111, \"Manual stop\"", 0.1);
@@ -478,15 +593,22 @@ void LambdaSimulator::handle(const QByteArray& l) {
                 }
                 m_delivered = upto;
                 m_mono = m_sta - (upto - 1) * m_int;
-                if (m_delivered >= m_n) m_running = false;
+                if (m_delivered >= m_n) {
+                    m_running = false;
+                    m_undrained = true;   // until a DATA? gets ERROR 110 (Banshee: else RUN -> ERROR 140)
+                }
                 return answer(out, 0.12);
             }
         }
+        if (m_silent) return;   // the stuck state seen on Banshee: DATA? not answered at all
+        m_undrained = false;
         return answer("ERROR: 110, \"End of data\"", 0.12);
     }
     if (l == "REG:SCAN:RUN") {
         m_n = lambda::pointCount(m_sta, m_end, m_int);
         if (m_n < 1) return answer("ERROR: -222, \"Data out of range\"", 0.1);   // simulator only
+        if (m_stale || m_undrained) return answer("ERROR: 140, \"Scan already running\"", 0.1);
+        m_armed = false;
         m_running = true;
         m_delivered = 0;
         m_dt = 0.01 + m_aver;
@@ -495,6 +617,8 @@ void LambdaSimulator::handle(const QByteArray& l) {
     }
     // :EN commands block until the hardware is there
     if (l == "REG:SCAN:EN") {
+        if (m_armed) m_stale = true;   // seen on Banshee: an earlier EN never run nor stopped
+        m_armed = true;
         const double t = 1.0 + std::abs(m_mono - m_sta) * 0.03;
         m_mono = m_sta;
         return answer("OK: REG", t);
