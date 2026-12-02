@@ -1279,13 +1279,14 @@ void MainWindow::buildMenus() {
                            "Author: <b>C. André Ohlin</b>, Umeå University<br>"
                            "<a href='https://github.com/ohlincha/libreuvvis'>github.com/ohlincha/libreuvvis</a><br><br>"
                            "MIT licence. Fonts: Inter and JetBrains Mono (SIL OFL).<br><br>"
-                           "<b>Untested on real hardware.</b><br><br>"
+                           "<b>Real hardware:</b> UV-2101PC tested 2026-12-02 (cold connect, self-test, one scan); "
+                           "Lambda 750 untested.<br><br>"
                            "AI agents can drive this window's session: <tt>LibreUVVisCLI --remote state</tt> "
                            "(see AGENTS.md).<br><br>" + m_serverInfo +
                            "<br><br>Not affiliated with PerkinElmer or Shimadzu.");
     });
-    auto* untested = label("Untested on real hardware", "warn");
-    untested->setToolTip("The drivers were tested against simulators built from recordings of the vendor software. "
+    auto* untested = label("UV-2101PC tested 2026-12-02 · Lambda 750 untested", "warn");
+    untested->setToolTip("UV-2101PC: cold connect, self-test and one scan on Frankie. The drivers were also tested against simulators built from recordings of the vendor software. "
                          "Only command forms the vendor software was seen to send are used.");
     statusBar()->addPermanentWidget(untested);
 
@@ -1522,6 +1523,8 @@ void MainWindow::refreshInit(const QJsonObject& st) {
         m_initSteps = new QLabel;
         m_initSteps->setTextFormat(Qt::RichText);
         m_initSteps->setWordWrap(true);
+        m_initSteps->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        m_initSteps->setMinimumHeight(m_initSteps->fontMetrics().lineSpacing() * 14);   // all 12 steps, no jumping
         m_initClose = new QPushButton("Close");
         m_initClose->setProperty("primary", true);
         connect(m_initClose, &QPushButton::clicked, m_initDlg, &QDialog::accept);
@@ -1563,7 +1566,10 @@ void MainWindow::refreshInit(const QJsonObject& st) {
         m_initLeft->setText(ok ? QString() : QStringLiteral("Switch the instrument off and on, then initialise again."));
         m_initClose->setVisible(true);
     }
-    if (!m_initDlg->isVisible()) m_initDlg->show();
+    if (!m_initDlg->isVisible()) {
+        m_initDlg->adjustSize();
+        m_initDlg->show();
+    }
     m_initShown = true;
 }
 

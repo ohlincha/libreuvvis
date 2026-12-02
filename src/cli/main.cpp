@@ -51,7 +51,7 @@ static int fail(const QString& m, int code = 1) {
 }
 
 static const char* kUsage = R"(LibreUVVisCLI )" LIBREUVVIS_VERSION R"( - UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC). C. André Ohlin, Umeå University
-UNTESTED ON REAL HARDWARE. Output: one JSON object per line.
+Real hardware: UV-2101PC tested 2026-12-02 (cold connect, self-test, one scan); Lambda 750 UNTESTED. Output: one JSON object per line.
 
   help                         this text, and the session commands (JSON)
   ports                        serial ports (and the simulators)

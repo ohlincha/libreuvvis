@@ -13,7 +13,8 @@ NTVDM on Windows 2000); its serial I/O goes through NTVDM, which is what Tick li
 
 **Status.** *Seen* means it appears in the recording. *Inferred* means it was concluded from the traffic, the screen
 or the vendor's saved files and has not been confirmed by trying it. LibreUVVis implements this protocol
-(`src/core/shimadzu.cpp`) but is **untested on the real instrument**.
+(`src/core/shimadzu.cpp`) and was **tested 2026-12-02: cold connect, self-test, one scan** (LibreUVVis 0.6.1 on Frankie: ESC EOT -> NAK, Photometer On, all
+12 self-test steps passed in 275.5 s, then a scan). Everything else is untested on the real instrument.
 
 ## 1. Physical link (seen)
 

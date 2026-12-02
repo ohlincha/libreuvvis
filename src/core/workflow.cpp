@@ -557,7 +557,8 @@ QJsonObject Workflow::sidecarBase(const QString& kind) const {
                                        {"dry_run", st["dry_run"]}}},
             {"operator", m_settings.currentOperator()}, {"params", m_session->params().toJson()},
             {"blank", m_blank.toJson(now())}, {"saved", now().toString(Qt::ISODateWithMs)},
-            {"untested_on_hardware", true}};
+            {"untested_on_hardware", k != "uv2101pc"}};
+    if (k == "uv2101pc") o["hardware_testing"] = "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan";
     if (st["simulated"].toBool()) o["SIMULATED"] = "not a measurement: the simulator answered (no instrument)";
     if (!m_blankSkipped.isEmpty()) o["blank_skipped"] = m_blankSkipped;
     return o;

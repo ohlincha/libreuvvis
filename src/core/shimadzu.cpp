@@ -208,7 +208,7 @@ Capabilities ShimadzuDriver::capabilities() const {
         "Connect: if the photometer is not initialised, LibreUVVis stops and asks; Initialise runs the vendor's "
         "Photometer On (self-test, about 4.5 min).",
         "Lamps are switched only when the operator asks (Y0/Y1, Z0/Z1 as UVPC sends them); Energy mode is not offered.",
-        "Untested on the real instrument.",
+        "Real instrument: tested 2026-12-02: cold connect, self-test, one scan (0.6.1). Everything else untested.",
     };
     c.lamps = QJsonArray{QJsonObject{{"key", "wi_lamp"}, {"label", "Visible lamp (tungsten)"}},
                          QJsonObject{{"key", "d2_lamp"}, {"label", "UV lamp (deuterium)"}}};
