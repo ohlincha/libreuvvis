@@ -100,7 +100,7 @@ bool checkLine(const QByteArray& line, QString* why) {
         if (why) *why = QStringLiteral("value out of range (%1)").arg(f.what);
         return false;
     }
-    if (why) *why = QStringLiteral("not on the allowlist (forms the vendor software was seen to send, without lamps, I2C, clock and hardware tables)");
+    if (why) *why = QStringLiteral("not on the list of allowed commands");
     return false;
 }
 
@@ -140,20 +140,21 @@ Capabilities LambdaDriver::capabilities() const {
     c.defaultSlit = 2.0;
     c.defaultIntegration = 0.2;
     c.notes = {
-        "A scan returns the instrument's linear energy; take a baseline (background scan, blank in the beam) first, "
-        "then sample scans are shown as A = log10(E_background/E_sample).",
-        "Slit: the UV/Vis (PMT) slit below 860.8 nm, through the slit table; the NIR slit stays servo.",
-        "Integration: the response time table (same value both sides of 860.8 nm).",
-        "Scan speed: no separate command known (it follows from data interval and response time).",
-        "Lamps, grating, detector, filter and attenuator tables are left as the vendor software set them.",
-        "Detector saturation is silent on the wire: values fall to about 0 or below; flagged in the result.",
+        "A scan measures the instrument's energy signal; measure the blank first, then samples are shown as "
+        "A = log10(E_blank/E_sample).",
+        "Slit: the UV/Vis (PMT) slit below 860.8 nm; the NIR slit stays on servo control.",
+        "Averaging time: the same value on both sides of 860.8 nm.",
+        "Scan speed follows from the data interval and the averaging time.",
+        "Lamps, grating, detector, filter and attenuator settings are not changed.",
+        "The instrument does not report detector saturation: values fall to about 0 or below, and the result is "
+        "flagged.",
     };
     return c;
 }
 
 QStringList LambdaDriver::connectPlan() const {
     return {"SYST:STAT? (status)", "SYST:ID?, SYST:VERS?, SERV:INST:SERN?, DIAG:ACC:NAM? (identity, read only)",
-            "the vendor's start-up setup: REG:DET/BEAM DB/MPLIER:GAIN 30/CBM 100/SAMP front/RBATT 100/SBATT 100/"
+            "start-up setup: REG:DET/BEAM DB/MPLIER:GAIN 30/CBM 100/SAMP front/RBATT 100/SBATT 100/"
             "PBS:GAIN 1, each with :EN",
             "then idle polling: SYST:STAT?, DIAG:MONO:POS?, DIAG:SLIT:POS?, DIAG:IDLE:DATA?"};
 }
@@ -179,7 +180,7 @@ QStringList LambdaDriver::scanPlan(const ScanParams& p) const {
           "REG:SCAN:INT " + QString::fromLatin1(fmt6(p.stepNm)), "REG:SCAN:END " + QString::fromLatin1(fmt6(p.endNm)),
           "REG:SCAN:EN (drives to the start)", "REG:SCAN:RUN",
           QStringLiteral("REG:SCAN:DATA? polled until %1 values").arg(pointCount(p.startNm, p.endNm, p.stepNm)),
-          "REG:MONO:POS " + QString::fromLatin1(fmt6(p.startNm)) + ", REG:MONO:EN (park at the start, as the vendor)"};
+          "REG:MONO:POS " + QString::fromLatin1(fmt6(p.startNm)) + ", REG:MONO:EN (park at the start)"};
     return l;
 }
 
@@ -245,8 +246,8 @@ bool LambdaDriver::set(const QByteArray& cmd, int timeoutMs, QString* error) {
     ErrorLine el;
     if (parseError(a, &el) && el.code != 110 && el.code != 111 && el.code != 140 && el.code != -241) {
         if (error)
-            *error = QStringLiteral("the Lambda reported an error the vendor software was never seen to get (%1, %2) "
-                                    "to %3. Switch the instrument off and on, then connect again.")
+            *error = QStringLiteral("the Lambda 750 reported an unexpected error. Switch the instrument off and on, "
+                                    "then connect again. (%1, %2, to %3)")
                          .arg(el.code).arg(el.text, QString::fromLatin1(cmd));
         if (m_io->log()) m_io->log()->error(*error);
         return false;
@@ -299,7 +300,7 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
         "REG:SBATT:EN", "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN"};
     for (const QByteArray& c : setup)
         if (!set(c, c.endsWith(":EN") ? 30000 : 5000, error)) return false;
-    (*id)["setup"] = "vendor start-up: double beam, PMT gain 30, attenuators 100 %, beam mask 100 %, front";
+    (*id)["setup"] = "start-up: double beam, PMT gain 30, attenuators 100 %, beam mask 100 %, front";
     return true;
 }
 
@@ -340,7 +341,7 @@ bool LambdaDriver::validate(const ScanParams& p, QString* error) const {
     auto fail = [error](const QString& m) { if (error) *error = m; return false; };
     if (!std::isfinite(p.startNm) || !std::isfinite(p.endNm)) return fail("start and end are needed");
     if (p.startNm > kMaxNm || p.endNm < kMinNm) return fail("the Lambda 750 range here is 175 to 3300 nm");
-    if (p.startNm <= p.endNm) return fail("scans run downward: start must be above end (as the vendor software did)");
+    if (p.startNm <= p.endNm) return fail("scans run downward: start must be above end");
     if (!std::isfinite(p.stepNm)) return fail("the data interval (step) is needed");
     if (p.stepNm < 0.01 || p.stepNm > 5) return fail("data interval 0.01 to 5 nm");
     if (pointCount(p.startNm, p.endNm, p.stepNm) < 0) return fail("(start − end) must be a whole number of steps");
@@ -415,8 +416,8 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         ~Disarm() {
             const bool stopped = stop && *stop;
             if (armed || stopped) {
-                d->m_io->note(armed ? "scan abandoned after it was set up: SYST:STOP, as the vendor's Stop button"
-                                    : "stop asked: SYST:STOP, as the vendor's Stop button");
+                d->m_io->note(armed ? "scan abandoned after it was set up: stopped (SYST:STOP)"
+                                    : "stop requested (SYST:STOP)");
                 QString e;
                 d->sendStop(&e);
             }
@@ -455,7 +456,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     ErrorLine runErr;
     if (!a.startsWith("OK:") && parseError(a, &runErr) && runErr.code == 140) {
         // a scan left armed earlier: clear it once (SYST:STOP), set up again, and try once more
-        m_io->note("ERROR 140 (a scan was still armed): SYST:STOP, then set up and run again once");
+        m_io->note("a scan was still set up on the instrument: cleared and started again (ERROR 140)");
         disarm.armed = false;
         QString e2;
         drainScan();
@@ -486,7 +487,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     bool stopped = false;
     while (vals.size() < n) {
         if (stop) {
-            m_io->note("stop asked: sending SYST:STOP as the vendor's Stop button");
+            m_io->note("stop requested (SYST:STOP)");
             QString e2;
             disarm.armed = false;
             disarm.stop = nullptr;   // the stop is sent here; the guard must not send it again
@@ -525,7 +526,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         }
     }
     if (!stopped) {   // all points arrived: read on to ERROR 110, as the vendor does, before anything else
-        if (!drainScan()) m_io->note("the scan did not end with ERROR 110; the next scan may need Instrument → Reset");
+        if (!drainScan()) m_io->note("the scan did not end cleanly; if the next scan reports busy, use Instrument → Reset (no ERROR 110)");
         disarm.armed = false;
     }
     if (vals.size() > n) {

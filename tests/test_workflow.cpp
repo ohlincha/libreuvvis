@@ -288,7 +288,7 @@ private slots:
         QCOMPARE(r["preset"].toString(), QStringLiteral("uvvis"));
         r = rig.h({{"cmd", "preset_set"}, {"name", "sphere"}});
         QVERIFY(!r["ok"].toBool());
-        QVERIFY(r["error"].toString().contains("not yet recorded"));
+        QVERIFY(r["error"].toString().contains("not available yet"));
         r = rig.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 700}, {"end", 300}});
         QVERIFY(r["ok"].toBool());
         QCOMPARE(r["preset"].toString(), QStringLiteral("custom"));

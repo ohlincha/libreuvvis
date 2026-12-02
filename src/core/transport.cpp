@@ -49,7 +49,7 @@ QString SerialTransport::openHint(int err, const QString& portName) {
         return QStringLiteral("No such port. Check the USB-to-serial adapter in Device Manager (Ports, COM & LPT); "
                               "Windows installs its driver by itself when the PC is online.");
     if (err == QSerialPort::PermissionError)
-        return QStringLiteral("The port is in use by another program (the vendor software?) or not permitted.");
+        return QStringLiteral("The port is in use by another program, or access is not permitted.");
 #else
     if (err == QSerialPort::PermissionError)
         return QStringLiteral("Not permitted. The package installs a udev rule that gives the logged-in user "

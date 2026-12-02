@@ -225,7 +225,7 @@ QJsonObject Session::commandHelp() {
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
         {"connect", "instrument=lambda750|uv2101pc port=<name>|sim [dry_run=true] [yes=true]  (a job). A UV-2101PC "
                     "that is not initialised stops the connect (initialise.needed in state) [sim_cold=true simulates that]"},
-        {"reset", "clear a scan left on the instrument (Lambda: SYST:STOP, as the vendor's Stop; UV-2101PC: nothing "
+        {"reset", "clear a scan left on the instrument (Lambda: SYST:STOP; UV-2101PC: nothing "
                   "to send while idle). A job"},
         {"initialise", "UV-2101PC Photometer On (12-step self-test, about 4.5 min), only when the operator asks: "
                        "connects again and runs it; progress in state.initialise"},
@@ -240,7 +240,7 @@ QJsonObject Session::commandHelp() {
                        "values: the list and what was last sent. With values: a job that sends them"},
         {"read_at", "nm=<wavelength>|[...]: go to each wavelength and read the live value (a job; see readings)"},
         {"reconnect", "connect again as last time (a real port only if the operator approved it in this session)"},
-        {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: ESC ENQ as UVPC's Stop); when idle and "
+        {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: ESC ENQ); when idle and "
                  "state.scan_armed (Lambda ERROR 140), clear the scan left armed on the instrument"},
         {"wait", "timeout=<s>: wait until the running job is done; returns its result"},
         {"spectrum", "which=current|background ordinate=A|%T|raw points=true|false"},
@@ -427,10 +427,9 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     if (!sim && !preApproved) {
         // a plain question first; the bytes after the "\n---\n" go under Details in the GUI
         const QString text =
-            QStringLiteral("LibreUVVis will now talk to the %1 for the first time.\n\nIs the vendor program closed and the "
-                           "sample compartment shut?\n---\nPort %2 (%3). It will send:\n\n• %4\n\nOnly command forms the "
-                           "vendor software was seen to send are used; none switches a lamp. Real hardware: UV-2101PC tested "
-                           "2026-12-02 (cold connect, self-test, one scan); Lambda 750 tested 2026-12-02 (connect, 0 %T, scans; the 0.6.7 scan-end fix untested).")
+            QStringLiteral("LibreUVVis will now connect to the %1 for the first time.\n\nIs any other program that uses "
+                           "this port closed, and the sample compartment shut?\n---\nPort %2 (%3). It will send:\n\n• %4\n\n"
+                           "None of these commands switches a lamp.")
                 .arg(probe->displayName(), port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "));
         bool approved = false;
         if (m_confirm) approved = m_confirm(QStringLiteral("Connect to the %1?").arg(probe->displayName()), text);

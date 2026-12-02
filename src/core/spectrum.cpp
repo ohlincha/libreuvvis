@@ -288,7 +288,7 @@ bool parseShimadzuSpc(const QByteArray& b, Spectrum* out, QString* error) {
     const int sp = qFromLittleEndian<quint16>(p + 4);
     if (sp >= 1 && sp <= 4) s.meta["speed"] = QString::fromLatin1(spd[sp]);
     if (ordCode == 4) s.meta["note"] = QStringLiteral("%R (reflectance), in percent");
-    if (ordCode == 3) s.meta["note"] = QStringLiteral("Energy, in the vendor program's units");
+    if (ordCode == 3) s.meta["note"] = QStringLiteral("Energy, in the instrument's units");
     s.meta["source"] = QStringLiteral("Shimadzu .SPC");
     const int data = 0x78 + shift;
     for (int i = 0; i < n; ++i) {

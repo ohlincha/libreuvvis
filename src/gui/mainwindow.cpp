@@ -205,7 +205,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     m_activity->setReadOnly(true);
     m_activity->setMaximumBlockCount(500);
     m_activity->setFixedHeight(3 * m_activity->fontMetrics().lineSpacing() + 14);
-    m_activity->setToolTip("What LibreUVVis is doing. Every byte: Instrument → Traffic log.");
+    m_activity->setToolTip("What LibreUVVis is doing. Instrument → Traffic log shows all communication with the instrument.");
     // while a scan runs: where it is, live (wavelength, absorbance, points, time left)
     m_tick = new QLabel;
     m_tick->setObjectName("tick");
@@ -226,7 +226,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
         }
         if (!ok && job == "connect" && m_initShown) return;   // the init dialog says what failed
         if (!ok && job == "connect")
-            QMessageBox::warning(this, "Connection failed", err + "\n\nThe traffic log (Instrument → Traffic log) shows every byte.");
+            QMessageBox::warning(this, "Connection failed", err + "\n\nInstrument → Traffic log shows the communication with the instrument.");
         else if (!ok)
             message(job + " failed: " + err, true);
     });
@@ -420,7 +420,7 @@ QWidget* MainWindow::buildPanel() {
     m_step->setToolTip("Distance between two data points. Smaller steps take longer.");
     m_slit->setToolTip("Slit width (spectral bandwidth). Narrow: sharper peaks, more noise. Wide: smoother, less detail.");
     m_resp->setToolTip("Averaging time: how long the instrument averages each data point. Longer: less noise, "
-                       "slower scan. UV WinLab calls it response time. Lambda 750 only.");
+                       "slower scan. Also called response time. Lambda 750 only.");
     m_stepBox = new QComboBox;
     m_stepBox->setToolTip(m_step->toolTip());
     m_slitBox = new QComboBox;
@@ -479,7 +479,7 @@ QWidget* MainWindow::buildPanel() {
     m_avgBox->addItem("Low noise (1 s per point)", 1.0);
     m_avgBox->addItem("Custom…", -1.0);
     m_avgBox->setToolTip("How long each data point is averaged. Normal suits most samples; Low noise helps with "
-                         "weak absorbance but makes the scan five times longer. UV WinLab calls this response time.");
+                         "weak absorbance but makes the scan five times longer. Also called response time.");
     connect(m_avgBox, QOverload<int>::of(&QComboBox::activated), this, [this] {
         const double v = m_avgBox->currentData().toDouble();
         m_resp->setVisible(v < 0);
@@ -499,7 +499,7 @@ QWidget* MainWindow::buildPanel() {
     form->addRow(label("Averaging", "muted"), avgW);
     m_estimate = label("", "muted");
     m_estimate->setWordWrap(true);
-    m_estimate->setToolTip("Estimated from scans recorded on the instrument. Changes with the range, step and "
+    m_estimate->setToolTip("Estimated from measured scan times. Changes with the range, step and "
                            "speed or averaging.");
     form->addRow(new QLabel, m_estimate);
     m_form = form;
@@ -1278,7 +1278,7 @@ void MainWindow::buildMenus() {
     connect(lamps, &QMenu::aboutToShow, this, [this, lamps] { fillLampMenu(lamps); });
     inst->addAction("Ad&vanced settings…", this, &MainWindow::instrumentSettings);
     inst->addAction("&Reset (clear a stuck scan)", this, [this] { run({{"cmd", "reset"}}); })
-        ->setToolTip("Lambda 750: SYST:STOP, as the vendor's Stop button. Use it if a scan says the instrument is busy.");
+        ->setToolTip("Clears a scan left on the instrument (Lambda 750). Use it if a scan reports that the instrument is busy.");
     inst->addSeparator();
     m_logDock = new QDockWidget("Traffic log: every byte both ways (also LibreUVVisCLI --remote log)", this);
     m_logDock->setObjectName("log");
@@ -1349,16 +1349,12 @@ void MainWindow::buildMenus() {
                            "Author: <b>C. André Ohlin</b>, Umeå University<br>"
                            "<a href='https://github.com/ohlincha/libreuvvis'>github.com/ohlincha/libreuvvis</a><br><br>"
                            "MIT licence. Fonts: Inter and JetBrains Mono (SIL OFL).<br><br>"
-                           "<b>Real hardware:</b> UV-2101PC tested 2026-12-02 (cold connect, self-test, one scan); "
-                           "Lambda 750 tested 2026-12-02 (connect, 0 %T, scans; the 0.6.7 scan-end fix untested).<br><br>"
-                           "AI agents can drive this window's session: <tt>LibreUVVisCLI --remote state</tt> "
+                           "Tested with: UV-2101PC (connection, initialisation, scan) and Lambda 750 (connection, "
+                           "auto zero, scans).<br><br>"
+                           "Scripts and agents can control this session: <tt>LibreUVVisCLI --remote state</tt> "
                            "(see AGENTS.md).<br><br>" + m_serverInfo +
                            "<br><br>Not affiliated with PerkinElmer or Shimadzu.");
     });
-    auto* untested = label("Both instruments tested 2026-12-02 (first runs)", "warn");
-    untested->setToolTip("UV-2101PC: cold connect, self-test and one scan on the real instrument. The drivers were also tested against simulators built from recordings of the vendor software. "
-                         "Only command forms the vendor software was seen to send are used.");
-    statusBar()->addPermanentWidget(untested);
 
 }
 
@@ -1502,7 +1498,7 @@ void MainWindow::fillLampMenu(QMenu* menu) {
     }
     const QJsonArray lamps = st["capabilities"].toObject()["lamps"].toArray();
     if (lamps.isEmpty()) {
-        m.addAction("This instrument's lamps can't be switched from LibreUVVis yet")->setEnabled(false);
+        m.addAction("Lamp switching is not available for this instrument")->setEnabled(false);
         return;
     }
     const QJsonObject idn = st["identity"].toObject();
@@ -2400,20 +2396,30 @@ void MainWindow::onActivity() {
                                               {"autozero", "Auto zero (0 %T calibration)"},
                                               {"goto", "Moving to the wavelength"},
                                               {"read", "Reading"},
+                                              {"read_at", "Reading the absorbance"},
                                               {"settings", "Sending the settings"},
+                                              {"instrument", "Sending the advanced settings"},
                                               {"lamp", "Switching a lamp"},
-                                              {"clear", "Resetting the instrument's scan (SYST:STOP)"}};
+                                              {"clear", "Resetting the instrument's scan"}};
     const auto entries = m_session.log()->since(m_actSeq, 500);
     for (const TrafficEntry& e : entries) {
         m_actSeq = e.seq;
         if (e.kind != "note" && e.kind != "error") continue;
         QString s = e.text;
         static const QRegularExpression job(QStringLiteral("^job (\\w+) (started|done|failed)(: (.*))?$"));
+        static const QRegularExpression proc(QStringLiteral("^(\\w+) (done|failed)(: (.*))?$"));
+        static const QHash<QString, QString> procs{{"measure", "Measurement"}, {"blank", "Blank"}, {"read", "Reading"},
+                                                   {"reconnect", "Reconnecting"}, {"series", "Time series"},
+                                                   {"connection", "Connection"}};
         const auto m = job.match(s);
         if (m.hasMatch()) {
             const QString what = jobs.value(m.captured(1), m.captured(1));
             s = m.captured(2) == "started" ? what + "…" : m.captured(2) == "done" ? what + ": done"
                                                                                    : what + " failed: " + m.captured(4);
+        } else if (const auto p = proc.match(s); p.hasMatch() && procs.contains(p.captured(1))) {   // a whole procedure
+            s = procs[p.captured(1)] + (p.captured(2) == "done"   ? QStringLiteral(": done")
+                                        : p.captured(4).isEmpty() ? QStringLiteral(": failed")
+                                                                  : ": failed: " + p.captured(4));
         } else if (s.startsWith("waiting for the operator: ")) {
             s = s.mid(26);
         }

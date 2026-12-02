@@ -2,7 +2,7 @@
 
 One open program for the lab's two UV/Vis spectrophotometers: PerkinElmer Lambda 750 (firmware says Lambda 900;
 Windows 7 PC, RS-232 DB-25 → DB-9) and Shimadzu UV-2101PC (Windows 2000 PC, RS-232 9600 7O1; earlier thought to be
-a UV-2100). C++17/Qt6 app (0.6.14): `src/core` (drivers, simulators, traffic log, Session, local API; `workflow` = measure/blank/
+a UV-2100). C++17/Qt6 app (0.6.15): `src/core` (drivers, simulators, traffic log, Session, local API; `workflow` = measure/blank/
 series/queue/operators/presets as the Session's extension, `datastore` = autosave, day log, export), `src/cli`
 (LibreUVVisCLI, JSON), `src/gui` (dark QSS theme in `resources/theme.qss` with {{tokens}}, bundled OFL fonts;
 design: drive-by users, one big Measure button). Protocols in `protocols/<instrument>.md`; agent usage in `AGENTS.md`.
@@ -23,4 +23,7 @@ design: drive-by users, one big Measure button). Protocols in `protocols/<instru
 - Don't hard-code real people's names (operators come from settings or `operators.txt`).
 - Protocol files mark what is seen and what is inferred; keep that. Never write code that sends a command the
   vendor software has not been seen to send (the allowlists `lambda::checkLine`, `shimadzu::checkPayload` enforce
-  it), never a lamp command, and none without the operator's OK. Untested on real hardware: say so.
+  it), never a lamp command, and none without the operator's OK. Untested on real hardware: say so in README.md and
+  one "Tested with" line in About.
+- Window text is plain, neutral lab language: no vendor software, recordings, protocol codes, nicknames, test
+  dates or dev notes (only the traffic log and raw-signal diagnostics are technical).
