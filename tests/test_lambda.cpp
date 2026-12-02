@@ -100,6 +100,38 @@ private slots:
         QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));   // discarded at connect
     }
 
+    void stopMidScanThenScanAgain() {   // Banshee 14:23: a Stop hung on REG:MONO:EN (a late 111 taken as its answer)
+        TrafficLog log;
+        auto simu = std::make_unique<LambdaSimulator>();
+        simu->setTimeScale(0.01);
+        LambdaSimulator* sim = simu.get();
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        LambdaDriver d;
+        d.setTransport(&io);
+        QJsonObject id;
+        QString e;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        ScanParams p;
+        p.startNm = 800;
+        p.endNm = 400;
+        p.stepNm = 1;
+        Spectrum s;
+        std::atomic_bool stop{false};
+        auto progress = [&stop](int done, int, const Spectrum&) { if (done >= 30) stop = true; };
+        QVERIFY(!d.scan(p, &s, progress, stop, &e));
+        QVERIFY2(e.contains("stopped"), qPrintable(e));
+        const QByteArray r = sim->received();
+        const int st = r.lastIndexOf("SYST:STOP");
+        QVERIFY(st > 0);
+        QVERIFY(r.indexOf("REG:MONO:EN", st) < 0);   // no park after a Stop
+        std::atomic_bool go{false};
+        p.endNm = 790;
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));   // and the instrument is free again
+        QCOMPARE(s.size(), 11);
+    }
+
     void driverAgainstSimulator() {
         TrafficLog log;
         auto simu = std::make_unique<LambdaSimulator>();

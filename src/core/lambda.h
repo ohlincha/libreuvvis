@@ -54,6 +54,15 @@ public:
 
 private:
     bool readLine(QByteArray* line, int timeoutMs);
+    // A Stop pressed during a scan ends any wait for an answer, except while the stop sequence itself runs.
+    const std::atomic_bool* m_stopFlag = nullptr;
+    int m_stopPaused = 0;
+    bool stopWanted() const { return m_stopFlag && *m_stopFlag && m_stopPaused == 0; }
+    struct StopPause {
+        LambdaDriver* d;
+        explicit StopPause(LambdaDriver* x) : d(x) { ++d->m_stopPaused; }
+        ~StopPause() { --d->m_stopPaused; }
+    };
     QStringList slitLines(double slit) const;
     QStringList averLines(double t) const;
     bool sendStop(QString* error);
@@ -81,6 +90,7 @@ private:
     double m_mono = 800, m_slit = 2.0, m_aver = 0.2;
     double m_sta = 800, m_int = 1, m_end = 250, m_stagedMono = 800, m_stagedSlit = 2.0, m_stagedAver = 0.2;
     bool m_running = false;
+    int m_stops = 0;   // SYST:STOP in a row
     bool m_armed = false, m_stale = false, m_stuck = false, m_undrained = false, m_silent = false;   // REG:SCAN:EN without RUN/STOP; armed twice -> ERROR 140 at RUN
     double m_runT0 = 0, m_dt = 0.21;
     int m_n = 0, m_delivered = 0;
