@@ -39,8 +39,7 @@ QVector<Preset> rangePresets() {
     v.append({"uvvisnir", QStringLiteral("UV–Vis–NIR 200–2500"), 2500, 200, 2, true,
               "UV, visible and near infrared: 2500 → 200 nm (Lambda 750)"});
     v.append({"sphere", QStringLiteral("%R (sphere)"), 800, 400, 1, false,
-              "%R (sphere): not yet recorded. Reflectance with the Lambda 750's integrating sphere needs the vendor "
-              "software's commands for it, which have not been recorded; LibreUVVis sends nothing it has not seen."});
+              "%R (sphere): reflectance with the Lambda 750's integrating sphere is not available yet."});
     return v;
 }
 

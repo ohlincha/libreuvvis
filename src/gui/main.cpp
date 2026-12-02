@@ -1,13 +1,15 @@
 // LibreUVVis: the graphical program.
 //   LibreUVVis [--server NAME] [--settings FILE] [--data-root DIR] [--theme dark|light]
 //              [--demo lambda750|uv2101pc [--mode single|series|queue]] [FILE.SPC|FILE.csv]
-// Environment: LIBREUVVIS_SHOT=file.png[,seconds] saves a picture of the window and quits (tests, documentation).
+// Environment: LIBREUVVIS_SHOT=file.png[,seconds[,menu entry]] saves a picture of the window (and of the dialog the
+// menu entry opens, as file-dialog.png) and quits (tests, documentation).
 #include <cstdio>
 #include <QScreen>
 #include <algorithm>
 #include "gui/mainwindow.h"
 #include "gui/theme.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QHelpEvent>
 #include <QTextDocument>
@@ -79,6 +81,11 @@ int main(int argc, char** argv) {
     if (!shot.isEmpty()) {
         const QStringList p = shot.split(',');
         const int ms = int((p.size() > 1 ? p[1].toDouble() : 3) * 1000);
+        if (p.size() > 2)   // a menu entry to open first (its text without &, e.g. "Connect"): the dialog is saved too
+            QTimer::singleShot(std::max(200, ms - 1500), &w, [&w, p] {
+                for (QAction* a : w.findChildren<QAction*>())
+                    if (a->text().remove('&').startsWith(p[2])) return a->trigger();
+            });
         QTimer::singleShot(ms, &w, [&w, p] {
             w.grab().save(p[0]);
             if (qEnvironmentVariableIsSet("LIBREUVVIS_DUMP"))

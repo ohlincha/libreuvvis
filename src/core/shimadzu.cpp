@@ -157,11 +157,11 @@ bool checkPayload(const QByteArray& p, QString* why) {
         if (auto mm = re->match(s); mm.hasMatch()) {
             const int a = mm.captured(1).toInt(nullptr, 16), b = mm.captured(2).toInt(nullptr, 16);
             if (inRange(mm.captured(1)) && inRange(mm.captured(2)) && a > b) return true;
-            if (why) *why = QStringLiteral("range must run downward within 190.0 to 900.0 nm (as seen)");
+            if (why) *why = QStringLiteral("range must run downward within 190.0 to 900.0 nm");
             return false;
         }
     }
-    if (why) *why = QStringLiteral("not on the allowlist (forms the vendor program was seen to send)");
+    if (why) *why = QStringLiteral("not on the list of allowed commands");
     return false;
 }
 
@@ -202,13 +202,12 @@ Capabilities ShimadzuDriver::capabilities() const {
     c.stopScan = true;
     c.scanOrdinate = kAbs;
     c.notes = {
-        "Scans run downward (start > end) and return absorbance (value/65536); %T is computed on the PC.",
+        "Scans return absorbance; %T is calculated from it.",
         "Data interval 0.05, 0.1, 0.2, 0.5, 1.0 or 2.0 nm; slit 0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0 or 5.0 nm; "
-        "speed fast, medium, slow or very slow (all seen from the vendor program on 2026-12-01).",
-        "Connect: if the photometer is not initialised, LibreUVVis stops and asks; Initialise runs the vendor's "
-        "Photometer On (self-test, about 4.5 min).",
-        "Lamps are switched only when the operator asks (Y0/Y1, Z0/Z1 as UVPC sends them); Energy mode is not offered.",
-        "Real instrument: tested 2026-12-02: cold connect, self-test, one scan (0.6.1). Everything else untested.",
+        "speed fast, medium, slow or very slow.",
+        "If the photometer is not initialised when connecting, LibreUVVis asks before initialising it (self-test, "
+        "about 4.5 min).",
+        "Lamps are switched only when the operator asks; Energy mode is not offered.",
     };
     c.lamps = QJsonArray{QJsonObject{{"key", "wi_lamp"}, {"label", "Visible lamp (tungsten)"}},
                          QJsonObject{{"key", "d2_lamp"}, {"label", "UV lamp (deuterium)"}}};
@@ -302,7 +301,7 @@ bool ShimadzuDriver::applySettings(const QJsonObject& values, QJsonObject* now, 
 QStringList ShimadzuDriver::connectPlan() const {
     return {"(waits for a running self-test to finish, if the photometer was just switched on)",
             "ESC EOT (the instrument answers ACK if initialised, NAK if not), C (answer C1)",
-            "if not initialised: stops and asks the operator; only on Initialise, Photometer On as the vendor program: "
+            "if not initialised: stops and asks the operator; only on Initialise, Photometer On: "
             "C, A\"Hello Out There!\" (echoed), B, I, then the 12-step self-test I B0 .. I M0 (about 4.5 min)",
             "Y, Z (read the WI and D2 lamp state; nothing is switched)",
             "then idle polling: ?, R, W"};
@@ -318,7 +317,7 @@ QStringList ShimadzuDriver::scanPlan(const ScanParams& p) const {
                 QString::number(ic) + " (scan " + QString::number(p.startNm, 'f', 1) + " → " +
                 QString::number(p.endNm, 'f', 1) + " nm, every " + QString::number(intervals().value(ic - 1)) +
                 " nm; the instrument streams L<value> frames; Stop = ESC ENQ instead of ACK)"
-         << "W" + QString::fromLatin1(wavelengthHex(p.startNm, false)) + " (back to the start, as the vendor program)";
+         << "W" + QString::fromLatin1(wavelengthHex(p.startNm, false)) + " (back to the start)";
     return plan;
 }
 
@@ -417,7 +416,7 @@ bool ShimadzuDriver::command(const QByteArray& payload, QVector<QByteArray>* rep
             if (replies) replies->append(t.payload);
             if (onFrame) onFrame(t.payload);
             if (stop && *stop) {   // the vendor program's Stop: ESC ENQ instead of the ACK; the instrument ACKs
-                m_io->note("stop: ESC ENQ instead of ACK, as the vendor program's Stop");
+                m_io->note("stop requested (ESC ENQ)");
                 m_io->send(QByteArray("\x1b\x05", 2));
                 for (;;) {
                     if (!nextToken(&t, 3000)) return fail("no ACK to the stop (ESC ENQ)");
@@ -497,13 +496,13 @@ bool ShimadzuDriver::connectInstrument(QJsonObject* id, QString* error) {
     if (!query("C", &a, error)) return false;
     if (a != "C1") return fail("unexpected answer to C: " + QString::fromLatin1(a) + " (expected C1)");
     if (!initialised && !m_allowInit) {   // the operator starts Photometer On (Initialise), never connect by itself
-        m_io->note("photometer not initialised (ESC EOT answered NAK): waiting for the operator to initialise it");
+        m_io->note("photometer not initialised: waiting for the operator to initialise it (ESC EOT answered NAK)");
         return fail(QString(kNotInitialised) +
-                    "the photometer has not been initialised since it was switched on. Initialise it (the vendor's "
-                    "Photometer On: a 12-step self-test, about 4.5 min).");
+                    "the photometer has not been initialised since it was switched on. Initialise it (a 12-step "
+                    "self-test, about 4.5 min).");
     }
     if (!initialised) {
-        m_io->note("photometer not initialised (ESC EOT answered NAK): Photometer On, as the operator asked");
+        m_io->note("photometer not initialised: initialising, as the operator asked (ESC EOT answered NAK)");
         if (!query("C", &a, error)) return false;   // the vendor program sent C twice here
         if (!query("AHello Out There!", &a, error)) return false;
         if (a != "AHello Out There!") return fail("the instrument did not echo the A frame: " + QString::fromLatin1(a));
@@ -534,8 +533,8 @@ bool ShimadzuDriver::connectInstrument(QJsonObject* id, QString* error) {
     (*id)["wi_lamp"] = a == "Y1" ? "on" : a == "Y0" ? "off" : QString::fromLatin1(a);
     if (!query("Z", &a, error)) return false;
     (*id)["d2_lamp"] = a == "Z1" ? "on" : a == "Z0" ? "off" : QString::fromLatin1(a);
-    if (a == "Z0") m_io->note("the D2 lamp is off: below about 360 nm there is little light (switch it on in the "
-                              "vendor program; LibreUVVis does not switch lamps)");
+    if (a == "Z0") m_io->note("the UV (deuterium) lamp is off: below about 360 nm there is little light (Instrument → "
+                              "Lamps switches it on)");
     return true;
 }
 
@@ -564,7 +563,7 @@ bool ShimadzuDriver::validate(const ScanParams& p, QString* error) const {
     auto fail = [error](const QString& m) { if (error) *error = m; return false; };
     if (!std::isfinite(p.startNm) || !std::isfinite(p.endNm)) return fail("start and end are needed");
     if (p.startNm > 900 || p.endNm < 190) return fail("the UV-2101PC range is 190 to 900 nm");
-    if (p.startNm <= p.endNm) return fail("scans run downward: start must be above end (as the vendor program did)");
+    if (p.startNm <= p.endNm) return fail("scans run downward: start must be above end");
     if (std::abs(p.startNm * 10 - std::round(p.startNm * 10)) > 1e-6 || std::abs(p.endNm * 10 - std::round(p.endNm * 10)) > 1e-6)
         return fail("wavelengths go in steps of 0.1 nm");
     if (std::isfinite(p.stepNm) && !intervalCode(p.stepNm))
