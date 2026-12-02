@@ -148,6 +148,11 @@ private slots:
         smp.x.removeLast();
         smp.y.removeLast();
         QVERIFY(!absorbanceFromRatio(bg, smp, &a, &e));
+        smp.x = {1000, 999};   // a scan stopped part way: the first points of the background
+        smp.y = {0.1, 0.02};
+        QVERIFY2(absorbanceFromRatio(bg, smp, &a, &e), qPrintable(e));
+        QCOMPARE(a.size(), 2);
+        QVERIFY(std::abs(a.y[1] - 1.0) < 1e-12);
     }
 };
 

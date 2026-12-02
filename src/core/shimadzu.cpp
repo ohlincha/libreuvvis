@@ -217,12 +217,11 @@ Capabilities ShimadzuDriver::capabilities() const {
                     {"choice_labels", QJsonArray{"Photomultiplier (normal)", "Auxiliary detector",
                                                  "Automatic (switch at the detector change wavelength)"}},
                     {"default", "pm"}, {"advanced", true},
-                    {"note", "Which detector measures. Photomultiplier is the normal UV/Vis detector and the "
-                             "usual setting. Automatic switches to the auxiliary detector above the detector change "
-                             "wavelength."}},
+                    {"note", "Photomultiplier is the usual detector; Automatic switches to the auxiliary detector "
+                             "above the detector change wavelength."}},
         QJsonObject{{"key", "detector_change_nm"}, {"label", "Detector change wavelength (nm)"}, {"type", "number"},
                     {"min", 750.0}, {"max", 895.0}, {"decimals", 1}, {"default", 830.0}, {"advanced", true},
-                    {"note", "Where the detector switches when Detector is Automatic. Not used otherwise."}},
+                    {"note", "Where the detector switches when Detector is Automatic."}},
         QJsonObject{{"key", "source_change_nm"}, {"label", "Lamp change wavelength (nm)"}, {"type", "number"},
                     {"min", 282.0}, {"max", 393.0}, {"decimals", 1}, {"default", 360.0}, {"advanced", true},
                     {"note", "Below this wavelength the deuterium (UV) lamp lights the sample, above it the "
@@ -231,8 +230,7 @@ Capabilities ShimadzuDriver::capabilities() const {
                     {"choices", QJsonArray{"normal", "inverse"}},
                     {"choice_labels", QJsonArray{"Normal", "Swapped"}},
                     {"default", "normal"}, {"advanced", true},
-                    {"note", "Swapped measures the rear cell holder as the sample. Leave at Normal unless you "
-                             "know you need it."}},
+                    {"note", "Swapped measures the rear cell holder as the sample."}},
     };
     return c;
 }
@@ -397,7 +395,7 @@ bool ShimadzuDriver::command(const QByteArray& payload, QVector<QByteArray>* rep
     m_io->send(esc ? QByteArray("\x1b\x05", 2) : QByteArray(1, ENQ));
     Token t;
     for (;;) {
-        if (!nextToken(&t, 2000)) return fail("no ACK from the instrument (is it on and connected? 9600 7O1)");
+        if (!nextToken(&t, 2000)) return fail("the instrument does not answer (is it on and connected?)");
         if (t.type == Token::Ack) break;
         ackUnsolicited(t);
     }
@@ -416,10 +414,10 @@ bool ShimadzuDriver::command(const QByteArray& payload, QVector<QByteArray>* rep
             if (replies) replies->append(t.payload);
             if (onFrame) onFrame(t.payload);
             if (stop && *stop) {   // the vendor program's Stop: ESC ENQ instead of the ACK; the instrument ACKs
-                m_io->note("stop requested (ESC ENQ)");
+                m_io->note("stop requested");
                 m_io->send(QByteArray("\x1b\x05", 2));
                 for (;;) {
-                    if (!nextToken(&t, 3000)) return fail("no ACK to the stop (ESC ENQ)");
+                    if (!nextToken(&t, 3000)) return fail("the instrument did not confirm the stop");
                     if (t.type == Token::Ack) break;
                     if (t.type == Token::Frame) m_io->note("frame after the stop: " + QString::fromLatin1(t.payload));
                 }
@@ -488,21 +486,21 @@ bool ShimadzuDriver::connectInstrument(QJsonObject* id, QString* error) {
         else ackUnsolicited(t);
     }
     if (!answered)
-        return fail("no answer to ESC EOT (is the instrument on and connected? 9600 7O1; it does not answer for the "
-                    "first seconds after power-on)");
+        return fail("the instrument does not answer (is it on and connected? It does not answer for the first "
+                    "seconds after power-on)");
     (*id)["model"] = displayName();
     (*id)["initialised_before"] = initialised;
     QByteArray a;
     if (!query("C", &a, error)) return false;
     if (a != "C1") return fail("unexpected answer to C: " + QString::fromLatin1(a) + " (expected C1)");
     if (!initialised && !m_allowInit) {   // the operator starts Photometer On (Initialise), never connect by itself
-        m_io->note("photometer not initialised: waiting for the operator to initialise it (ESC EOT answered NAK)");
+        m_io->note("photometer not initialised: waiting for the operator to initialise it");
         return fail(QString(kNotInitialised) +
                     "the photometer has not been initialised since it was switched on. Initialise it (a 12-step "
                     "self-test, about 4.5 min).");
     }
     if (!initialised) {
-        m_io->note("photometer not initialised: initialising, as the operator asked (ESC EOT answered NAK)");
+        m_io->note("photometer not initialised: initialising, as the operator asked");
         if (!query("C", &a, error)) return false;   // the vendor program sent C twice here
         if (!query("AHello Out There!", &a, error)) return false;
         if (a != "AHello Out There!") return fail("the instrument did not echo the A frame: " + QString::fromLatin1(a));
@@ -661,7 +659,7 @@ bool ShimadzuDriver::baseline(const ScanParams& p, const ProgressFn& progress, c
     if (!command(cmd, nullptr, 60000, error, false, onFrame)) return false;
     QByteArray a;
     if (!query("U", &a, error)) return false;   // the vendor program asked U after the baseline (answer U4000)
-    m_io->note("baseline done (U answered " + QString::fromLatin1(a) + ")");
+    m_io->note("baseline done");
     return true;
 }
 

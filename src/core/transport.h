@@ -89,12 +89,12 @@ private:
 
 // Base class of the instrument simulators. They answer as the instruments did in the recordings, with the recorded
 // timing (scaled by timeScale: 1 = real time, 0.01 = a hundred times faster). The simulated clock is
-// elapsed real time / timeScale.
+// elapsed real time / timeScale (since the last change of the scale, added to the simulated time then).
 class Simulator {
 public:
     virtual ~Simulator() = default;
     virtual QString kind() const = 0;
-    void setTimeScale(double s) { m_scale = s > 0 ? s : 1e-6; }
+    void setTimeScale(double s);   // the simulated clock runs on from where it is (no jump when changed mid-session)
     double timeScale() const { return m_scale; }
 
     void feed(const QByteArray& fromPc);   // bytes the PC sent
@@ -124,6 +124,7 @@ private:
     std::vector<Pending> m_queue;
     double m_lastDue = 0;
     double m_scale = 1.0;
+    double m_base = 0;   // simulated seconds at the last change of the time scale
     QElapsedTimer m_clock;
     QByteArray m_received;
 };
@@ -141,6 +142,9 @@ public:
     // Simulates a pulled cable: writes fail and nothing arrives (tests of dropped connections).
     void setUnplugged(bool on) { m_unplugged = on; }
     bool unplugged() const { return m_unplugged; }
+    // Simulates the USB-serial adapter itself pulled out: the port has gone, as SerialTransport::lost() reports it.
+    void setAdapterGone(bool on) { m_adapterGone = on; m_unplugged = m_unplugged || on; }
+    bool lost() const override { return m_adapterGone; }
 
 protected:
     bool writeRaw(const QByteArray& bytes) override;
@@ -151,6 +155,7 @@ private:
     bool m_dryRun;
     bool m_open = false;
     std::atomic_bool m_unplugged{false};
+    std::atomic_bool m_adapterGone{false};
 };
 
 }  // namespace uvvis
