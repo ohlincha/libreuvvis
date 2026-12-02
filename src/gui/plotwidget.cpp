@@ -175,6 +175,11 @@ void PlotWidget::rescale() {
     }
     if (std::isfinite(y0)) {
         if (y1 - y0 < 1e-6) { y0 -= 0.05; y1 += 0.05; }
+        if (m_main.ordinate == kAbs && y1 - y0 < 0.1) {   // a flat, low result: don't blow the noise up to full scale
+            const double mid = (y0 + y1) / 2;
+            y0 = mid - 0.05;
+            y1 = mid + 0.05;
+        }
         const double pad = (y1 - y0) * 0.08;
         m_fy0 = m_main.ordinate == kAbs && y0 >= 0 && y0 < (y1 - y0) * 0.2 ? std::min(0.0, y0) : y0 - pad;
         m_fy1 = y1 + pad;
@@ -218,7 +223,7 @@ void PlotWidget::paintEvent(QPaintEvent*) {
     p.save();
     p.setPen(th.faint);
     p.setFont(Theme::ui(12));
-    const QString yl = m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? "%T" : m_main.isEmpty() ? "A" : "Energy (no blank)";
+    const QString yl = m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? "%T" : m_main.isEmpty() ? "A" : "raw signal (lamp × detector), not the sample's spectrum";
     p.drawText(QRectF(0, 4, r.left() - 10, 20), Qt::AlignRight | Qt::AlignVCenter, yl);
     p.restore();
 
