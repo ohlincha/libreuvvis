@@ -24,6 +24,9 @@ and skips late replies; untested on the instrument.
 - RS-232, **9600 baud, 8N1**. The vendor program sets RTS on, DTR on, and XON/XOFF flow control (0x11/0x13); neither
   0x11 nor 0x13 ever appeared, so it is configured but never used.
 - The instrument has a DB-25 port; the PC side uses a DB-25 to DB-9 cable.
+- The sample compartment (photographed on Banshee, 2026-12-02) is one box with two cell holders one behind the other,
+  each with its own pair of beam windows in the side walls: one holder for the sample, one for the blank/reference
+  (double beam). There is no second sample compartment.
 - All printable ASCII, measurement data included. Every message ends in LF (0x0A); **no CR** anywhere.
 
 ## 2. Identity (seen)
@@ -260,6 +263,7 @@ detector, filter, gain, beam, attenuator and sample tables (left as the vendor s
 - What `REG:FILT:…DEF` selects, `REG:MONO:IN`, and the meaning of `-241` beyond "nothing there".
 - Whether the instrument keeps the tables over a power cycle (if not, a scan after power-on without the vendor
   software may run with defaults).
+- Which holder `REG:SAMP:POS front`/`rear` names (inferred: front = the holder nearer the operator).
 - Whether a Lambda 900 answers identically (very likely, from the firmware name).
 
 ## Recording notes
