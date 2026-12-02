@@ -357,7 +357,10 @@ void ShimadzuDriver::ackUnsolicited(const Token& t) {
     }
     if (t.type == Token::Frame) {
         const QString st = selfTestStep(t.payload);
-        if (!st.isEmpty()) m_selfTest = QString::fromLatin1(t.payload);
+        if (!st.isEmpty()) {
+            m_selfTest = QString::fromLatin1(t.payload);
+            if (m_initProgress) m_initProgress(t.payload[1] - 'A', 12, st);   // every step, even several per pump
+        }
         m_io->note(st.isEmpty() ? "instrument sent " + QString::fromLatin1(t.payload) + " on its own" : "instrument: " + st);
         m_io->send(QByteArray(1, ACK));
     } else if (t.type == Token::Enq || t.type == Token::Eot) {
@@ -447,18 +450,9 @@ bool ShimadzuDriver::query(const QByteArray& payload, QByteArray* answer, QStrin
 bool ShimadzuDriver::waitSelfTest(QString* error) {
     // 12 steps, I B0 .. I M0, about 270 s in all (seen); a step that does not pass ends it
     QDeadlineTimer dl(400000);
-    QString reported;
-    auto report = [this, &reported] {
-        if (m_selfTest == reported || !m_initProgress) return;
-        reported = m_selfTest;
-        m_initProgress(m_selfTest.isEmpty() ? 0 : m_selfTest[1].unicode() - 'A', 12,
-                       m_selfTest.isEmpty() ? QString() : selfTestStep(m_selfTest.toLatin1()));
-    };
-    if (m_initProgress) m_initProgress(0, 12, {});
-    report();
+    if (m_initProgress && m_selfTest.isEmpty()) m_initProgress(0, 12, {});
     while (!dl.hasExpired() && (m_selfTest.isEmpty() || m_selfTest[1] != QChar('M'))) {
         pump();
-        report();
         if (!m_selfTest.isEmpty() && m_selfTest[2] != QChar('0')) break;
     }
     if (m_selfTest.isEmpty() || m_selfTest[1] != QChar('M') || m_selfTest[2] != QChar('0')) {
