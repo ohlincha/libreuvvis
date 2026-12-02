@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QtTest>
 #include "core/trafficlog.h"
@@ -261,6 +262,34 @@ private slots:
     }
 
 #ifdef Q_OS_LINUX
+    void unplugThenOtherInstrument() {
+        // 2026-12-02: run on Frankie, unplug the adapter, plug it into Banshee, connect: failed
+        QProcess a;
+        a.start(CLI_PATH, {"simulate", "--instrument", "uv2101pc", "--time-scale", "0.01"});
+        QVERIFY(a.waitForReadyRead(5000));
+        const QString portA = QJsonDocument::fromJson(a.readLine()).object()["port"].toString();
+        Session s;
+        QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", portA}, {"yes", true}})["ok"].toBool());
+        QVERIFY(waitJob(s, 30000));
+        QVERIFY(s.isConnected());
+        a.kill();                      // the adapter is pulled out
+        a.waitForFinished();
+        QElapsedTimer t;
+        t.start();
+        while (s.isConnected() && t.elapsed() < 8000) QTest::qWait(100);
+        QVERIFY2(!s.isConnected(), "still 'connected' 8 s after the adapter went away");
+        QProcess b;
+        b.start(CLI_PATH, {"simulate", "--instrument", "lambda750", "--time-scale", "0.01"});
+        QVERIFY(b.waitForReadyRead(5000));
+        const QString portB = QJsonDocument::fromJson(b.readLine()).object()["port"].toString();
+        QJsonObject r = s.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", portB}, {"yes", true}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(waitJob(s, 60000));
+        QVERIFY2(s.isConnected(), qPrintable(s.state()["last_error"].toString()));
+        s.handle({{"cmd", "disconnect"}});
+        b.kill();
+        b.waitForFinished();
+    }
     void serialPortOnPseudoTerminal() {
         // LibreUVVisCLI simulate puts a simulator behind a pty: the real QSerialPort path, 7O1 included
         QProcess sim;

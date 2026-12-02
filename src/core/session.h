@@ -100,6 +100,8 @@ private:
 
     void startJob(const QString& job, std::function<bool(QString*)> work);
     void pollStatus();
+    bool dropIfLost();
+    QString lostMessage() const;
     void finishJob(const QString& job, bool ok, const QString& error);
     void setProgress(int done, int total, const Spectrum& partial);
 

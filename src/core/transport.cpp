@@ -3,6 +3,7 @@
 #include "core/trafficlog.h"
 
 #include <QSerialPort>
+#include <QSerialPortInfo>
 #include <QThread>
 #include <algorithm>
 #include <cmath>
@@ -103,6 +104,16 @@ void SerialTransport::close() {
 }
 
 bool SerialTransport::isOpen() const { return m_port && m_port->isOpen(); }
+bool SerialTransport::lost() const {
+    if (!m_port) return false;
+    if (m_port->error() == QSerialPort::ResourceError) return true;   // Qt's "device removed" on all platforms
+    const QString want = QSerialPortInfo(m_portName).portName();
+    for (const QSerialPortInfo& i : QSerialPortInfo::availablePorts())
+        if (i.portName() == want || i.systemLocation() == m_portName) return false;
+    // ptys (the simulator) are never listed: only trust the list for ports it would show
+    return !m_portName.startsWith("/dev/pts/");
+}
+
 QString SerialTransport::describe() const { return m_portName + " (" + m_settings.describe() + ")"; }
 
 bool SerialTransport::writeRaw(const QByteArray& bytes) {
