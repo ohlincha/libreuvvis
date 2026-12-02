@@ -8,6 +8,12 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
+#include "core/trafficlog.h"
+#include "core/transport.h"
+#ifdef Q_OS_LINUX
+#include <pty.h>
+#include <unistd.h>
+#endif
 
 using namespace uvvis;
 
@@ -32,6 +38,36 @@ static bool waitJob(Session& s, int ms = 60000) { return s.waitIdle(ms); }
 class TestSession : public QObject {
     Q_OBJECT
 private slots:
+    void logFoldsRuns() {
+        QCOMPARE(uvvis::TrafficLog::render(QByteArray(5, '\0') + "A"), QStringLiteral("<NUL> ×5A"));
+        QCOMPARE(uvvis::TrafficLog::render(QByteArray(3, '\0')), QStringLiteral("<NUL><NUL><NUL>"));
+        QCOMPARE(uvvis::TrafficLog::render("AAAAA"), QStringLiteral("AAAAA"));
+    }
+    void adapterGarbage() {   // Frankie's PL2303 flooded NUL after ESC EOT: say "replug", don't wait for an answer
+#ifdef Q_OS_LINUX
+        int master = -1, slave = -1;
+        char name[256];
+        QVERIFY(openpty(&master, &slave, name, nullptr, nullptr) == 0);
+        uvvis::SerialSettings ss;
+        ss.dataBits = 7;
+        ss.parity = 'O';
+        uvvis::SerialTransport io(QString::fromLatin1(name), ss);
+        uvvis::TrafficLog log;
+        io.setLog(&log);
+        QString e;
+        QVERIFY2(io.open(&e), qPrintable(e));
+        QByteArray junk(600, '\0');
+        QCOMPARE(int(::write(master, junk.constData(), junk.size())), junk.size());
+        for (int i = 0; i < 20 && io.fault().isEmpty(); ++i) io.receive(100);
+        QVERIFY(io.fault().contains("Unplug it"));
+        QVERIFY(io.fault().contains("NUL"));
+        io.close();
+        ::close(slave);
+        ::close(master);
+#else
+        QSKIP("needs a pty");
+#endif
+    }
     void shimadzuThroughSession() {
         QTemporaryDir dir;
         Session s;

@@ -30,8 +30,17 @@ QString TrafficLog::render(const QByteArray& bytes) {
                                   "FF", "CR", "SO", "SI", "DLE", "XON", "DC2", "XOFF", "DC4", "NAK", "SYN", "ETB",
                                   "CAN", "EM", "SUB", "ESC", "FS", "GS", "RS", "US"};
     QString s;
-    for (char c : bytes) {
+    for (int i = 0; i < bytes.size(); ++i) {
+        const char c = bytes[i];
         const uchar u = uchar(c);
+        int n = 1;   // a run of one control byte is folded: <NUL> ×187266
+        while (i + n < bytes.size() && bytes[i + n] == c) ++n;
+        if (n >= 4 && (u < 32 || u >= 127)) {
+            s += (u < 32 ? QStringLiteral("<%1>").arg(names[u]) : QStringLiteral("<%1>").arg(u, 2, 16, QChar('0'))) +
+                 QStringLiteral(" ×%1").arg(n);
+            i += n - 1;
+            continue;
+        }
         if (u == '\n') s += "\\n";
         else if (u == '\r') s += "\\r";
         else if (u < 32) s += QStringLiteral("<%1>").arg(names[u]);
