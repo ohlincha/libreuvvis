@@ -77,6 +77,7 @@ private:
     std::unique_ptr<QSerialPort> m_port;
     // garbage detection (see fault())
     qint64 m_junkRun = 0, m_dropped = 0, m_windowBytes = 0;
+    double m_windowSecs = 0;
     QElapsedTimer m_window;
     QByteArray checkGarbage(const QByteArray& b);
 };

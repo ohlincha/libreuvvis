@@ -85,6 +85,7 @@ bool SerialTransport::open(QString* error) {
     m_port->setRequestToSend(m_settings.rts);
     m_port->setDataTerminalReady(m_settings.dtr);
     m_port->clear();
+    m_window.start();   // the buffer is empty now: rates count from here
     note(QStringLiteral("opened %1 (%2)").arg(m_portName, m_settings.describe()));
     return true;
 }
@@ -125,15 +126,19 @@ QByteArray SerialTransport::checkGarbage(const QByteArray& b) {
         return {};
     }
     for (char c : b) m_junkRun = (c == '\0' || uchar(c) == 0xff) ? m_junkRun + 1 : 0;
+    // Rate: each readAll() empties the port's buffer, so every byte of this chunk arrived after the previous read.
+    // Time is counted from read to read (not from the first byte), so bytes that waited in the buffer while
+    // nobody read are never mistaken for a flood.
+    const double dt = m_window.isValid() ? m_window.restart() / 1000.0 : 0;
     if (!m_window.isValid()) m_window.start();
     m_windowBytes += b.size();
+    m_windowSecs += dt;
     const int bitsPerChar = 1 + m_settings.dataBits + (m_settings.parity == 'N' ? 0 : 1) + m_settings.stopBits;
     const double maxRate = double(m_settings.baud) / bitsPerChar;
-    const double secs = m_window.elapsed() / 1000.0;
-    const bool tooFast = secs >= 1.0 && m_windowBytes > 1.5 * maxRate * secs + 64;
-    if (secs >= 2.0) {   // a fresh window every 2 s
-        m_window.restart();
+    const bool tooFast = m_windowSecs >= 1.0 && m_windowBytes > 1.5 * maxRate * m_windowSecs + 64;
+    if (m_windowSecs >= 2.0) {   // a fresh window every 2 s of reading
         m_windowBytes = 0;
+        m_windowSecs = 0;
     }
     if (m_junkRun < 256 && !tooFast) return b;
     m_fault = QStringLiteral("The USB-serial adapter is sending garbage (%1). Unplug it, plug it back in, and "
