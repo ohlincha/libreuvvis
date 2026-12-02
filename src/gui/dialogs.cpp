@@ -56,7 +56,7 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     f->addRow("Port", prow);
     f->addRow("", m_dry);
     v->addLayout(f);
-    v->addWidget(muted("Untested on real hardware. LibreUVVis sends only command forms the vendor software was seen "
+    v->addWidget(muted("UV-2101PC tested 2026-12-02 (cold connect, self-test, one scan); Lambda 750 untested. LibreUVVis sends only command forms the vendor software was seen "
                        "to send, never a lamp command, and asks before the first byte goes to a real port. Close the "
                        "vendor software first (it holds the port)."));
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);

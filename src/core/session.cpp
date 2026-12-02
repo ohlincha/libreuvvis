@@ -189,7 +189,14 @@ QJsonObject Session::state() const {
         if (m_initStartMs) {
             const double el = (QDateTime::currentMSecsSinceEpoch() - m_initStartMs) / 1000.0;
             in["elapsed_s"] = el;
-            if (m_initRunning) in["left_s"] = std::max(0.0, m_done > 0 ? el / m_done * (12 - m_done) : 270 - el);
+            // seconds after I at which each step reported on Frankie, 2026-12-02 (275.5 s in all)
+            static const double kStepT[12] = {15, 26, 47, 59, 66, 91, 105, 110, 128, 142, 244, 274};
+            const int d = std::clamp(m_done, 0, 12);
+            // scale by how fast the steps so far came (1 on the instrument; the simulator is faster)
+            const double lastAt = m_initLastStepMs ? (m_initLastStepMs - m_initStartMs) / 1000.0 : 0;
+            const double scale = d > 0 && lastAt > 0 ? lastAt / kStepT[d - 1] : 1;
+            const double since = el - lastAt;
+            if (m_initRunning) in["left_s"] = std::max(0.0, (kStepT[11] - (d > 0 ? kStepT[d - 1] : 0)) * scale - since);
         }
         o["initialise"] = in;
     }
@@ -203,7 +210,8 @@ QJsonObject Session::state() const {
     o["log_file"] = m_logFile;
     o["readings"] = m_readings;
     o["log_last_seq"] = m_log.lastSeq();
-    o["untested_on_hardware"] = true;
+    o["untested_on_hardware"] = m_kind != "uv2101pc";
+    if (m_kind == "uv2101pc") o["hardware_testing"] = "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan";
     return o;
 }
 
@@ -399,8 +407,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         const QString text =
             QStringLiteral("LibreUVVis will now talk to the %1 for the first time.\n\nIs the vendor program closed and the "
                            "sample compartment shut?\n---\nPort %2 (%3). It will send:\n\n• %4\n\nOnly command forms the "
-                           "vendor software was seen to send are used; none switches a lamp. This software is untested "
-                           "on real hardware.")
+                           "vendor software was seen to send are used; none switches a lamp. Real hardware: UV-2101PC tested "
+                           "2026-12-02 (cold connect, self-test, one scan); Lambda 750 untested.")
                 .arg(probe->displayName(), port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "));
         bool approved = false;
         if (m_confirm) approved = m_confirm(QStringLiteral("Connect to the %1?").arg(probe->displayName()), text);
@@ -459,6 +467,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         m_initRunning = false;
         m_initSteps.clear();
         m_initStartMs = 0;
+        m_initLastStepMs = 0;
     }
     const bool simCold = sim && r["sim_cold"].toBool(false);
     startJob("connect", [this, kind, port, sim, dryRun, scale, initialise, simCold](QString* e) {
@@ -469,7 +478,10 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
                 QMutexLocker l(&m_mutex);
                 if (!m_initRunning) m_initStartMs = QDateTime::currentMSecsSinceEpoch();
                 m_initRunning = true;
-                if (!text.isEmpty()) m_initSteps << text;
+                if (!text.isEmpty()) {
+                    m_initSteps << text;
+                    m_initLastStepMs = QDateTime::currentMSecsSinceEpoch();
+                }
             }
             setProgress(step, total, {});
         });

@@ -124,7 +124,7 @@ private:
     // Photometer On: needed (connect stopped at NAK), running (self-test steps arriving), its steps so far
     bool m_needsInit = false, m_initRunning = false;
     QStringList m_initSteps;
-    qint64 m_initStartMs = 0;
+    qint64 m_initStartMs = 0, m_initLastStepMs = 0;
     ScanParams m_params;
     QJsonObject m_instSettings;   // instrument settings as last sent by this session (empty: none sent)
     Spectrum m_spectrum, m_background, m_partial;

@@ -4,7 +4,8 @@ Everything LibreUVVis does can be driven and read as JSON by `LibreUVVisCLI` (in
 macOS inside `LibreUVVis.app/Contents/MacOS/`). Use it to troubleshoot an instrument together with the operator: see
 the status, the traffic (every byte both ways), run scans, compare with the vendor software's traffic.
 
-**LibreUVVis is untested on real hardware.** Treat every result from a real instrument as a first test, and say so.
+**Real hardware:** UV-2101PC tested 2026-12-02: cold connect, self-test, one scan (0.6.1). Lambda 750 untested. Treat every other result from a real
+instrument as a first test, and say so.
 
 ## Rules
 
