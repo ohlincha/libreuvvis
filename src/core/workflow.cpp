@@ -34,7 +34,7 @@ QVector<Preset> rangePresets() {
     v.append({"vis", QStringLiteral("Vis 400–800"), 800, 400, 1, true, "Visible: 800 → 400 nm"});
     v.append({"uvvis", QStringLiteral("UV–Vis 200–800"), 800, 200, 1, true, "UV and visible: 800 → 200 nm"});
     v.append({"sphere", QStringLiteral("%R (sphere)"), 800, 400, 1, false,
-              "%R (sphere): not yet recorded. Reflectance with Banshee's integrating sphere needs the vendor "
+              "%R (sphere): not yet recorded. Reflectance with the Lambda 750's integrating sphere needs the vendor "
               "software's commands for it, which have not been recorded; LibreUVVis sends nothing it has not seen."});
     return v;
 }
@@ -228,8 +228,10 @@ void WorkflowSettings::setCurrentOperator(const QString& name) {
 }
 
 QString WorkflowSettings::nickname(const QString& kind) const {
-    const QString def = kind == "lambda750" ? "Banshee" : kind == "uv2101pc" ? "Frankie" : kind;
-    return m_s->value("nicknames/" + kind, def).toString();
+    // the model by default (the user: no lab nicknames in the software); old default nicknames count as unset
+    const QString def = kind == "lambda750" ? "PerkinElmer Lambda 750" : kind == "uv2101pc" ? "Shimadzu UV-2101PC" : kind;
+    const QString v = m_s->value("nicknames/" + kind).toString().trimmed();
+    return v.isEmpty() || v == "Banshee" || v == "Frankie" ? def : v;
 }
 
 void WorkflowSettings::setNickname(const QString& kind, const QString& name) { m_s->setValue("nicknames/" + kind, name); }

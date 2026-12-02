@@ -218,7 +218,7 @@ Capabilities ShimadzuDriver::capabilities() const {
                     {"choice_labels", QJsonArray{"Photomultiplier (normal)", "Auxiliary detector",
                                                  "Automatic (switch at the detector change wavelength)"}},
                     {"default", "pm"}, {"advanced", true},
-                    {"note", "Which detector measures. Photomultiplier is the normal UV/Vis detector and Frankie's "
+                    {"note", "Which detector measures. Photomultiplier is the normal UV/Vis detector and the "
                              "usual setting. Automatic switches to the auxiliary detector above the detector change "
                              "wavelength."}},
         QJsonObject{{"key", "detector_change_nm"}, {"label", "Detector change wavelength (nm)"}, {"type", "number"},
