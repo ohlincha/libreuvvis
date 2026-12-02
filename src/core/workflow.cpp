@@ -671,7 +671,7 @@ bool Workflow::startBlank(const QString& blankName0, EndFn end, QString* error) 
     auto drv = makeDriver(m_session->kind());
     const Capabilities caps = drv->capabilities();
     if (!caps.baseline) {
-        if (error) *error = "no known baseline command for this instrument";
+        if (error) *error = "baseline is not available for this instrument";
         return false;
     }
     Session* s = m_session;
@@ -1033,7 +1033,7 @@ QJsonObject Workflow::cmdMeasure(const QJsonObject& r) {
     // the Lambda returns raw energy: A needs the blank (background), so it can't be skipped there
     const bool canSkip = makeDriver(m_session->kind())->capabilities().scanOrdinate == kAbs;
     if (r["skip_blank"].toBool() && !canSkip)
-        return err("this instrument needs a blank: absorbance is computed from it (without one the scan is raw energy)");
+        return err("this instrument needs a blank first");
     if (r["skip_blank"].toBool()) {
         m_onSkip = nullptr;
         m_blankSkipped = blankReason();

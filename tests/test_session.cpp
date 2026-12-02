@@ -70,7 +70,6 @@ private slots:
         QCOMPARE(int(::write(master, junk.constData(), junk.size())), junk.size());
         for (int i = 0; i < 20 && io.fault().isEmpty(); ++i) io.receive(100);
         QVERIFY(io.fault().contains("Unplug it"));
-        QVERIFY(io.fault().contains("NUL"));
         io.close();
         ::close(slave);
         ::close(master);

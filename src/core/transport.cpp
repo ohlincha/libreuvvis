@@ -46,17 +46,13 @@ QString SerialTransport::openHint(int err, const QString& portName) {
 #ifdef Q_OS_WIN
     Q_UNUSED(portName);
     if (err == QSerialPort::DeviceNotFoundError)
-        return QStringLiteral("No such port. Check the USB-to-serial adapter in Device Manager (Ports, COM & LPT); "
-                              "Windows installs its driver by itself when the PC is online.");
+        return QStringLiteral("No such port. Check the USB-to-serial adapter in Device Manager (Ports, COM & LPT).");
     if (err == QSerialPort::PermissionError)
-        return QStringLiteral("The port is in use by another program, or access is not permitted.");
+        return QStringLiteral("The port is in use. Close any other program that uses it.");
 #else
     if (err == QSerialPort::PermissionError)
-        return QStringLiteral("Not permitted. The package installs a udev rule that gives the logged-in user "
-                              "access to %1; if this is not a package install, copy 70-libreuvvis.rules to "
-                              "/etc/udev/rules.d and run: sudo udevadm control --reload && sudo udevadm trigger "
-                              "--action=change --subsystem-match=tty (or, as a fallback, "
-                              "sudo usermod -aG dialout $USER and log out and in).").arg(portName);
+        return QStringLiteral("No permission for %1. Install the package, or run sudo usermod -aG dialout $USER "
+                              "and log in again.").arg(portName);
     if (err == QSerialPort::DeviceNotFoundError)
         return QStringLiteral("No such port. Plug the adapter in and check that it appears as /dev/ttyUSB0 or "
                               "/dev/ttyACM0 (dmesg | tail).");
@@ -152,11 +148,10 @@ QByteArray SerialTransport::checkGarbage(const QByteArray& b) {
         m_windowSecs = 0;
     }
     if (m_junkRun < 256 && !tooFast) return b;
-    m_fault = QStringLiteral("The USB-serial adapter is sending garbage (%1). Unplug it, plug it back in, and "
-                             "connect again.")
-                  .arg(tooFast ? QStringLiteral("bytes faster than %1 baud can carry").arg(m_settings.baud)
-                               : QStringLiteral("%1 NUL/0xFF bytes in a row").arg(m_junkRun));
-    note("ADAPTER FAULT: " + m_fault + " Further bytes are counted, not logged.");
+    m_fault = QStringLiteral("The USB-serial adapter is sending garbage. Unplug it, plug it back in and connect again.");
+    note(QStringLiteral("ADAPTER FAULT (%1): ").arg(tooFast ? QStringLiteral("bytes faster than %1 baud can carry").arg(m_settings.baud)
+                                                            : QStringLiteral("%1 NUL/0xFF bytes in a row").arg(m_junkRun)) +
+         m_fault + " Further bytes are counted, not logged.");
     return b;
 }
 

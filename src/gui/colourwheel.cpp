@@ -15,8 +15,7 @@ const Seg kSegs[6] = {{"red", 0xd7263d, 620, 750.001}, {"orange", 0xf46036, 590,
 }
 
 ColourWheel::ColourWheel(QWidget* parent) : QWidget(parent) {
-    setToolTip("The colour the sample absorbs most (its strongest band between 380 and 750 nm) sits opposite the "
-               "colour it looks. A rough guide: the real colour depends on the whole spectrum.");
+    setToolTip("The colour the sample absorbs most (strongest band, 380–750 nm) is opposite the colour it looks.");
     setCursor(Qt::PointingHandCursor);
 }
 

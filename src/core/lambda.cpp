@@ -245,11 +245,10 @@ bool LambdaDriver::set(const QByteArray& cmd, int timeoutMs, QString* error) {
     if (a.startsWith("OK:")) return true;
     ErrorLine el;
     if (parseError(a, &el) && el.code != 110 && el.code != 111 && el.code != 140 && el.code != -241) {
+        if (m_io->log())
+            m_io->log()->error(QStringLiteral("unexpected error %1, %2, to %3").arg(el.code).arg(el.text, QString::fromLatin1(cmd)));
         if (error)
-            *error = QStringLiteral("the Lambda 750 reported an unexpected error. Switch the instrument off and on, "
-                                    "then connect again. (%1, %2, to %3)")
-                         .arg(el.code).arg(el.text, QString::fromLatin1(cmd));
-        if (m_io->log()) m_io->log()->error(*error);
+            *error = QStringLiteral("the Lambda 750 reported an error. Switch the instrument off and on, then connect again.");
         return false;
     }
     if (error) *error = QStringLiteral("%1 answered %2").arg(QString::fromLatin1(cmd), QString::fromLatin1(a));
@@ -272,7 +271,8 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
     if (!ask("SYST:STAT?", &a, 3000, error)) return false;
     QString phase, activity;
     if (!parseStatus(a, &phase, &activity)) {
-        if (error) *error = "unexpected status answer: " + TrafficLog::render(a) + " (9600 8N1? the right instrument?)";
+        m_io->note("unexpected status answer: " + TrafficLog::render(a));
+        if (error) *error = "no valid answer from the instrument. Check the cable and the instrument chosen.";
         return false;
     }
     (*id)["phase"] = phase;
@@ -400,7 +400,7 @@ bool LambdaDriver::sendStop(QString* error) {
     }
     if (!ended) ended = drainScan();   // no ERROR 110 by itself: ask for it, as after a scan
     while (readLine(&l, 1500)) m_io->note("after stop (late): " + TrafficLog::render(l));   // quiet before anything else
-    if (!ended && error) *error = "the instrument did not confirm the stop (no ERROR 110)";
+    if (!ended && error) *error = "the instrument did not confirm the stop";
     return ended;
 }
 
@@ -469,8 +469,8 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         ErrorLine e;
         if (parseError(a, &e) && e.code == 140) {
             if (error)
-                *error = QString(kScanArmed) + "the instrument still has a scan armed, also after SYST:STOP. Try "
-                         "Instrument → Reset; if that does not help, switch the instrument off and on.";
+                *error = QString(kScanArmed) + "the instrument still has a scan armed. Use Instrument → Reset; if that "
+                         "does not help, switch the instrument off and on.";
         } else if (error) {
             *error = "REG:SCAN:RUN answered " + QString::fromLatin1(a);
         }
