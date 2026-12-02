@@ -4,7 +4,7 @@ Everything LibreUVVis does can be driven and read as JSON by `LibreUVVisCLI` (in
 macOS inside `LibreUVVis.app/Contents/MacOS/`). Use it to troubleshoot an instrument together with the operator: see
 the status, the traffic (every byte both ways), run scans, compare with the vendor software's traffic.
 
-**Real hardware:** UV-2101PC tested 2026-12-02: cold connect, self-test, one scan (0.6.1). Lambda 750 untested. Treat every other result from a real
+**Real hardware:** UV-2101PC tested 2026-12-02: cold connect, self-test, one scan (0.6.1). Lambda 750 tested 2026-12-02 (connect, 0 %T, scans; the 0.6.7 scan-end fix untested). Treat every other result from a real
 instrument as a first test, and say so.
 
 ## Rules
@@ -61,6 +61,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 |---|---|---|
 | `state` | | `connected`, `instrument`, `status` (phase, wavelength, live reading, age), `warm_up` (what the instrument reports), `busy`, `job`, `progress`, `last_job`/`last_ok`/`last_error`, `params`, `capabilities` (incl. `notes`: what is unknown), `log_file`, `workflow` |
 | `connect` | `instrument` (`lambda750`, `uv2101pc`), `port` (or `sim`), `dry_run`, `yes` | a job |
+| `reset` | | clear a scan left on the instrument (Lambda: SYST:STOP until ERROR 110, as the vendor's Stop). `stop` while idle does the same when `state.scan_armed` |
 | `initialise` | | UV-2101PC only, and only when the operator asks: a connect that found the photometer not initialised fails with `not initialised: …` and `state.initialise.needed`; this connects again and runs the vendor's Photometer On (12-step self-test, about 4.5 min). Progress: `state.initialise` (`steps`, `left_s`). `sim_cold=true` on connect simulates it |
 | `disconnect` | | |
 | `set` | `start`, `end`, `step`, `slit`, `integration` | nm, nm, nm, nm, s; `null` = leave as it is. Scans run downward (start > end) |

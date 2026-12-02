@@ -349,6 +349,41 @@ private slots:
     }
 
     // ---------------------------------------------------------------- measure, blank, autosave
+    void lambdaMeasureAsksForBlankThenMeasures() {   // Banshee, 2026-12-02: Measure without a blank
+        Rig rig("lambda750");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        QJsonObject r = rig.h({{"cmd", "measure"}});
+        QCOMPARE(r["waiting"].toString(), QStringLiteral("blank"));
+        QVERIFY(!r["skippable"].toBool());   // the Lambda needs its blank
+        r = rig.h({{"cmd", "continue"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("sample"));
+        r = rig.h({{"cmd", "continue"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY2(rig.session.state()["last_ok"].toBool(), qPrintable(rig.session.state()["last_error"].toString()));
+        QCOMPARE(rig.session.spectrum().ordinate, QStringLiteral("A"));
+    }
+    void lambdaArmedScanRecovers() {   // Banshee, 2026-12-02: ERROR 140 "Scan already running" after a stop
+        Rig rig("lambda750");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        rig.h({{"cmd", "sim"}, {"key", "armed"}, {"value", true}});
+        rig.h({{"cmd", "blank"}});   // RUN -> 140 -> SYST:STOP, set up again, RUN once more
+        QVERIFY2(rig.session.state()["last_ok"].toBool(), qPrintable(rig.session.state()["last_error"].toString()));
+        QVERIFY(rig.wf->blank().valid);
+        rig.h({{"cmd", "sim"}, {"key", "stuck"}, {"value", true}});   // SYST:STOP does not help: say so, Stop/Reset
+        rig.h({{"cmd", "blank"}});
+        QJsonObject st = rig.session.state();
+        QVERIFY(!st["last_ok"].toBool());
+        QVERIFY(st["last_error"].toString().startsWith(kScanArmed));
+        QVERIFY(st["scan_armed"].toBool());
+        rig.h({{"cmd", "sim"}, {"key", "stuck"}, {"value", false}});
+        QJsonObject r = rig.h({{"cmd", "reset"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(rig.session.state()["last_ok"].toBool());
+        QVERIFY(!rig.session.state()["scan_armed"].toBool());
+        rig.h({{"cmd", "blank"}});
+        QVERIFY(rig.session.state()["last_ok"].toBool());
+    }
     void blankBelongsToItsConnection() {   // Frankie, 2026-12-02: a dry-run blank was reused on the real scan
         Rig rig("uv2101pc");
         rig.h({{"cmd", "preset_set"}, {"name", "vis"}});

@@ -20,6 +20,7 @@
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QLabel>
@@ -182,6 +183,10 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
         box.button(QMessageBox::No)->setText("Don't send");
         return box.exec() == QMessageBox::Yes;
     });
+    m_session.setApprovedPorts(m_wf->settings().value("gui/approved_ports").toStringList());
+    connect(&m_session, &Session::jobFinished, this, [this](const QString& job, bool ok, const QString&) {
+        if (job == "connect" && ok) m_wf->settings().setValue("gui/approved_ports", m_session.approvedPorts());
+    });
     QString e;
     m_serverInfo = m_api.listen(serverName, &e) ? "Agent API: " + serverName : "Agent API off: " + e;
     m_kind = m_wf->settings().value("gui/last_instrument", "lambda750").toString();
@@ -199,6 +204,14 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     body->addWidget(buildMain(), 1);
     body->addWidget(buildPanel());
     v->addLayout(body, 1);
+    // what the program is doing, in words (as LibreRaman): the instrument can be slow to start a scan
+    m_activity = new QPlainTextEdit;
+    m_activity->setObjectName("activity");
+    m_activity->setReadOnly(true);
+    m_activity->setMaximumBlockCount(500);
+    m_activity->setFixedHeight(3 * m_activity->fontMetrics().lineSpacing() + 14);
+    m_activity->setToolTip("What LibreUVVis is doing. Every byte: Instrument → Traffic log.");
+    v->addWidget(m_activity);
     setCentralWidget(root);
     buildMenus();
 
@@ -221,6 +234,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     connect(m_wf.get(), &Workflow::seriesPoint, this, [this] { refreshSeries(); });
     auto* t = new QTimer(this);   // traffic log, "N min ago", countdowns
     connect(t, &QTimer::timeout, this, &MainWindow::onLog);
+    connect(t, &QTimer::timeout, this, &MainWindow::onActivity);
     t->start(300);
     auto* slow = new QTimer(this);
     connect(slow, &QTimer::timeout, this, [this] {
@@ -360,10 +374,29 @@ QWidget* MainWindow::buildPanel() {
     v->addWidget(buildRun());
     v->addSpacing(6);
 
-    // scan settings
+    // blank and zero
+    v->addWidget(section("Blank and zero"));
+    auto* bz = new QHBoxLayout;
+    bz->setSpacing(8);
+    m_newBlank = ghost("New blank");
+    m_newBlank->setToolTip("Measure the blank (solvent only) again now. You will be asked to put it in. LibreUVVis "
+                           "also asks for a new blank by itself when the settings change or the blank is old.");
+    connect(m_newBlank, &QPushButton::clicked, this, [this] { run({{"cmd", "blank"}, {"prompt", true}}); });
+    m_autoZero = ghost("Auto zero");
+    connect(m_autoZero, &QPushButton::clicked, this, [this] { run({{"cmd", "autozero"}}); });
+    bz->addWidget(m_newBlank, 1);
+    bz->addWidget(m_autoZero, 1);
+    v->addLayout(bz);
+    v->addSpacing(6);
+
+    // scan settings: shown in the left panel, under the mode (how to measure)
+    m_scanBox = new QWidget;
+    auto* sv = new QVBoxLayout(m_scanBox);
+    sv->setContentsMargins(0, 0, 0, 0);
+    sv->setSpacing(10);
     auto* scanHead = section("Scan settings");
     m_scanHead = scanHead;
-    v->addWidget(scanHead);
+    sv->addWidget(scanHead);
     m_paramNote = scanHead;   // the instrument's notes go in its tooltip
     auto spin = [](double lo, double hi, double val, int dec, const QString& suffix) {
         auto* s = new QDoubleSpinBox;
@@ -466,22 +499,15 @@ QWidget* MainWindow::buildPanel() {
                            "speed or averaging.");
     form->addRow(new QLabel, m_estimate);
     m_form = form;
-    v->addLayout(form);
+    sv->addLayout(form);
+    if (m_leftLayout) {   // first in the left panel: the scan settings, then the mode and its settings
+        m_leftLayout->insertWidget(0, m_scanBox);
+        m_leftLayout->insertSpacing(1, 8);
+    }
+    for (QWidget* f : m_scanBox->findChildren<QWidget*>())
+        if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
+            f->setMinimumWidth(40);
 
-    // blank and zero
-    v->addSpacing(4);
-    v->addWidget(section("Blank and zero"));
-    auto* bz = new QHBoxLayout;
-    bz->setSpacing(8);
-    m_newBlank = ghost("New blank");
-    m_newBlank->setToolTip("Measure the blank (solvent only) again now. You will be asked to put it in. LibreUVVis "
-                           "also asks for a new blank by itself when the settings change or the blank is old.");
-    connect(m_newBlank, &QPushButton::clicked, this, [this] { run({{"cmd", "blank"}, {"prompt", true}}); });
-    m_autoZero = ghost("Auto zero");
-    connect(m_autoZero, &QPushButton::clicked, this, [this] { run({{"cmd", "autozero"}}); });
-    bz->addWidget(m_newBlank, 1);
-    bz->addWidget(m_autoZero, 1);
-    v->addLayout(bz);
 
 
     v->addStretch(1);
@@ -620,6 +646,20 @@ QWidget* MainWindow::buildMain() {
     head->addWidget(m_lastName);
     head->addStretch(1);
     head->addWidget(m_readout);
+    m_unitA = chip("A");
+    m_unitT = chip("%T");
+    for (QPushButton* b : {m_unitA, m_unitT}) {
+        b->setToolTip("The y axis: absorbance or transmittance (%T = 100·10^−A). Files keep A.");
+        head->addWidget(b);
+    }
+    auto setUnit = [this](bool t) {
+        m_unitA->setChecked(!t);
+        m_unitT->setChecked(t);
+        m_plot->setPercentT(t);
+        m_wf->settings().setValue("gui/percent_t", t);
+    };
+    connect(m_unitA, &QPushButton::clicked, this, [setUnit] { setUnit(false); });
+    connect(m_unitT, &QPushButton::clicked, this, [setUnit] { setUnit(true); });
     cv->addLayout(head);
     m_tabRow = new QWidget;
     auto* tr = new QHBoxLayout(m_tabRow);
@@ -665,6 +705,12 @@ QWidget* MainWindow::buildMain() {
     m_split = new QSplitter(Qt::Vertical);
     m_split->setChildrenCollapsible(false);
     m_plot = new PlotWidget;
+    {
+        const bool t = m_wf->settings().value("gui/percent_t", false).toBool();
+        m_unitA->setChecked(!t);
+        m_unitT->setChecked(t);
+        m_plot->setPercentT(t);
+    }
     connect(m_plot, &PlotWidget::wavelengthClicked, this, &MainWindow::addPick);
     m_split->addWidget(m_plot);
     m_timeBox = new QWidget;
@@ -702,7 +748,7 @@ QWidget* MainWindow::buildLeft() {
     area->setWidgetResizable(true);
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     area->setFrameShape(QFrame::NoFrame);
-    area->setFixedWidth(300);
+    area->setFixedWidth(330);   // the scan settings live here too
     auto* w = new QWidget;
     w->setObjectName("sidePanel");
     auto* v = new QVBoxLayout(w);
@@ -735,6 +781,7 @@ QWidget* MainWindow::buildLeft() {
     m_modePages->addWidget(buildQueuePage());
     m_modePages->addWidget(buildCalibPage());
     v->addWidget(m_modePages, 1);
+    m_leftLayout = v;   // buildPanel puts the scan settings at the top
     for (QWidget* f : w->findChildren<QWidget*>())
         if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
             f->setMinimumWidth(40);
@@ -1204,7 +1251,8 @@ void MainWindow::buildMenus() {
     // Measure: the same actions as the buttons in the panel on the left
     auto* meas = menuBar()->addMenu("&Measure");
     meas->addAction("&Measure", this, &MainWindow::onBigButton);
-    meas->addAction("&Stop", QKeySequence(Qt::Key_Escape), m_stop, &QPushButton::click);
+    // no Escape shortcut: Escape closing a dialog must never stop a measurement (Banshee, 2026-12-02)
+    meas->addAction("&Stop", m_stop, &QPushButton::click);
     meas->addSeparator();
     meas->addAction("New &blank", this, [this] { run({{"cmd", "blank"}, {"prompt", true}}); });
     meas->addAction("&Auto zero", this, [this] { run({{"cmd", "autozero"}}); });
@@ -1228,6 +1276,13 @@ void MainWindow::buildMenus() {
     auto* lamps = inst->addMenu("&Lamps");
     connect(lamps, &QMenu::aboutToShow, this, [this, lamps] { fillLampMenu(lamps); });
     inst->addAction("Ad&vanced settings…", this, &MainWindow::instrumentSettings);
+    inst->addAction("Ask again before the first connection", this, [this] {
+        m_session.setApprovedPorts({});
+        m_wf->settings().setValue("gui/approved_ports", QStringList());
+        message("LibreUVVis will ask again before it first talks to each instrument.");
+    });
+    inst->addAction("&Reset (clear a stuck scan)", this, [this] { run({{"cmd", "reset"}}); })
+        ->setToolTip("Lambda 750: SYST:STOP, as the vendor's Stop button. Use it if a scan says the instrument is busy.");
     inst->addSeparator();
     m_logDock = new QDockWidget("Traffic log: every byte both ways (also LibreUVVisCLI --remote log)", this);
     m_logDock->setObjectName("log");
@@ -1295,12 +1350,12 @@ void MainWindow::buildMenus() {
                            "<a href='https://github.com/ohlincha/libreuvvis'>github.com/ohlincha/libreuvvis</a><br><br>"
                            "MIT licence. Fonts: Inter and JetBrains Mono (SIL OFL).<br><br>"
                            "<b>Real hardware:</b> UV-2101PC tested 2026-12-02 (cold connect, self-test, one scan); "
-                           "Lambda 750 untested.<br><br>"
+                           "Lambda 750 tested 2026-12-02 (connect, 0 %T, scans; the 0.6.7 scan-end fix untested).<br><br>"
                            "AI agents can drive this window's session: <tt>LibreUVVisCLI --remote state</tt> "
                            "(see AGENTS.md).<br><br>" + m_serverInfo +
                            "<br><br>Not affiliated with PerkinElmer or Shimadzu.");
     });
-    auto* untested = label("UV-2101PC tested 2026-12-02 · Lambda 750 untested", "warn");
+    auto* untested = label("Both instruments tested 2026-12-02 (first runs)", "warn");
     untested->setToolTip("UV-2101PC: cold connect, self-test and one scan on the real instrument. The drivers were also tested against simulators built from recordings of the vendor software. "
                          "Only command forms the vendor software was seen to send are used.");
     statusBar()->addPermanentWidget(untested);
@@ -1821,7 +1876,9 @@ void MainWindow::refresh() {
     else if (m_mode != 3) m_measure->setToolTip("");
     m_measure->setText("  " + big);
     m_measure->setEnabled(enable);
-    m_stop->setEnabled(connected && (busy || s.running || s.waitingToStart));
+    m_stop->setEnabled(connected && (busy || s.running || s.waitingToStart || st["scan_armed"].toBool()));
+    m_stop->setToolTip(st["scan_armed"].toBool() ? "The instrument still has a scan armed: Stop clears it."
+                                                 : "Stop the scan, reading or series that is running now.");
     {
         const bool readings = m_mode == 1 && !seriesIsScan();
         for (QWidget* w : QList<QWidget*>{m_start, m_end} + QList<QWidget*>(m_presetChips.begin(), m_presetChips.end()))
@@ -2259,6 +2316,36 @@ void MainWindow::openRow(const QJsonObject& r) {
         updateReadout();
     }
 }
+// The session's notes, reworded for the operator; bytes stay in the traffic log.
+void MainWindow::onActivity() {
+    static const QHash<QString, QString> jobs{{"connect", "Connecting to the instrument"},
+                                              {"scan", "Scanning"},
+                                              {"baseline", "Measuring the blank"},
+                                              {"autozero", "Auto zero (0 %T calibration)"},
+                                              {"goto", "Moving to the wavelength"},
+                                              {"read", "Reading"},
+                                              {"settings", "Sending the settings"},
+                                              {"lamp", "Switching a lamp"},
+                                              {"clear", "Resetting the instrument's scan (SYST:STOP)"}};
+    const auto entries = m_session.log()->since(m_actSeq, 500);
+    for (const TrafficEntry& e : entries) {
+        m_actSeq = e.seq;
+        if (e.kind != "note" && e.kind != "error") continue;
+        QString s = e.text;
+        static const QRegularExpression job(QStringLiteral("^job (\\w+) (started|done|failed)(: (.*))?$"));
+        const auto m = job.match(s);
+        if (m.hasMatch()) {
+            const QString what = jobs.value(m.captured(1), m.captured(1));
+            s = m.captured(2) == "started" ? what + "…" : m.captured(2) == "done" ? what + ": done"
+                                                                                   : what + " failed: " + m.captured(4);
+        } else if (s.startsWith("waiting for the operator: ")) {
+            s = s.mid(26);
+        }
+        const QString time = QDateTime::fromMSecsSinceEpoch(qint64(e.t * 1000)).toString("HH:mm:ss");
+        m_activity->appendPlainText(time + "  " + s);
+    }
+}
+
 void MainWindow::onLog() {
     if (!m_logDock->isVisible()) {
         m_logSeq = m_session.log()->lastSeq();

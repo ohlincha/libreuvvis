@@ -46,6 +46,8 @@ public:
     // needs "yes": true (whoever passes it confirms that the operator agreed).
     using ConfirmFn = std::function<bool(const QString& title, const QString& text)>;
     void setConfirm(ConfirmFn f) { m_confirm = std::move(f); }
+    QStringList approvedPorts() const { return QStringList(m_approvedPorts.begin(), m_approvedPorts.end()); }
+    void setApprovedPorts(const QStringList& l) { m_approvedPorts = QSet<QString>(l.begin(), l.end()); }
     // Folder for traffic logs: each connection writes <dir>/<date>-<instrument>/events.jsonl (LibreTap format).
     void setLogDir(const QString& dir) { m_logDir = dir; }
     void setPollInterval(int ms);   // idle status polling while connected (default 1500 ms, 0 = off)
@@ -124,6 +126,7 @@ private:
     int m_done = 0, m_total = 0;
     // Photometer On: needed (connect stopped at NAK), running (self-test steps arriving), its steps so far
     bool m_needsInit = false, m_initRunning = false;
+    bool m_scanArmed = false;   // the instrument refused RUN (ERROR 140): Stop clears it
     QStringList m_initSteps;
     qint64 m_initStartMs = 0, m_initLastStepMs = 0;
     ScanParams m_params;
@@ -132,7 +135,7 @@ private:
     QString m_logFile;
     QJsonArray m_readings;
     QJsonObject m_lastConnect;      // the last successful connect request (for reconnect)
-    QSet<QString> m_approvedPorts;  // real ports the operator approved in this session
+    QSet<QString> m_approvedPorts;  // "kind|port" the operator approved (the GUI restores them at start)
 
     std::atomic_bool m_busy{false};
     std::atomic_bool m_stop{false};

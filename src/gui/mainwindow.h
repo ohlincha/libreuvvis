@@ -139,7 +139,13 @@ private:
     QLineEdit* m_promptBlank = nullptr;
     QPushButton* m_promptGo = nullptr;
     QPushButton* m_promptSkip = nullptr;
-    QLabel* m_promptBlankLabel = nullptr;   // "Scan without a blank"
+    QLabel* m_promptBlankLabel = nullptr;
+    QWidget* m_scanBox = nullptr;                 // scan settings, shown in the left panel
+    class QVBoxLayout* m_leftLayout = nullptr;
+    QPlainTextEdit* m_activity = nullptr;         // bottom strip: what the program is doing, in words
+    qint64 m_actSeq = 0;
+    void onActivity();
+    QPushButton *m_unitA = nullptr, *m_unitT = nullptr;   // the y axis: A or %T (display only)   // "Scan without a blank"
     QLabel* m_simBanner = nullptr;         // header: SIMULATOR / DRY RUN, never mistaken for the instrument
     QLabel* m_message = nullptr;
     QProgressBar* m_progress = nullptr;

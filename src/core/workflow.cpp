@@ -576,8 +576,9 @@ QJsonObject Workflow::sidecarBase(const QString& kind) const {
                                        {"dry_run", st["dry_run"]}}},
             {"operator", m_settings.currentOperator()}, {"params", m_session->params().toJson()},
             {"blank", m_blank.toJson(now())}, {"saved", now().toString(Qt::ISODateWithMs)},
-            {"untested_on_hardware", k != "uv2101pc"}};
-    if (k == "uv2101pc") o["hardware_testing"] = "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan";
+            {"untested_on_hardware", false}};
+    o["hardware_testing"] = k == "uv2101pc" ? "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan"
+                                            : "Lambda 750 tested 2026-12-02: connect, 0 %T, scans";
     if (st["simulated"].toBool()) o["SIMULATED"] = "not a measurement: the simulator answered (no instrument)";
     if (!m_blankSkipped.isEmpty()) {   // no blank was used: don't name the stale one
         o["blank_skipped"] = m_blankSkipped;
@@ -1018,13 +1019,17 @@ QJsonObject Workflow::cmdMeasure(const QJsonObject& r) {
         QString e;
         return startMeasure(name, "spectrum", nullptr, &e) ? started("measure", {{"name", name}}) : err(e);
     };
+    // the Lambda returns raw energy: A needs the blank (background), so it can't be skipped there
+    const bool canSkip = makeDriver(m_session->kind())->capabilities().scanOrdinate == kAbs;
+    if (r["skip_blank"].toBool() && !canSkip)
+        return err("this instrument needs a blank: absorbance is computed from it (without one the scan is raw energy)");
     if (r["skip_blank"].toBool()) {
         m_onSkip = nullptr;
         m_blankSkipped = blankReason();
         return then();
     }
     return withBlank(blankReason(), name, r["prompt"].toBool(true), r["blank"].toString(), then,
-                     QStringLiteral("Blank done. Put %1 in the beam and press Enter.").arg(name), true);
+                     QStringLiteral("Blank done. Put %1 in the beam and press Enter.").arg(name), canSkip);
 }
 
 QJsonObject Workflow::cmdBlank(const QJsonObject& r) {

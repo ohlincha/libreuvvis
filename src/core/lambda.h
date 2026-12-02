@@ -57,6 +57,8 @@ private:
     QStringList slitLines(double slit) const;
     QStringList averLines(double t) const;
     bool sendStop(QString* error);
+    bool drainScan();   // REG:SCAN:DATA? until ERROR 110 (false: silence or no 110)
+    bool clearScan(QString* error) override { return sendStop(error); }
     QByteArray m_rx;
 };
 
@@ -66,6 +68,8 @@ class LambdaSimulator : public Simulator {
 public:
     QString kind() const override { return QStringLiteral("lambda750"); }
     double energyAt(double nm, bool withSample) const;
+    // "armed": a scan left armed (as after a stop between EN and RUN); "stuck": SYST:STOP does not clear it either
+    bool setOption(const QString& key, const QJsonValue& value, QString* error) override;
 
 protected:
     void onBytes(const QByteArray& bytes) override;
@@ -77,6 +81,7 @@ private:
     double m_mono = 800, m_slit = 2.0, m_aver = 0.2;
     double m_sta = 800, m_int = 1, m_end = 250, m_stagedMono = 800, m_stagedSlit = 2.0, m_stagedAver = 0.2;
     bool m_running = false;
+    bool m_armed = false, m_stale = false, m_stuck = false, m_undrained = false, m_silent = false;   // REG:SCAN:EN without RUN/STOP; armed twice -> ERROR 140 at RUN
     double m_runT0 = 0, m_dt = 0.21;
     int m_n = 0, m_delivered = 0;
     std::mt19937 m_rng{750};
