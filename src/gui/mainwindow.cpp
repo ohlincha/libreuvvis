@@ -1391,7 +1391,7 @@ void MainWindow::buildMenus() {
     meas->addAction("&Stop", m_stop, &QPushButton::click);
     meas->addSeparator();
     meas->addAction("New &blank", this, [this] { run({{"cmd", "blank"}, {"prompt", true}}); });
-    meas->addAction("&Auto zero", this, [this] { run({{"cmd", "autozero"}}); });
+    m_autoZeroAct = meas->addAction("&Auto zero", this, [this] { run({{"cmd", "autozero"}}); });
     meas->addSeparator();
     const QStringList modeNames{"&Single", "S&eries", "&Queue", "&Calibrate"};
     auto* modes = new QActionGroup(this);
@@ -2182,6 +2182,8 @@ void MainWindow::refresh() {
         m_unitA->setChecked(!raw && !t);
         m_unitT->setChecked(!raw && t);
     }
+    m_autoZero->setVisible(caps["auto_zero"].toBool());   // the Lambda zeroes before every scan by itself
+    m_autoZeroAct->setVisible(caps["auto_zero"].toBool());
     m_autoZero->setEnabled(connected && !busy && caps["auto_zero"].toBool() && !s.running);
     m_autoZero->setToolTip(caps["auto_zero_kind"].toString() == "blank"
                                ? "Auto zero on what is in the beam: put the blank in first"

@@ -211,6 +211,7 @@ even with "PMT gain: Auto" on screen. LibreUVVis 0.6.18 sends this whole block i
 Without it (0.6.7 on Banshee, 2026-12-02, after a power cycle) a scan showed a 0.01 A step at 511–557 nm and the
 sample gave a flat line; with it (0.6.14, 2026-12-03) both are gone and raw values match the vendor program's
 (blank at 525 nm: 0.02545 vs 0.02564).
+The vendor program runs `REG:0TCAL:MOD MEASURE`/`:EN`/`:SAVE` before every scan, background and sample (2026-12-03); its "Autozero" button is that plus the background scan. LibreUVVis 0.6.22 does the same and has no separate Auto zero for the Lambda.
 `E1` and `E2` (energy, sample/reference beam) are `REG:BEAM:MOD SBS` / `SBR` + `:EN`; back to A is `DB` + `:EN`.
 `DIAG:IDLE:DATA?` once answered `100001.000000` (2026-12-03): treated as "no reading".
 At method load the vendor program also sends the lamp (source) and grating changeover tables (2026-12-03):

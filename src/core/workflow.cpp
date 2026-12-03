@@ -652,7 +652,7 @@ bool Workflow::startMeasure(const QString& name0, const QString& logKind, EndFn 
                       side["sample"] = name;
                       side["started"] = started.toString(Qt::ISODateWithMs);
                       side["finished"] = now().toString(Qt::ISODateWithMs);
-                      side["auto_zero_before"] = zero;
+                      side["auto_zero_before"] = zero || sp.meta.value("zeroed").toBool();
                       side["ordinate"] = sp.ordinate;
                       side["lambda_max_nm"] = num(lm);
                       side["value_at_max"] = num(am);
