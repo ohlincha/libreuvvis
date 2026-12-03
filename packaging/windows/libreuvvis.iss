@@ -3,6 +3,14 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+; /DWin7: the Windows 7 SP1 build (community-patched Qt, see release.yml); same AppId, so either upgrades the other.
+#ifdef Win7
+  #define MinWin "6.1.7601"
+  #define OutName "LibreUVVis-" + AppVersion + "-Windows7-x64-Setup"
+#else
+  #define MinWin "10.0.17763"
+  #define OutName "LibreUVVis-" + AppVersion + "-Windows-x64-Setup"
+#endif
 
 [Setup]
 AppId={{AF7D83C0-5737-422C-AFCE-B7ED2539E0E7}
@@ -17,9 +25,9 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0.17763
+MinVersion={#MinWin}
 OutputDir=..\..\dist
-OutputBaseFilename=LibreUVVis-{#AppVersion}-Windows-x64-Setup
+OutputBaseFilename={#OutName}
 SetupIconFile=..\..\resources\icon.ico
 UninstallDisplayIcon={app}\LibreUVVis.exe
 LicenseFile=..\..\LICENSE

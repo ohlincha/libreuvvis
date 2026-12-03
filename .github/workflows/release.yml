@@ -118,6 +118,84 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: windows-setup, path: "dist/LibreUVVis-*-Windows-x64-Setup.exe", if-no-files-found: error }
 
+  windows7:
+    name: Windows 7 installer
+    # Built against the official Qt SDK, then the Qt DLLs are swapped for crystalidea/qt6windows7's patched build of
+    # the same Qt version (LGPL-3.0, prebuilt DLLs only; QtSerialPort is not patched and stays official). The VC++
+    # runtime is app-local from Visual Studio 2022 (14.4x); 14.50 and later dropped Windows 7.
+    timeout-minutes: 45
+    runs-on: windows-2022
+    env:
+      QT7_URL: "https://github.com/crystalidea/qt6windows7/releases/download/v6.8.3/qt6_x64_to_run_on_windows7.7z"
+      QT7_SHA256: "2c825940e2a2dc83ced63a1553f9967efcfd1f71f8441e2fc30eb3a7e6473d86"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with: { version: "${{ env.QT_VERSION }}", arch: win64_msvc2022_64, modules: qtserialport, cache: true }
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Version
+        shell: bash
+        run: echo "LUV_VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - run: cmake --install build --prefix dist/LibreUVVis
+      - name: Deploy Qt, swap in the Windows 7 Qt DLLs, app-local VC++ runtime
+        run: |
+          $d = "dist\LibreUVVis"
+          foreach ($exe in "LibreUVVis.exe", "LibreUVVisCLI.exe") {
+            windeployqt --release --no-compiler-runtime --no-translations --no-system-d3d-compiler --no-opengl-sw "$d\$exe"
+            if ($LASTEXITCODE -ne 0) { throw "windeployqt $exe failed" }
+          }
+          Invoke-WebRequest $env:QT7_URL -OutFile qt7.7z
+          $h = (Get-FileHash qt7.7z -Algorithm SHA256).Hash
+          if ($h -ne $env:QT7_SHA256) { throw "qt6windows7 checksum mismatch: $h" }
+          7z x -y -oqt7 qt7.7z | Out-Null
+          $q7 = (Resolve-Path qt7).Path
+          Copy-Item "$q7\platforms\qoffscreen.dll" "$d\platforms\"
+          Get-ChildItem -Recurse -File "$d" -Filter *.dll | ForEach-Object {
+            $rel = $_.FullName.Substring((Resolve-Path $d).Path.Length + 1)
+            if (Test-Path "$q7\$rel") { Copy-Item "$q7\$rel" $_.FullName -Force; "patched  $rel" } else { "official $rel" }
+          }
+          $crt = Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC14*.CRT" | Select-Object -First 1
+          $v = (Get-Item "$($crt.FullName)\msvcp140.dll").VersionInfo.FileVersion
+          "VC++ runtime $v from $($crt.FullName)"
+          if ([version]$v -ge [version]"14.50") { throw "VC++ runtime $v no longer supports Windows 7" }
+          Copy-Item "$($crt.FullName)\*.dll" $d
+          Get-ChildItem -Recurse -File $d | ForEach-Object { $_.FullName.Substring((Resolve-Path $d).Path.Length + 1) }
+      - name: Test the deployed folder (clean PATH, no Qt environment)
+        env: { QT_QPA_PLATFORM: offscreen }
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          Remove-Item env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
+          dist\LibreUVVis\LibreUVVisCLI.exe scan --instrument uv2101pc --port sim --time-scale 0.01 --start 800 --end 400 --step 0.5 --out s.csv | Tee-Object scan.txt
+          if (-not (Select-String -Quiet '"points":801' scan.txt)) { throw "simulated scan failed" }
+          dist\LibreUVVis\LibreUVVisCLI.exe ports
+          $env:LIBREUVVIS_SHOT = "shot.png,6"
+          $p = Start-Process dist\LibreUVVis\LibreUVVis.exe -ArgumentList "--demo uv2101pc" -Wait -PassThru -NoNewWindow
+          if (-not (Test-Path shot.png)) { throw "GUI did not run ($($p.ExitCode))" }
+      - name: Installer (Inno Setup)
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+            $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+          }
+          iscc /Qp "/DAppVersion=$env:LUV_VERSION" /DWin7 packaging\windows\libreuvvis.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+      - name: Install silently and test the installed program
+        env: { QT_QPA_PLATFORM: offscreen }
+        run: |
+          $app = "C:\LibreUVVis-test"
+          $p = Start-Process "dist\LibreUVVis-$env:LUV_VERSION-Windows7-x64-Setup.exe" -Wait -PassThru -ArgumentList `
+                 "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=$app", "/LOG=setup.log"
+          if ($p.ExitCode -ne 0) { Get-Content setup.log; throw "setup failed ($($p.ExitCode))" }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          & "$app\LibreUVVisCLI.exe" scan --instrument lambda750 --port sim --time-scale 0.01 --start 800 --end 700 --step 1 | Tee-Object scan2.txt
+          if (-not (Select-String -Quiet '"points":101' scan2.txt)) { throw "installed simulated scan failed" }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows7-setup, path: "dist/LibreUVVis-*-Windows7-x64-Setup.exe", if-no-files-found: error }
+
   macos:
     name: macOS dmg (universal)
     timeout-minutes: 45
@@ -165,7 +243,7 @@ jobs:
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
-    needs: [deb, windows, macos]
+    needs: [deb, windows, windows7, macos]
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:

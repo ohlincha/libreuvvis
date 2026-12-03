@@ -106,6 +106,11 @@ Installers for Windows, macOS and Linux (.deb) are on the [releases page](https:
 They are meant to work straight away: the instruments are plain RS-232 devices, so there is no instrument driver to
 install, only access to the serial port.
 
+A separate Windows 7 SP1 (64-bit) installer, `LibreUVVis-<version>-Windows7-x64-Setup.exe`, is built with the
+community-patched Qt 6 from [crystalidea/qt6windows7](https://github.com/crystalidea/qt6windows7) (LGPL-3.0, like Qt);
+Windows 7 is not supported upstream by Qt, and this build is untested on a real Windows 7 PC. It needs the Platform
+Update (KB2670838).
+
 - **Linux (.deb):** the package installs `/usr/lib/udev/rules.d/70-libreuvvis.rules`, which gives the person logged in
   at the desktop (`uaccess`) access to USB-to-serial adapters and the PC's own serial ports, and keeps ModemManager off
   the usual adapter chips. No group change and no logging out. Installing from source instead: copy
