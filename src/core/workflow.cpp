@@ -255,7 +255,7 @@ QString WorkflowSettings::dataRoot() const { return m_s->value("data/root", Data
 void WorkflowSettings::setDataRoot(const QString& root) { put("data/root", root); }
 int WorkflowSettings::blankMaxAgeMin() const { return m_s->value("blank/max_age_min", 60).toInt(); }
 void WorkflowSettings::setBlankMaxAgeMin(int m) { put("blank/max_age_min", m); }
-bool WorkflowSettings::autoZeroEach() const { return m_s->value("measure/autozero_each", true).toBool(); }
+bool WorkflowSettings::autoZeroEach() const { return true; }   // always: part of every blank (no longer a choice)
 void WorkflowSettings::setAutoZeroEach(bool on) { put("measure/autozero_each", on); }
 QString WorkflowSettings::lastBlankName() const { return m_s->value("blank/name", "water").toString(); }
 void WorkflowSettings::setLastBlankName(const QString& n) { put("blank/name", n); }

@@ -2182,8 +2182,8 @@ void MainWindow::refresh() {
         m_unitA->setChecked(!raw && !t);
         m_unitT->setChecked(!raw && t);
     }
-    m_autoZero->setVisible(caps["auto_zero"].toBool());   // the Lambda zeroes before every scan by itself
-    m_autoZeroAct->setVisible(caps["auto_zero"].toBool());
+    m_autoZero->setVisible(false);   // zeroing is part of New blank (and of every Lambda scan)
+    m_autoZeroAct->setVisible(false);
     m_autoZero->setEnabled(connected && !busy && caps["auto_zero"].toBool() && !s.running);
     m_autoZero->setToolTip(caps["auto_zero_kind"].toString() == "blank"
                                ? "Auto zero on what is in the beam: put the blank in first"
