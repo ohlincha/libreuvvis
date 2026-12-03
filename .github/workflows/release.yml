@@ -161,7 +161,7 @@ jobs:
           $v = (Get-Item "$($crt.FullName)\msvcp140.dll").VersionInfo.FileVersion
           "VC++ runtime $v from $($crt.FullName)"
           if ([version]$v -ge [version]"14.50") { throw "VC++ runtime $v no longer supports Windows 7" }
-          Copy-Item "$($crt.FullName)\*.dll" $d
+          Copy-Item "$($crt.FullName)\msvcp140*.dll", "$($crt.FullName)\vcruntime140*.dll", "$($crt.FullName)\concrt140.dll" $d
           Get-ChildItem -Recurse -File $d | ForEach-Object { $_.FullName.Substring((Resolve-Path $d).Path.Length + 1) }
       - name: Test the deployed folder (clean PATH, no Qt environment)
         env: { QT_QPA_PLATFORM: offscreen }
@@ -195,6 +195,10 @@ jobs:
           if (-not (Select-String -Quiet '"points":101' scan2.txt)) { throw "installed simulated scan failed" }
       - uses: actions/upload-artifact@v4
         with: { name: windows7-setup, path: "dist/LibreUVVis-*-Windows7-x64-Setup.exe", if-no-files-found: error }
+      - name: Deployed folder for the static Windows 7 import check (manual runs only)
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@v4
+        with: { name: windows7-folder, path: dist/LibreUVVis, retention-days: 7 }
 
   macos:
     name: macOS dmg (universal)
