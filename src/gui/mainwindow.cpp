@@ -2279,7 +2279,7 @@ void MainWindow::refresh() {
         for (int k = 0; k < m_speed->count(); ++k) {
             ScanParams q = base;
             q.speed = m_speed->itemData(k).toString();
-            const double t = d->estimateScanSeconds(q);
+            const double t = m_mode == kModeSingleWl ? NAN : d->estimateScanSeconds(q);   // no scan time for a reading
             const QString name = q.speed.left(1).toUpper() + q.speed.mid(1);   // "Fast", as on every instrument
             m_speed->setItemText(k, name + (std::isfinite(t) ? " · about " + human(t) : QString()));
         }
@@ -2287,7 +2287,7 @@ void MainWindow::refresh() {
         for (int k = 0; k + 1 < m_avgBox->count(); ++k) {
             ScanParams q = base;
             q.integrationS = m_avgBox->itemData(k).toDouble();
-            const double t = d->estimateScanSeconds(q);
+            const double t = m_mode == kModeSingleWl ? NAN : d->estimateScanSeconds(q);
             m_avgBox->setItemText(k, QString::fromLatin1(avgNames[k]) + (std::isfinite(t) ? " · about " + human(t) : QString()));
             m_avgBox->setItemData(k, QStringLiteral("%1 s per data point").arg(q.integrationS), Qt::ToolTipRole);
         }
