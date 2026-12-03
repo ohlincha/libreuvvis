@@ -1323,7 +1323,7 @@ void Workflow::tick() {
             if (good) {
                 if (m_series.wavelengths.isEmpty()) {
                     double lm, am;
-                    lambdaMax(m_lastSpectrum, &lm, &am);
+                    largestValue(m_lastSpectrum, &lm, &am);
                     v << lm << am;
                 } else {
                     for (double w : m_series.wavelengths) v << valueAt(m_lastSpectrum, w);

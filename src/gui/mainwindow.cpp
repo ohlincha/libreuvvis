@@ -1108,8 +1108,10 @@ QWidget* MainWindow::buildCalibPage() {
     m_calLmax->setToolTip("Use the band maximum of the spectrum shown.");
     connect(m_calLmax, &QPushButton::clicked, this, [this] {
         double lm, am;
-        if (m_current.isEmpty() || m_current.ordinate != kAbs || !lambdaMax(m_current, &lm, &am))
+        if (m_current.isEmpty() || m_current.ordinate != kAbs)
             return message("No spectrum to take λmax from: measure a standard in Spectrum mode first.", true);
+        if (!lambdaMax(m_current, &lm, &am))
+            return message("No absorption band in the spectrum shown.", true);
         m_calNm->setValue(std::round(lm * 2) / 2);
         emit m_calNm->editingFinished();
         message(QStringLiteral("Wavelength set to λmax of %1: %2 nm").arg(m_current.title).arg(m_calNm->value()));
