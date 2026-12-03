@@ -798,15 +798,15 @@ QJsonObject Workflow::withBlank(const QString& reason, const QString& sample, bo
     m_onSkip = nullptr;
     if (reason.isEmpty()) return then();
     if (!prompt)
-        return err("a blank is needed first (" + reason + "): put the blank in and run blank, or use prompt=true");
+        return err("a blank is needed first (" + reason + "): insert the blank and run blank, or use prompt=true");
     const QString blankName = blankName0.isEmpty() ? m_settings.lastBlankName() : blankName0;
-    const QString text = QStringLiteral("Blank needed (%1). Put the blank (%2) in the beam and press Enter.").arg(reason, blankName);
+    const QString text = QStringLiteral("Blank needed (%1). Insert the blank (%2) and press Enter.").arg(reason, blankName);
     setPrompt("blank", text, blankName, [this, blankName, sample, then, thenText] {
         QString e;
         const bool r = startBlank(blankName, [this, sample, then, thenText](bool good, const QString&) {
             if (!good) return;
             if (m_idleAfterBlank) {   // the operator decides when to measure (Frankie/Banshee, 2026-12-02)
-                m_session->log()->note("Blank done. Put the sample in and press Measure.");
+                m_session->log()->note("Blank done. Insert the sample and press Measure.");
                 emit changed();
                 return;
             }
@@ -953,7 +953,7 @@ QJsonObject Workflow::measureCalPoint(const QString& name, bool standard, double
         const bool r = m_cal.scan ? startMeasure(name, "spectrum", end, &e) : startRead(nms, name, true, end, &e);
         return r ? started(standard ? "calib_standard" : "calib_unknown", {{"name", name}}) : err(e);
     };
-    const QString text = QStringLiteral("Blank done. Put %1 in the beam and press Enter.").arg(name);
+    const QString text = QStringLiteral("Blank done. Insert %1 and press Enter.").arg(name);
     m_idleAfterBlank = true;
     return withBlank(m_cal.scan ? blankReason() : readBlankReason(nms), name, prompt, blankName, then, text);
 }
@@ -1053,7 +1053,7 @@ QJsonObject Workflow::cmdMeasure(const QJsonObject& r) {
     }
     m_idleAfterBlank = true;
     return withBlank(blankReason(), name, r["prompt"].toBool(true), r["blank"].toString(), then,
-                     QStringLiteral("Blank done. Put %1 in the beam and press Enter.").arg(name), canSkip);
+                     QStringLiteral("Blank done. Insert %1 and press Enter.").arg(name), canSkip);
 }
 
 QJsonObject Workflow::cmdBlank(const QJsonObject& r) {
@@ -1063,7 +1063,7 @@ QJsonObject Workflow::cmdBlank(const QJsonObject& r) {
     const QString name = r["name"].toString(r["blank"].toString());
     if (r["prompt"].toBool(false)) {
         const QString b = name.isEmpty() ? m_settings.lastBlankName() : name;
-        const QString text = QStringLiteral("New blank: put the blank (%1) in the beam and press Enter.").arg(b);
+        const QString text = QStringLiteral("New blank: insert the blank (%1) and press Enter.").arg(b);
         setPrompt("blank", text, b, [this, b] {
             QString e;
             return startBlank(b, nullptr, &e) ? started("blank") : err(e);
@@ -1095,7 +1095,7 @@ QJsonObject Workflow::cmdRead(const QJsonObject& r) {
     };
     m_idleAfterBlank = true;
     return withBlank(readBlankReason(nms), name, r["prompt"].toBool(true), r["blank"].toString(), then,
-                     QStringLiteral("Blank done. Put %1 in the beam and press Enter.").arg(name));
+                     QStringLiteral("Blank done. Insert %1 and press Enter.").arg(name));
 }
 
 QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
@@ -1151,7 +1151,7 @@ QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
                          if (!m_series.running) return err(m_series.lastError);
                          return ok({{"series", seriesJson()}});
                      },
-                     QStringLiteral("Blank done. Put %1 in the beam and press Enter to start the series.").arg(name));
+                     QStringLiteral("Blank done. Insert %1 and press Enter to start the series.").arg(name));
 }
 
 void Workflow::beginSeries() {
@@ -1397,7 +1397,7 @@ void Workflow::promptQueueItem() {
     if (!reason.isEmpty()) {
         const QString b = m_settings.lastBlankName();
         if (!m_queue[i].status.startsWith("failed")) m_queue[i].status = "waiting";
-        setPrompt("blank", QStringLiteral("Blank needed (%1). Put the blank (%2) in the beam and press Enter.").arg(reason, b), b,
+        setPrompt("blank", QStringLiteral("Blank needed (%1). Insert the blank (%2) and press Enter.").arg(reason, b), b,
                   [this, b] {
                       QString e;
                       const bool r = startBlank(b, [this](bool, const QString& er) {
@@ -1410,7 +1410,7 @@ void Workflow::promptQueueItem() {
         return;
     }
     const bool failed = m_queue[i].status.startsWith("failed");
-    if (!failed) m_queue[i].status = "put it in";
+    if (!failed) m_queue[i].status = "insert";
     const QString text = failed ? QStringLiteral("Measuring %1 failed (%2). Check the cuvette and press Enter to try again.")
                                       .arg(name, m_queue[i].error)
                                 : QStringLiteral("Insert the cuvette with %1 and press Enter.").arg(name);

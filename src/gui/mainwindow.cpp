@@ -1265,7 +1265,7 @@ QWidget* MainWindow::buildCalibPage() {
     v->addWidget(section("Unknowns"));
     m_calUnk = table({"Sample", "A", "Conc."});
     m_calUnk->setToolTip("Concentrations from the calibration line.");
-    m_calUnk->setToolTip("Unknowns: put the sample in and press Measure. Everything is saved in "
+    m_calUnk->setToolTip("Unknowns: insert the sample and press Measure. Everything is saved in "
                          "calibration_NNN.csv in today's folder.");
     m_calUnk->setMinimumHeight(66);
     v->addWidget(m_calUnk, 2);
@@ -2279,7 +2279,7 @@ void MainWindow::refresh() {
     m_autoZeroAct->setVisible(false);
     m_autoZero->setEnabled(connected && !busy && caps["auto_zero"].toBool() && !s.running);
     m_autoZero->setToolTip(caps["auto_zero_kind"].toString() == "blank"
-                               ? "Auto zero on what is in the beam: put the blank in first"
+                               ? "Auto zero on what is in the beam: insert the blank first"
                                : "Auto zero (0 %T calibration)");
 
     // prompt
