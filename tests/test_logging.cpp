@@ -69,7 +69,9 @@ private slots:
         QVERIFY(job["ok"].toBool() && job.contains("duration_s"));
         QVERIFY(!find([](const QJsonObject& o) { return o["kind"] == "ui" && o["text"] == "Measure"; }).isEmpty());
         const QJsonObject dlg = find([](const QJsonObject& o) { return o["kind"] == "dialog"; });
+#ifndef Q_OS_MACOS   // macOS message boxes have no title
         QCOMPARE(dlg["title"].toString(), QStringLiteral("Disconnect"));
+#endif
         QCOMPARE(dlg["text"].toString(), QStringLiteral("Disconnect? The time series stops."));
         QCOMPARE(find([](const QJsonObject& o) { return o["kind"] == "dialog_answer"; })["answer"].toString(),
                  QStringLiteral("No"));
