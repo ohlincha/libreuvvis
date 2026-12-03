@@ -147,3 +147,20 @@ QPushButton#clear:hover { border-color: {{accent}}; }
 QLabel#simBanner { background: #c62828; color: #ffffff; font-weight: 700; padding: 4px 12px; border-radius: 4px; }
 
 QLabel#tick { color: {{accent}}; font-size: 15px; font-weight: 600; padding: 6px 10px; }
+
+/* mode panel (left): the modes as a list; collapsed, a strip of mode symbols */
+QPushButton[modeItem="true"] { min-height: 32px; max-height: 32px; padding: 0 14px; text-align: left; border: 0;
+                               border-left: 3px solid transparent; border-radius: 8px; background: transparent;
+                               color: {{text}}; font-size: 15px; }
+QPushButton[modeItem="true"]:hover { background: {{panel2}}; color: {{text}}; }
+QPushButton[modeItem="true"]:checked { background: {{accentSoft}}; border-left: 3px solid {{accent}}; font-weight: 600; }
+QPushButton[modeItem="true"]:focus { border: 1px solid {{accent}}; border-left: 3px solid {{accent}}; }
+QPushButton[panelToggle="true"] { min-height: 24px; max-height: 24px; min-width: 24px; padding: 0 6px; border: 0;
+                                  background: transparent; color: {{muted}}; font-size: 15px; }
+QPushButton[panelToggle="true"]:hover { color: {{text}}; }
+QFrame#modeStrip { background: {{panel}}; border: 0; border-right: 1px solid {{border}}; }
+QPushButton[modeIcon="true"] { padding: 0; border: 0; border-left: 3px solid transparent; border-radius: 0;
+                               background: transparent; color: {{muted}}; }
+QPushButton[modeIcon="true"]:hover { color: {{text}}; }
+QPushButton[modeIcon="true"]:checked { background: {{accentSoft}}; border-left: 3px solid {{accent}}; color: {{text}}; }
+QPushButton[modeIcon="true"]:focus { border: 1px solid {{accent}}; border-left: 3px solid {{accent}}; }

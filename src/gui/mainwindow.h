@@ -56,6 +56,15 @@ private:
     QWidget* buildRun();
     QWidget* buildMain();
     QWidget* buildModes();
+    QWidget* buildModePanel();
+    void setModePanelHidden(bool hidden);
+    QWidget *m_modeExpanded = nullptr, *m_modeStrip = nullptr;
+    QVBoxLayout* m_modeList = nullptr;
+    QLabel* m_modeDesc = nullptr;
+    QStringList m_modeDescs;
+    QList<QPushButton*> m_stripButtons;
+    QList<class QAction*> m_modeActions;
+    class QAction* m_hideModePanel = nullptr;
     QWidget* m_modeBox = nullptr;
     QWidget* buildSinglePage();
     QWidget* buildSeriesPage();
