@@ -330,7 +330,7 @@ QWidget* MainWindow::buildHeader() {
     m_instSelect = new QComboBox;
     m_instSelect->setObjectName("instSelect");
     m_instSelect->setToolTip("The instrument to connect to");
-    m_instSelect->setMinimumWidth(190);
+    m_instSelect->setSizeAdjustPolicy(QComboBox::AdjustToContents);   // "Lambda 750 (simulator)" in full
     fillInstSelect();
     connect(m_instSelect, &QComboBox::activated, this, [this] {
         const QString d = m_instSelect->currentData().toString();
@@ -375,12 +375,10 @@ QWidget* MainWindow::buildHeader() {
     lbl->addWidget(m_lamps);
     connect(lampBox, &ClickFrame::clicked, this, &MainWindow::lampMenu);
     m_blankLabel = label("", "info");
-    for (QWidget* x : {static_cast<QWidget*>(lampBox), static_cast<QWidget*>(m_blankLabel)}) {
-        x->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);   // full width if there is room,
-        x->setMinimumWidth(60);                                             // clipped before the window grows
-    }
+    m_blankLabel->setWordWrap(true);   // shown under New blank, in the right panel
+    lampBox->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    lampBox->setMinimumWidth(60);
     row->addWidget(lampBox);
-    row->addWidget(m_blankLabel);
     // shown in the status bar, at the bottom
     m_saving = label("", "info");
     m_saving->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -420,7 +418,7 @@ QWidget* MainWindow::buildPanel() {
     v->addSpacing(6);
 
     // blank and zero
-    v->addWidget(section("Blank and zero"));
+    v->addWidget(section("Blank"));
     auto* bz = new QHBoxLayout;
     bz->setSpacing(8);
     m_newBlank = ghost("New blank");
@@ -431,6 +429,7 @@ QWidget* MainWindow::buildPanel() {
     bz->addWidget(m_newBlank, 1);
     bz->addWidget(m_autoZero, 1);
     v->addLayout(bz);
+    v->addWidget(m_blankLabel);
     v->addSpacing(6);
 
     // scan settings: in the right panel, above the mode
@@ -2108,7 +2107,7 @@ void MainWindow::refresh() {
     } else {
         bt = "none yet";
     }
-    m_blankLabel->setText(QStringLiteral("Blank: <b style='color:%1'>%2</b>").arg(th.text.name(), bt));
+    m_blankLabel->setText(QStringLiteral("Current: <b style='color:%1'>%2</b>").arg(th.text.name(), bt));
     m_blankLabel->setToolTip(b["needed"].toBool() ? "A new blank is needed: " + b["reason"].toString()
                                                   : "The blank is reused until the scan settings change or it is older than " +
                                                         QString::number(b["max_age_min"].toInt()) + " min");
