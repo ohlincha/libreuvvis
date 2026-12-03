@@ -651,11 +651,15 @@ void LambdaSimulator::handle(const QByteArray& l) {
     // as the IICB probe did for an empty address: nothing fitted besides what DIAG:ACC:NAM? lists.
     if (l.startsWith("REG:") && (l.endsWith(":NAM?") || l.endsWith(":NAM? STA")) && !l.startsWith("REG:DET:"))
         return answer("ERROR: -241, \"Hardware missing\"", 0.1);
+    // EMULATION ONLY (inferred): the detector-module name. UV WinLab 6.0.4 asks it twice at connect (seen in
+    // emulation); Banshee's DIAG:ACC:NAM? lists "60mm sphere", so the module is assumed to answer that.
+    if (l == "REG:DET:NAM? STA") return answer("60mm sphere", 0.1);
     // EMULATION ONLY (inferred, never seen on an instrument): any other "REG:X:Y? STA" read-back answers the value
     // last staged with "REG:X:Y <value>", so the vendor program can be driven through its menus. Unknown -> -113.
     if (l.startsWith("REG:") && l.endsWith("? STA")) {
         const QByteArray key = l.left(l.size() - 5);
         if (m_staged.contains(key)) return answer(m_staged.value(key), 0.1);
+        return answer("ERROR: -113, \"Undefined header\"", 0.1);   // simulator only
     }
     if (l == "SYST:STOP") {
         // the vendor's Stop: OK: SYST, ERROR 111 (unasked); again: OK: SYST, ERROR 110 (seen)

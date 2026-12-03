@@ -73,7 +73,8 @@ DIAG:MONO:POS?            -> 500.00
 
 ## 4. Start-up and status (seen)
 
-The vendor program's first bytes on the link are `SYST:STOP` twice (its standard stop, sent defensively), then
+The vendor program's first bytes on the link are `SYST:STOP` twice (its standard stop, sent defensively; when
+nothing is running each gets only `OK: SYST`, seen), then
 `SYST:STAT?` about every 150 ms until `Ready`. The answer is `<phase>,<activity>`.
 
 - Phases seen: `Poweron`, `Slit calibration`, `0T calibration`, `Ready`, `Checksum error`.
@@ -277,6 +278,32 @@ filter table and any value other than the start-up setup of section 9 (detector,
   software may run with defaults).
 - `REG:SAMP:POS front` = holder A (front) as the sample beam is inferred from the vendor's "Sample Beam Front" and the A/B test.
 - Whether a Lambda 900 answers identically (very likely, from the firmware name).
+
+## 13. UV WinLab 6.0.4 against the simulator (emulated)
+
+UV WinLab 6.0.4 was installed in a Windows 10 VM and connected to `LibreUVVisCLI emulate --instrument lambda750`
+(no instrument involved). *Emulated* below means "what UV WinLab sends to the simulator"; the instrument's answers
+there are the simulator's, so only the PC's side counts as evidence.
+
+- **Instrument type.** UV WinLab installs the 750 as "Lambda 750" only if `SYST:ID?` answers
+  `Lambda 900 UV/VIS/NIR`; it also requires firmware (`SYST:VERS?`) 1.61.00 or later. The install probe is
+  `SYST:STOP`, `SYST:STOP`, `SYST:STAT?`, `SYST:ID?`, `SERV:INST:SERN?`, `DIAG:ACC:NAM?`, `SYST:VERS?` (emulated).
+  For a 750 it offers no common-beam-depolarizer or internal-attenuator options.
+- **Connect (opening a method)** sends the same start-up as Banshee's cold start (section 4 and the start-up setup
+  in section 8), in the same order, plus two queries not in the Banshee recording: `DIAG:TEMP:OPT?` right after
+  `SYST:VERS?`, then `REG:DET:NAM? STA` twice, before the accessory probe (emulated; real answers unknown, the
+  simulator's -113 for the first was tolerated).
+- **Beam Selection** (Data Collection page, "front"/"rear" sample beam): changing it sends nothing; at the next run
+  start UV WinLab sends `REG:SAMP:POS rear` (or `front`) and `REG:SAMP:EN`, after `REG:SCAN:EN` and before
+  `REG:FILT:MOD DEF` … `REG:FILT:EN` (emulated). The run start order was: `REG:0TCAL:MOD MEASURE`, `:EN`, `:SAVE`,
+  `REG:SCAN:MODE MONO`, `STA`, `INT`, `END`, `REG:SCAN:EN`, `REG:SAMP:POS …`, `REG:SAMP:EN`, the `FILT … DEF` block,
+  then the operator prompt for the autozero. Cancelling at that prompt sent nothing.
+- **Accessory page**: opening it sends nothing; it lists the driver-installed accessories (autosampler, cell
+  changer, Peltier, sipper, URA, three-detector module). The 60 mm sphere is not among them; it is a detector
+  module (cf. `REG:DET:NAM? STA`).
+- **Filter positions** (from the vendor's documentation, for `REG:FILT:DEP`): positions 1 to 10 are the
+  order-sorting filters in the order of the table in section 6 (1 below 319.2 nm is a glass filter, 2 is open);
+  a further position blocks the beam (0 %T).
 
 ## Recording notes
 
