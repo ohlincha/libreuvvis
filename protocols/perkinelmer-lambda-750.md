@@ -213,6 +213,14 @@ sample gave a flat line; with it (0.6.14, 2026-12-03) both are gone and raw valu
 (blank at 525 nm: 0.02545 vs 0.02564).
 `E1` and `E2` (energy, sample/reference beam) are `REG:BEAM:MOD SBS` / `SBR` + `:EN`; back to A is `DB` + `:EN`.
 `DIAG:IDLE:DATA?` once answered `100001.000000` (2026-12-03): treated as "no reading".
+At method load the vendor program also sends the lamp (source) and grating changeover tables (2026-12-03):
+`REG:LAMP:MOD auto`, `REG:LAMP:DEP:NUM 3`, `WAV[1]  3350.000000`/`POS[1]  vis`, `WAV[2]  319.200000`/`POS[2]  uv`,
+`WAV[3]  150.000000`/`POS[3]  vis`, `REG:LAMP:EN`; `REG:GRAT:MOD auto`, `REG:GRAT:DEP:NUM 2`, `WAV[1]  3350.000000`/
+`POS[1]  NIR`, `WAV[2]  860.800000`/`POS[2]  UVVIS`, `REG:GRAT:EN` (two spaces before values). 319.2 nm is the
+method's "Lamp change at"; the guide says the change wavelength is selectable "within a defined range" (range not
+found; LibreUVVis allows 250–400 nm and the instrument's answer decides). The tables choose which lamp lights the
+sample at each wavelength; they do not switch a lamp on or off. LibreUVVis 0.6.21 sends both at connect and when
+the lamp change is set (Instrument settings), with the user's approval (2026-12-03).
 
 **Stop** (the vendor's Stop button):
 
@@ -266,7 +274,7 @@ Only these forms, checked line by line before writing (`lambda::checkLine`):
 `SYST:STAT?`, `SYST:ID?`, `SYST:VERS?`, `SYST:STOP`, `SERV:INST:SERN?`, the `DIAG:` queries of sections 4 and 9,
 `REG:SCAN:MODE MONO|STA|INT|END|EN|RUN|DATA?`, `REG:MONO:POS|EN`, `REG:0TCAL:MOD MEASURE|EN|SAVE`, and the slit and
 response-time tables exactly as in section 6 with only `SLIT:DEP:POS[2]` (0.05–5 nm) and `AVER:DEP:TIME[1|2]`
-(0.04–5 s) varied. Wavelengths 175–3300 nm, data interval 0.01–5 nm. Not: lamps, I²C, the clock, the grating,
+(0.04–5 s) varied. Wavelengths 175–3300 nm, data interval 0.01–5 nm. Not: lamp on/off (`UVLA`/`VISLA`), I²C, the clock, the
 filter table and any value other than the start-up setup of section 9 (detector, gain, beam, attenuators, sample position).
 
 ## 12. Not known yet

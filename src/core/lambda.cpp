@@ -66,7 +66,7 @@ static constexpr double kMinNm = 175, kMaxNm = 3300;
 
 bool checkLine(const QByteArray& line, QString* why) {
     // Sent by the vendor software exactly like this (recordings of 2026-11-29/30). Nothing that switches a lamp
-    // (REG:LAMP, REG:UVLA, REG:VISLA), nothing from SERV:IICB (raw I2C) and no clock setting.
+    // (REG:UVLA, REG:VISLA; REG:LAMP only as the changeover table below), nothing from SERV:IICB (raw I2C) and no clock setting.
     static const QSet<QByteArray> exact = {
         "SYST:STOP", "SYST:STAT?", "SYST:ID?", "SYST:VERS?", "SERV:INST:SERN?", "DIAG:ACC:NAM?",
         "DIAG:MONO:POS?", "DIAG:SLIT:POS?", "DIAG:CBM:POS?", "DIAG:SAMP:POS?", "DIAG:IDLE:DATA?",
@@ -84,13 +84,21 @@ bool checkLine(const QByteArray& line, QString* why) {
         "REG:SBATT:EN", "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN",
         // detector changeover table, as the vendor program sends it (2026-12-03)
         "REG:DET:DEP:NUM 2", "REG:DET:DEP:WAV[1]  3350.000000", "REG:DET:DEP:POS[1]  PBS",
-        "REG:DET:DEP:WAV[2]  860.800000", "REG:DET:DEP:POS[2]  PMT"};
+        "REG:DET:DEP:WAV[2]  860.800000", "REG:DET:DEP:POS[2]  PMT",
+        // lamp (source) and grating changeover tables, as the vendor program sends them at method load (2026-12-03);
+        // they set where each lamp lights the sample, not whether a lamp is on (no UVLA/VISLA command is ever sent)
+        "REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000", "REG:LAMP:DEP:POS[1]  vis",
+        "REG:LAMP:DEP:POS[2]  uv", "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN",
+        "REG:GRAT:MOD auto", "REG:GRAT:DEP:NUM 2", "REG:GRAT:DEP:WAV[1]  3350.000000", "REG:GRAT:DEP:POS[1]  NIR",
+        "REG:GRAT:DEP:WAV[2]  860.800000", "REG:GRAT:DEP:POS[2]  UVVIS", "REG:GRAT:EN"};
     if (exact.contains(line)) return true;
     struct Form { QRegularExpression re; double lo, hi; const char* what; };
     static const Form forms[] = {
         {QRegularExpression(R"(^REG:SCAN:(?:STA|END) (\d+\.\d{6})$)"), kMinNm, kMaxNm, "wavelength 175 to 3300 nm"},
         {QRegularExpression(R"(^REG:MONO:POS (\d+\.\d{6})$)"), kMinNm, kMaxNm, "wavelength 175 to 3300 nm"},
         {QRegularExpression(R"(^REG:SCAN:INT (\d+\.\d{6})$)"), 0.01, 5, "data interval 0.01 to 5 nm"},
+        // lamp change wavelength (vendor default 319.2; adjustable in the vendor program, range inferred)
+        {QRegularExpression(R"(^REG:LAMP:DEP:WAV\[2\]  (\d+\.\d{6})$)"), 250, 400, "lamp change 250 to 400 nm"},
         {QRegularExpression(R"(^REG:SLIT:DEP:POS\[2\]  (\d+\.\d{6})$)"), 0.05, 5, "UV/Vis slit 0.05 to 5 nm"},
         {QRegularExpression(R"(^REG:AVER:DEP:TIME\[[12]\]  (\d+\.\d{6})$)"), 0.04, 5, "response time 0.04 to 5 s"},
     };
@@ -142,13 +150,19 @@ Capabilities LambdaDriver::capabilities() const {
     c.defaultStep = 1.0;
     c.defaultSlit = 2.0;
     c.defaultIntegration = 0.2;
+    c.settings = QJsonArray{
+        QJsonObject{{"key", "lamp_change_nm"}, {"label", "Lamp change wavelength (nm)"}, {"type", "number"},
+                    {"min", 250.0}, {"max", 400.0}, {"decimals", 1}, {"default", 319.2}, {"advanced", true},
+                    {"note", "Below this wavelength the deuterium (UV) lamp lights the sample, above it the "
+                             "tungsten (visible) lamp."}}};
     c.notes = {
         "A scan measures the instrument's energy signal; measure the blank first, then samples are shown as "
         "A = log10(E_blank/E_sample).",
         "Slit: the UV/Vis (PMT) slit below 860.8 nm; the NIR slit stays on servo control.",
         "Averaging time: the same value on both sides of 860.8 nm.",
         "Scan speed follows from the data interval and the averaging time.",
-        "Lamps, grating, detector, filter and attenuator settings are not changed.",
+        "At connect the standard measuring setup is sent: double beam, detector and grating change at 860.8 nm, "
+        "lamp change at the set wavelength (319.2 nm unless changed). Lamps are never switched on or off.",
         "The instrument does not report detector saturation: values fall to about 0 or below, and the result is "
         "flagged.",
     };
@@ -159,6 +173,7 @@ QStringList LambdaDriver::connectPlan() const {
     return {"SYST:STAT? (status)", "SYST:ID?, SYST:VERS?, SERV:INST:SERN?, DIAG:ACC:NAM? (identity, read only)",
             "start-up setup: REG:DET/BEAM DB/MPLIER:GAIN 30/CBM 100/RBATT 100/SBATT 100/"
             "DET:DEP (PBS from 3350, PMT from 860.8)/PBS:GAIN 1/SAMP front, each with :EN",
+            "changeover tables: LAMP:DEP (lamp change, default 319.2 nm; no lamp on/off), GRAT:DEP (860.8 nm)",
             "then idle polling: SYST:STAT?, DIAG:MONO:POS?, DIAG:SLIT:POS?, DIAG:IDLE:DATA?"};
 }
 
@@ -166,6 +181,32 @@ QStringList LambdaDriver::slitLines(double slit) const {
     return {"REG:SLIT:MOD auto", "REG:SLIT:DEP:NUM 2", "REG:SLIT:DEP:WAV[1]  3350.000000",
             "REG:SLIT:DEP:POS[1]  servo", "REG:SLIT:DEP:WAV[2]  860.800000",
             "REG:SLIT:DEP:POS[2]  " + QString::fromLatin1(fmt6(slit)), "REG:SLIT:EN"};
+}
+
+QStringList LambdaDriver::changeoverLines() const {
+    return {"REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000", "REG:LAMP:DEP:POS[1]  vis",
+            "REG:LAMP:DEP:WAV[2]  " + QString::fromLatin1(fmt6(m_lampChange)), "REG:LAMP:DEP:POS[2]  uv",
+            "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN",
+            "REG:GRAT:MOD auto", "REG:GRAT:DEP:NUM 2", "REG:GRAT:DEP:WAV[1]  3350.000000", "REG:GRAT:DEP:POS[1]  NIR",
+            "REG:GRAT:DEP:WAV[2]  860.800000", "REG:GRAT:DEP:POS[2]  UVVIS", "REG:GRAT:EN"};
+}
+
+bool LambdaDriver::applySettings(const QJsonObject& values, QJsonObject* now, QString* error) {
+    const double old = m_lampChange;
+    if (values.contains("lamp_change_nm")) m_lampChange = values["lamp_change_nm"].toDouble(m_lampChange);
+    const QStringList lines = changeoverLines();
+    for (const QString& l : lines) {   // checked first, so nothing is sent if the value is out of range
+        QString why;
+        if (!checkLine(l.toLatin1(), &why)) {
+            m_lampChange = old;
+            if (error) *error = QStringLiteral("instrument setting refused (%1): %2").arg(l, why);
+            return false;
+        }
+    }
+    for (const QString& l : lines)
+        if (!set(l.toLatin1(), l.endsWith(":EN") ? 30000 : 5000, error)) return false;
+    if (now) *now = QJsonObject{{"lamp_change_nm", m_lampChange}, {"sent", true}};
+    return true;
 }
 
 QStringList LambdaDriver::averLines(double t) const {
@@ -309,6 +350,8 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
         "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN", "REG:SAMP:POS front", "REG:SAMP:EN"};
     for (const QByteArray& c : setup)
         if (!set(c, c.endsWith(":EN") ? 30000 : 5000, error)) return false;
+    for (const QString& l : changeoverLines())
+        if (!set(l.toLatin1(), l.endsWith(":EN") ? 30000 : 5000, error)) return false;
     (*id)["setup"] = "start-up: double beam, PMT gain 30, attenuators 100 %, beam mask 100 %, front";
     return true;
 }

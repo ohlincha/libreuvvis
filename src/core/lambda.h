@@ -35,6 +35,7 @@ public:
     SerialSettings serialSettings() const override;
     Capabilities capabilities() const override;
     QStringList connectPlan() const override;
+    bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error) override;
     QStringList scanPlan(const ScanParams& p) const override;
     bool checkCommand(const QByteArray& command, QString* why) const override;
 
@@ -65,6 +66,8 @@ private:
         ~StopPause() { --d->m_stopPaused; }
     };
     QStringList slitLines(double slit) const;
+    QStringList changeoverLines() const;   // lamp and grating changeover tables, as the vendor program sends them
+    double m_lampChange = 319.2;
     QStringList averLines(double t) const;
     bool sendStop(QString* error);
     bool drainScan();   // REG:SCAN:DATA? until ERROR 110 (false: silence or no 110)
