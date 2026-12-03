@@ -101,6 +101,7 @@ public:
     QJsonObject toJson() const;
 
 private:
+    void put(const QString& key, const QVariant& v);   // setValue, logged ("setting": key, old, new)
     std::unique_ptr<QSettings> m_s;
     QStringList m_extraOperators;   // from operators.txt
 };

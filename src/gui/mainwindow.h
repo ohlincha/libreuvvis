@@ -46,6 +46,8 @@ public:
     // Screenshots and demos: connect to a simulator, measure a blank and a few samples, then show `mode`.
     void runDemo(const QString& kind, const QString& mode);
     void setTheme(const QString& name, bool save);   // "light", "dark" or "system"; applied at once
+    QJsonObject logContext();   // for the troubleshooting log: screens, operator, folders, settings file
+    void reportProblem();       // Help > Report a problem: one .zip with the logs, the settings and a note
 
 protected:
     void closeEvent(QCloseEvent* e) override;

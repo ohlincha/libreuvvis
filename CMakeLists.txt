@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreUVVis VERSION 0.6.19 LANGUAGES CXX)
+project(LibreUVVis VERSION 0.6.20 LANGUAGES CXX)
 
 # LibreUVVis: one program for the lab's UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC).
 # Layout:  src/core  library: drivers, simulators, traffic log, session, local API (Qt Core, SerialPort, Network)
@@ -29,6 +29,16 @@ file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS src/core/*.cpp src/core/*.h)
 add_library(libreuvvis_core STATIC ${CORE_SOURCES})
 target_include_directories(libreuvvis_core PUBLIC src)
 target_link_libraries(libreuvvis_core PUBLIC Qt6::Core Qt6::SerialPort Qt6::Network)
+# the git commit, for the troubleshooting log (configure runs again after each commit)
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                OUTPUT_VARIABLE LIBREUVVIS_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT LIBREUVVIS_COMMIT)
+  set(LIBREUVVIS_COMMIT unknown)
+endif()
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.git/logs/HEAD)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/.git/logs/HEAD)
+endif()
+set_source_files_properties(src/core/applog.cpp PROPERTIES COMPILE_DEFINITIONS LIBREUVVIS_COMMIT="${LIBREUVVIS_COMMIT}")
 
 # ---- command line
 add_executable(libreuvvis-cli src/cli/main.cpp)
@@ -59,8 +69,15 @@ if(LIBREUVVIS_TESTS)
   file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/test_*.cpp)
   foreach(src ${TEST_SOURCES})
     get_filename_component(name ${src} NAME_WE)
+    if(name STREQUAL "test_logging" AND NOT LIBREUVVIS_GUI)
+      continue()   # it drives the GUI's logging hook
+    endif()
     add_executable(${name} ${src})
     target_link_libraries(${name} PRIVATE libreuvvis_core Qt6::Test)
+    if(name STREQUAL "test_logging")
+      target_sources(${name} PRIVATE src/gui/uilog.cpp)
+      target_link_libraries(${name} PRIVATE Qt6::Widgets)
+    endif()
     target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
                                CLI_PATH="$<TARGET_FILE:libreuvvis-cli>")
     add_dependencies(${name} libreuvvis-cli)

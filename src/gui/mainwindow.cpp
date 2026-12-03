@@ -6,6 +6,9 @@
 #include "gui/theme.h"
 #include "gui/widgets.h"
 
+#include "core/applog.h"
+#include "core/zipwriter.h"
+
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -43,6 +46,8 @@
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QScrollArea>
+#include <QScreen>
+#include <QSysInfo>
 #include <QSplitter>
 #include <QTabBar>
 #include <QShortcut>
@@ -1478,6 +1483,8 @@ void MainWindow::buildMenus() {
         }
     });
     auto* help = menuBar()->addMenu("&Help");
+    help->addAction("Report a problem…", this, &MainWindow::reportProblem);
+    help->addSeparator();
     help->addAction("About LibreUVVis", this, [this] {
         QMessageBox::about(this, "About LibreUVVis",
                            "<b>LibreUVVis " LIBREUVVIS_VERSION "</b><br>Open software for the PerkinElmer Lambda 750/900 "
@@ -2711,4 +2718,104 @@ void MainWindow::updateSeriesSummary() {
     const QString what = m_whatScan->isChecked() ? QStringLiteral("spectra") : QStringLiteral("readings");
     m_seriesSummary->setText(QStringLiteral("→ %1 %2, from %3 to about %4, each saved as it comes in")
                                  .arg(count).arg(what, begin.toString("HH:mm"), begin.addSecs(total).toString("HH:mm")));
+}
+
+// ---------------------------------------------------------------- troubleshooting
+
+static QString sessionLogDir() {
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs";
+}
+
+QJsonObject MainWindow::logContext() {
+    QJsonArray screens;
+    for (QScreen* s : QGuiApplication::screens())
+        screens.append(QJsonObject{{"name", s->name()},
+                                   {"size", QStringLiteral("%1x%2").arg(s->size().width()).arg(s->size().height())},
+                                   {"available", QStringLiteral("%1x%2").arg(s->availableSize().width()).arg(s->availableSize().height())},
+                                   {"scale", s->devicePixelRatio()},
+                                   {"dpi", s->logicalDotsPerInch()},
+                                   {"primary", s == QGuiApplication::primaryScreen()}});
+    QJsonObject o{{"screens", screens},
+                  {"platform", QGuiApplication::platformName()},
+                  {"operator", m_wf->settings().currentOperator()},
+                  {"data_folder", m_wf->store().root()},
+                  {"session_logs", sessionLogDir()},
+                  {"settings_file", m_wf->settings().file()},
+                  {"window", QStringLiteral("%1x%2").arg(width()).arg(height())}};
+    QFile f(m_wf->settings().file());
+    if (f.open(QIODevice::ReadOnly)) o["settings"] = QString::fromUtf8(f.readAll());
+    return o;
+}
+
+void MainWindow::reportProblem() {
+    QDialog d(this);
+    d.setWindowTitle("Report a problem");
+    auto* lay = new QVBoxLayout(&d);
+    lay->addWidget(new QLabel("What were you doing when it went wrong?"));
+    auto* note = new QPlainTextEdit;
+    note->setMinimumSize(420, 140);
+    lay->addWidget(note);
+    QString folder = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    if (folder.isEmpty() || !QDir(folder).exists()) folder = QDir::homePath();
+    auto* row = new QHBoxLayout;
+    auto* where = new QLabel("Save to: " + QDir::toNativeSeparators(folder));
+    auto* change = new QPushButton("Change…");
+    row->addWidget(where, 1);
+    row->addWidget(change);
+    lay->addLayout(row);
+    connect(change, &QPushButton::clicked, &d, [&] {
+        const QString f = QFileDialog::getExistingDirectory(&d, "Save the report in", folder);
+        if (f.isEmpty()) return;
+        folder = f;
+        where->setText("Save to: " + QDir::toNativeSeparators(folder));
+    });
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+    connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    lay->addWidget(bb);
+    if (d.exec() != QDialog::Accepted) return;
+
+    const QString text = note->toPlainText().trimmed();
+    uvvis::AppLog::instance().write("report", {{"note", text}, {"folder", folder}});
+    QList<QPair<QString, QByteArray>> files;
+    QStringList contents;
+    auto add = [&](const QString& path, const QString& name, const QString& what) {
+        QFile f(path);
+        if (path.isEmpty() || !f.open(QIODevice::ReadOnly)) return;
+        files.append({name, f.readAll()});
+        contents << QStringLiteral("  %1  %2").arg(name, -40).arg(what);
+    };
+    files.append({"note.txt", text.toUtf8() + "\n"});
+    contents << QStringLiteral("  %1  %2").arg("note.txt", -40).arg("what the operator was doing");
+    // the newest two sessions (the current one and the one before)
+    const QStringList sessions = QDir(sessionLogDir()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+    int n = 0;
+    for (const QString& s : sessions) {
+        if (!QFile::exists(sessionLogDir() + "/" + s + "/events.jsonl")) continue;
+        add(sessionLogDir() + "/" + s + "/events.jsonl", "sessions/" + s + "/events.jsonl",
+            n == 0 ? "the latest session log" : "the session before");
+        add(sessionLogDir() + "/" + s + "/session.json", "sessions/" + s + "/session.json", "");
+        if (++n == 2) break;
+    }
+    const QString app = uvvis::AppLog::instance().file();
+    add(app, "app/" + QFileInfo(app).fileName(), "today's program log");
+    add(m_wf->store().folder(QDate::currentDate(), m_wf->settings().currentOperator()) + "/log.csv", "day/log.csv",
+        "today's measurements (" + m_wf->settings().currentOperator() + ")");
+    add(m_wf->settings().file(), "settings/" + QFileInfo(m_wf->settings().file()).fileName(), "the settings");
+    const QString readme =
+        "LibreUVVis problem report\n\n"
+        "Made " + QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm") + " by LibreUVVis " LIBREUVVIS_VERSION " (" +
+        uvvis::buildCommit() + ") on " + QSysInfo::machineHostName() + ", operator " +
+        m_wf->settings().currentOperator() + ".\n\nContents:\n" + contents.join('\n') +
+        "\n\nThe logs are JSON lines: one entry per line, \"t\" in seconds since 1970 (UTC).\n"
+        "These files contain operator and sample names. Keep this file within the lab.\n";
+    files.prepend({"README.txt", readme.toUtf8()});
+    const QString zip = folder + "/LibreUVVis-report-" + QDateTime::currentDateTime().toString("yyyy-MM-dd-HHmmss") + ".zip";
+    QString err;
+    if (!uvvis::writeZip(zip, files, &err)) {
+        QMessageBox::warning(this, "Report a problem", "The report could not be saved: " + err);
+        return;
+    }
+    uvvis::AppLog::instance().write("report_saved", {{"path", zip}});
+    message("Report saved: " + QDir::toNativeSeparators(zip));
 }

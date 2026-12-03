@@ -230,7 +230,9 @@ bool LambdaDriver::ask(const QByteArray& cmd, QByteArray* answer, int timeoutMs,
     for (;;) {
         if (!readLine(answer, int(std::max<qint64>(0, dl.remainingTime())))) {
             if (stopWanted()) return fail(QStringLiteral("stopped while waiting for the answer to %1").arg(QString::fromLatin1(cmd)));
-            return fail(QStringLiteral("no answer to %1 within %2 s").arg(QString::fromLatin1(cmd)).arg(timeoutMs / 1000.0));
+            const QString m = QStringLiteral("no answer to %1 within %2 s").arg(QString::fromLatin1(cmd)).arg(timeoutMs / 1000.0);
+            if (m_io->log()) m_io->log()->event({{"kind", "timeout"}, {"text", m}});
+            return fail(m);
         }
         // ERROR 111 "Manual stop" is the real answer to a blocking :EN that a stop interrupted (seen: 0TCAL:EN)
         const bool blocking = cmd.endsWith(":EN");
@@ -658,6 +660,8 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l == "SYST:STOP") {
         // the vendor's Stop: OK: SYST, ERROR 111 (unasked); again: OK: SYST, ERROR 110 (seen)
         answer("OK: SYST", 0.12);
+        // idle (nothing running, armed or undrained): only OK: SYST (seen: the vendor's two STOPs at start-up)
+        if (m_stops == 0 && !m_running && !m_armed && !m_undrained && !m_stuck) return;
         if (!m_stuck) m_armed = m_stale = false;
         if (m_stops == 0) {
             m_running = false;
