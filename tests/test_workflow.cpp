@@ -85,6 +85,21 @@ struct Rig {
 class TestWorkflow : public QObject {
     Q_OBJECT
 private slots:
+    void calibrationStatistics() {
+        // Miller & Miller's fluorescence example: b 1.93, a 1.52, s(y/x) 0.4329, s(b) 0.0409, s(a) 0.2950;
+        // y0 2.9 -> x0 0.72 +- 0.26, y0 13.5 -> 6.21 +- 0.24 (one reading each)
+        const LineFit f = fitLine({0, 2, 4, 6, 8, 10, 12}, {2.1, 5.0, 9.0, 12.6, 17.3, 21.0, 24.7}, false);
+        QVERIFY(f.ok);
+        QVERIFY(std::abs(f.slope - 1.93) < 0.005);
+        QVERIFY(std::abs(f.intercept - 1.52) < 0.005);
+        QVERIFY(std::abs(f.syx - 0.4329) < 0.0005);
+        QVERIFY(std::abs(f.sSlope - 0.0409) < 0.0005);
+        QVERIFY(std::abs(f.sIntercept - 0.2950) < 0.0005);
+        QVERIFY(std::abs(concentrationSd(f, 2.9, 1) - 0.26) < 0.005);
+        QVERIFY(std::abs(concentrationSd(f, 13.5, 1) - 0.24) < 0.005);
+        QVERIFY(concentrationSd(f, 13.5, 3) < concentrationSd(f, 13.5, 1));   // replicates narrow it
+        QVERIFY(std::isnan(fitLine({1, 2}, {2, 4}, false).syx));             // no degrees of freedom
+    }
     // ---------------------------------------------------------------- naming, counter, log, export
     void names() {
         QCOMPARE(sanitizeSampleName("caffeine"), QStringLiteral("caffeine"));

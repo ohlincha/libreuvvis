@@ -72,7 +72,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `calib_set` | `nm`, `path_cm`, `unit` (mM, uM, M, mg/L), `through_zero`, `by` (reading, scan) | the calibration's set-up |
 | `calib_standard` | `conc` [`name`] | measure a standard (asks for the blank like `measure`) |
 | `calib_unknown` | [`name`] | measure an unknown; concentration from the line |
-| `calib_use` / `calib_remove` / `calib_new` / `calib_status` | `index`, `use` / `kind`, `index` | edit, start again, read the fit (slope, intercept, R², absorptivity) |
+| `calib_use` / `calib_remove` / `calib_new` / `calib_status` | `index`, `use` / `kind`, `index` | edit, start again, read the fit (slope, intercept, R², absorptivity, `s_yx`, `s_slope`, `s_intercept`; per unknown `conc_sd`, `replicates`, `mean_conc`, `mean_conc_sd`) |
 | `instrument` | settings from `state.capabilities.settings` (UV-2101PC: `detector` pm/aux/auto, `detector_change_nm`, `source_change_nm`, `sr_exchange` normal/inverse) | without values: the list and `sent`; with values: a job. Advanced: change only when the operator asks |
 | `stop` | | Lambda: SYST:STOP as the vendor's Stop button. UV-2101PC: ESC ENQ in place of the next ACK, as UVPC's Stop. A stopped scan keeps the points so far: saved (marked `stopped`) like a finished one |
 | `wait` | `timeout` (s) | until the job is done; its result |
@@ -93,6 +93,8 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
   wheel (then the mode's description) is left out when the left panel is short; the right panel is always whole.
   Check every mode on both instruments at 1536×864 (`QT_QPA_PLATFORM=offscreen:configfile=screen.json` with a
   1536×864 screen) after any panel change.
+- **No instructional text** for scientists: labels, units and safety text only (no mode descriptions, no
+  how-to tooltips).
 - **Same behaviour on every instrument** as far as practicable: one control per user-level action, the
   instrument-specific mechanics inside it (New blank zeroes and measures the blank as each instrument needs).
 
@@ -125,7 +127,7 @@ LibreUVVisCLI --remote workflow                        # all of it: blank (age, 
 | `cancel` | | drops the prompt; stops a waiting queue |
 | `read` | `nm` (260,280), `name`, `save` (true) | goes to each wavelength and reads (`read_at`); A (Lambda: from the blank) |
 | `sample` | `name` | the next file's name |
-| `series_start` | `every`, `for` or `count`, `wavelengths` or `scan=true`, `start`, `name` | runs in the session; points at missed times are skipped and counted; a dropped connection is retried (reconnect) |
+| `series_start` | `every`, `for` or `count`, `wavelengths` or `scan=true`, `start`, `name`; or `continuous=true nm=` (Single wavelength: readings one after another until `series_stop`) | runs in the session; points at missed times are skipped and counted; a dropped connection is retried (reconnect) |
 | `series_stop` / `series_status` | `data` (true) | |
 | `queue_set` / `queue_run` / `queue_skip` / `queue_status` | `names` or `text`, `fresh` | unchanged names keep their status |
 | `log_today` | `date`, `all`, `operator` | the day log, newest first |
