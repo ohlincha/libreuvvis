@@ -1,5 +1,8 @@
 // Spectra and files: .SPC (synthetic fixture), CSV, JCAMP-DX, A <-> %T, A from a background.
+#include "core/datastore.h"
 #include "core/spectrum.h"
+
+#include <random>
 
 #include <QTemporaryDir>
 #include <QtEndian>
@@ -11,6 +14,24 @@ using namespace uvvis;
 class TestSpectrum : public QObject {
     Q_OBJECT
 private slots:
+    void lambdaMaxOnlyOnABand() {
+        std::mt19937 rng(7);
+        std::normal_distribution<double> noise(0.0, 0.002);
+        Spectrum flat, band, slope;
+        for (int i = 0; i <= 400; ++i) {
+            const double nm = 800 - i, n = noise(rng);
+            flat.x << nm, flat.y << 0.05 + n;
+            band.x << nm, band.y << 0.05 + n + 0.3 * std::exp(-std::pow((nm - 520) / 15, 2));
+            slope.x << nm, slope.y << 0.05 + 0.002 * i + n;
+        }
+        double lm = 0, am = 0;
+        QVERIFY(!lambdaMax(flat, &lm, &am));
+        QVERIFY(std::isnan(lm) && std::isnan(am));
+        QVERIFY(!lambdaMax(slope, &lm, &am));   // rises to the window edge: no band
+        QVERIFY(lambdaMax(band, &lm, &am));
+        QVERIFY(std::abs(lm - 520) < 3);
+        QVERIFY(std::abs(am - 0.35) < 0.02);
+    }
     void spcFixture() {
         Spectrum s;
         QString e;

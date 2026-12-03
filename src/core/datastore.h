@@ -19,6 +19,11 @@ QString sanitizeSampleName(const QString& name);
 QString operatorFolderName(const QString& operatorName);
 
 // The wavelength of the largest finite ordinate value, and that value (NaN, NaN if empty).
+bool largestValue(const Spectrum& s, double* nm, double* value);
+// λmax: the most prominent band (height above the higher of the lowest points on either side), only if it stands
+// at least kBandNoiseRatio times the point-to-point scatter and kBandMinHeight above that baseline, and not at the
+// window edge. False (NaN, NaN) for flat, noisy or monotonic spectra.
+constexpr double kBandNoiseRatio = 10, kBandMinHeight = 0.002;
 bool lambdaMax(const Spectrum& s, double* nm, double* value);
 // Linear interpolation of the spectrum at nm; NaN outside its range.
 double valueAt(const Spectrum& s, double nm);

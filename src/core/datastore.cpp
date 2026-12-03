@@ -44,17 +44,44 @@ QString operatorFolderName(const QString& operatorName) {
     return out.isEmpty() ? QStringLiteral("guest") : out;
 }
 
-bool lambdaMax(const Spectrum& s, double* nm, double* value) {
+bool largestValue(const Spectrum& s, double* nm, double* value) {
     int best = -1;
     for (int i = 0; i < s.size(); ++i)
         if (std::isfinite(s.y[i]) && (best < 0 || s.y[i] > s.y[best])) best = i;
-    if (best < 0) {
-        if (nm) *nm = NAN;
-        if (value) *value = NAN;
-        return false;
+    if (nm) *nm = best < 0 ? NAN : s.x[best];
+    if (value) *value = best < 0 ? NAN : s.y[best];
+    return best >= 0;
+}
+
+bool lambdaMax(const Spectrum& s, double* nm, double* value) {
+    if (nm) *nm = NAN;
+    if (value) *value = NAN;
+    QVector<double> x, y;
+    for (int i = 0; i < s.size(); ++i)
+        if (std::isfinite(s.y[i])) x << s.x[i], y << s.y[i];
+    const int n = y.size();
+    if (n < 7) return false;
+    // Point-to-point scatter from the second differences (robust: median), as a standard deviation.
+    QVector<double> d2;
+    for (int i = 1; i + 1 < n; ++i) d2 << std::abs(y[i - 1] - 2 * y[i] + y[i + 1]);
+    std::nth_element(d2.begin(), d2.begin() + d2.size() / 2, d2.end());
+    const double sigma = 1.4826 * d2[d2.size() / 2] / std::sqrt(6.0);
+    // Prominence of each point: its height above the higher of the lowest values on either side.
+    QVector<double> left(n), right(n);
+    left[0] = y[0];
+    for (int i = 1; i < n; ++i) left[i] = std::min(left[i - 1], y[i]);
+    right[n - 1] = y[n - 1];
+    for (int i = n - 2; i >= 0; --i) right[i] = std::min(right[i + 1], y[i]);
+    const int edge = std::max(2, n / 100);   // a maximum at the window edge is not a band
+    int best = -1;
+    double prom = 0;
+    for (int i = edge; i < n - edge; ++i) {
+        const double p = y[i] - std::max(left[i - 1], right[i + 1]);
+        if (p > prom) prom = p, best = i;
     }
-    if (nm) *nm = s.x[best];
-    if (value) *value = s.y[best];
+    if (best < 0 || prom < std::max(kBandNoiseRatio * sigma, kBandMinHeight)) return false;
+    if (nm) *nm = x[best];
+    if (value) *value = y[best];
     return true;
 }
 
