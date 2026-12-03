@@ -30,6 +30,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -213,7 +214,8 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     auto* body = new QHBoxLayout;
     body->setContentsMargins(0, 0, 0, 0);
     body->setSpacing(0);
-    m_modeBox = buildModes();   // shown in the right panel (buildPanel), with the other settings
+    m_modeBox = buildModes();   // shown in the mode panel on the left (buildModePanel)
+    body->addWidget(buildModePanel());
     body->addWidget(buildMain(), 1);
     body->addWidget(buildPanel());
     v->addLayout(body, 1);
@@ -276,6 +278,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
                 f->installEventFilter(wheelGuard);
             }
     resize(1440, 860);
+    setModePanelHidden(m_wf->settings().value("gui/mode_panel_hidden", false).toBool());
     setMode(0);
     m_sample->setFocus();
     refreshToday();
@@ -383,15 +386,15 @@ static QLabel* section(const QString& text) {
     return l;
 }
 
-// The settings panel on the right: sample and Measure, blank and zero, the scan settings, the mode, the colour, a reading at
-// one wavelength, and the instrument settings. Always visible; it scrolls only if the window is very low.
+// The settings panel on the right: sample and Measure, blank and zero, the scan settings. Always visible; it scrolls
+// only if the window is very low. The mode, its own settings and the colour are in the mode panel on the left.
 QWidget* MainWindow::buildPanel() {
     auto* area = new QScrollArea;
     area->setObjectName("sideScrollRight");
     area->setWidgetResizable(true);
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     area->setFrameShape(QFrame::NoFrame);
-    area->setFixedWidth(370);   // measure, blank, scan settings and the mode
+    area->setFixedWidth(370);   // measure, blank and scan settings
     auto* w = new QWidget;
     w->setObjectName("sidePanel");
     auto* v = new QVBoxLayout(w);
@@ -526,16 +529,6 @@ QWidget* MainWindow::buildPanel() {
     sv->addLayout(form);
     v->addWidget(m_scanBox);
     v->addSpacing(6);
-    // the order the user set (0.6.8): sample and Measure, blank and zero, scan settings, mode; the colour after it
-    v->addWidget(section("Mode"));
-    v->addWidget(m_modeBox);
-    v->addSpacing(6);
-    v->addWidget(section("Colour"));
-    m_wheel = new ColourWheel;
-    connect(m_wheel, &ColourWheel::bandClicked, this, [this](double nm) {
-        m_plot->setMarkers({nm}, {ColourWheel::colour(ColourWheel::segment(nm))});
-    });
-    v->addWidget(m_wheel);
     for (QWidget* f : m_scanBox->findChildren<QWidget*>())
         if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
             f->setMinimumWidth(40);
@@ -772,41 +765,167 @@ QWidget* MainWindow::buildMain() {
     return w;
 }
 
-// The left column: the mode and what belongs to it (reading wavelengths, the series set-up, the queue).
-// The measurement mode (Single, Series, Queue, Calibrate) and its own settings: in the right panel.
+// The settings of each mode (Spectrum, Series, Queue, Calibrate), one page per mode: in the mode panel on the left.
 QWidget* MainWindow::buildModes() {
-    auto* w = new QWidget;
-    auto* v = new QVBoxLayout(w);
-    v->setContentsMargins(0, 0, 0, 0);
-    v->setSpacing(12);
-    // mode switch
-    auto* seg = new QFrame;
-    seg->setObjectName("segment");
-    auto* sl = new QHBoxLayout(seg);
-    sl->setContentsMargins(3, 3, 3, 3);
-    sl->setSpacing(3);
-    const QStringList modes{"Spectrum", "Series", "Queue", "Calibrate"};
-    const QStringList modeTips{"One whole spectrum per press of Measure", "A time series: every N seconds/minutes",
-                               "A list of samples, measured one after another",
-                               "Beer–Lambert calibration: standards of known concentration, then unknowns"};
-    for (int i = 0; i < modes.size(); ++i) {
-        auto* b = new QPushButton(modes[i]);
-        b->setProperty("seg", true);
-        b->setCheckable(true);
-        b->setCursor(Qt::PointingHandCursor);
-        b->setToolTip(modeTips[i]);
-        connect(b, &QPushButton::clicked, this, [this, i] { setMode(i); });
-        m_modeButtons << b;
-        sl->addWidget(b, 1);
-    }
-    v->addWidget(seg);
     m_modePages = new QStackedWidget;
     m_modePages->addWidget(buildSinglePage());
     m_modePages->addWidget(buildSeriesPage());
     m_modePages->addWidget(buildQueuePage());
     m_modePages->addWidget(buildCalibPage());
-    v->addWidget(m_modePages);
-    return w;
+    return m_modePages;
+}
+
+namespace {
+// A mode in the collapsed mode panel: a small drawn symbol (the theme's text colour), the mode's name as tooltip.
+class ModeIcon : public QPushButton {
+public:
+    ModeIcon(int kind) : m_kind(kind) {}
+protected:
+    void paintEvent(QPaintEvent* e) override {
+        QPushButton::paintEvent(e);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QColor c = palette().color(isChecked() ? QPalette::ButtonText : QPalette::WindowText);
+        p.setPen(QPen(c, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QPointF o(width() / 2.0, height() / 2.0);
+        const double r = 8;
+        QPainterPath path;
+        switch (m_kind) {
+        case 0:   // a band
+            path.moveTo(o.x() - r, o.y() + r * 0.7);
+            path.cubicTo(o.x() - r * 0.3, o.y() + r * 0.7, o.x() - r * 0.3, o.y() - r, o.x(), o.y() - r);
+            path.cubicTo(o.x() + r * 0.3, o.y() - r, o.x() + r * 0.3, o.y() + r * 0.7, o.x() + r, o.y() + r * 0.7);
+            p.drawPath(path);
+            break;
+        case 1:   // points in time
+            p.setBrush(c);
+            for (int i = 0; i < 4; ++i)
+                p.drawEllipse(QPointF(o.x() - r + i * r * 2 / 3, o.y() + r * 0.6 - i * r * 0.4), 1.4, 1.4);
+            break;
+        case 2:   // a list
+            for (int i = -1; i <= 1; ++i) p.drawLine(QPointF(o.x() - r, o.y() + i * 5), QPointF(o.x() + r, o.y() + i * 5));
+            break;
+        default:   // a straight-line fit through standards
+            p.drawLine(QPointF(o.x() - r, o.y() + r), QPointF(o.x() + r, o.y() - r));
+            p.setBrush(c);
+            for (double t : {-0.6, 0.0, 0.6}) p.drawEllipse(QPointF(o.x() + t * r - 2, o.y() - t * r - 2), 1.6, 1.6);
+        }
+    }
+private:
+    int m_kind;
+};
+}   // namespace
+
+// The mode panel, left of the plot: the four modes as a list, the selected mode's own settings, the colour wheel.
+// Collapses to a thin strip with one symbol per mode (View ▸ Hide mode panel, F9).
+QWidget* MainWindow::buildModePanel() {
+    const QStringList modes{"Spectrum", "Series", "Queue", "Calibrate"};
+    const QStringList modeTips{"One whole spectrum per press of Measure", "A time series: every N seconds/minutes",
+                               "A list of samples, measured one after another",
+                               "Beer–Lambert calibration: standards of known concentration, then unknowns"};
+    auto* box = new QWidget;
+    box->setObjectName("modeBox");
+    auto* hl = new QHBoxLayout(box);
+    hl->setContentsMargins(0, 0, 0, 0);
+    hl->setSpacing(0);
+
+    // expanded
+    auto* area = new QScrollArea;
+    area->setObjectName("sideScroll");
+    area->setWidgetResizable(true);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    area->setFrameShape(QFrame::NoFrame);
+    area->setFixedWidth(310);
+    auto* w = new QWidget;
+    w->setObjectName("sidePanel");
+    auto* v = new QVBoxLayout(w);
+    v->setContentsMargins(14, 14, 14, 14);
+    v->setSpacing(10);
+    auto* head = new QHBoxLayout;
+    head->addWidget(section("Mode"));
+    head->addStretch(1);
+    auto* hide = new QPushButton("«");
+    hide->setProperty("panelToggle", true);
+    hide->setCursor(Qt::PointingHandCursor);
+    hide->setToolTip("Hide the mode panel (F9)");
+    head->addWidget(hide);
+    v->addLayout(head);
+    m_modeList = new QVBoxLayout;
+    m_modeList->setSpacing(2);
+    m_modeDesc = label("", "muted");
+    m_modeDesc->setWordWrap(true);
+    m_modeDesc->setContentsMargins(16, 0, 4, 6);
+    m_modeDescs = modeTips;
+    for (int i = 0; i < modes.size(); ++i) {
+        auto* b = new QPushButton(modes[i]);
+        b->setProperty("modeItem", true);
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setToolTip(modeTips[i]);
+        connect(b, &QPushButton::clicked, this, [this, i] { setMode(i); });
+        m_modeButtons << b;
+        m_modeList->addWidget(b);
+    }
+    m_modeList->insertWidget(1, m_modeDesc);
+    v->addLayout(m_modeList);
+    v->addSpacing(4);
+    v->addWidget(m_modeBox);
+    v->addSpacing(6);
+    v->addWidget(section("Colour"));
+    m_wheel = new ColourWheel;
+    connect(m_wheel, &ColourWheel::bandClicked, this, [this](double nm) {
+        m_plot->setMarkers({nm}, {ColourWheel::colour(ColourWheel::segment(nm))});
+    });
+    v->addWidget(m_wheel);
+    v->addStretch(1);
+    for (QWidget* f : w->findChildren<QWidget*>())
+        if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
+            f->setMinimumWidth(40);
+    area->setWidget(w);
+    m_modeExpanded = area;
+    hl->addWidget(area);
+
+    // collapsed: a strip of mode symbols
+    auto* strip = new QFrame;
+    strip->setObjectName("modeStrip");
+    strip->setFixedWidth(34);
+    auto* sv = new QVBoxLayout(strip);
+    sv->setContentsMargins(2, 10, 2, 10);
+    sv->setSpacing(4);
+    auto* show = new QPushButton("»");
+    show->setProperty("panelToggle", true);
+    show->setCursor(Qt::PointingHandCursor);
+    show->setToolTip("Show the mode panel (F9)");
+    sv->addWidget(show, 0, Qt::AlignHCenter);
+    for (int i = 0; i < modes.size(); ++i) {
+        auto* b = new ModeIcon(i);
+        b->setProperty("modeIcon", true);
+        b->setCheckable(true);
+        b->setFixedSize(30, 32);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setToolTip(modes[i]);
+        connect(b, &QPushButton::clicked, this, [this, i] { setMode(i); setModePanelHidden(false); });
+        m_stripButtons << b;
+        sv->addWidget(b, 0, Qt::AlignHCenter);
+    }
+    sv->addStretch(1);
+    m_modeStrip = strip;
+    hl->addWidget(strip);
+    connect(hide, &QPushButton::clicked, this, [this] { setModePanelHidden(true); });
+    connect(show, &QPushButton::clicked, this, [this] { setModePanelHidden(false); });
+    strip->setVisible(false);
+    return box;
+}
+
+void MainWindow::setModePanelHidden(bool hidden) {
+    m_modeExpanded->setVisible(!hidden);
+    m_modeStrip->setVisible(hidden);
+    if (m_hideModePanel) {
+        const QSignalBlocker bl(m_hideModePanel);
+        m_hideModePanel->setChecked(hidden);
+    }
+    if (hidden && m_modeExpanded->isAncestorOf(QApplication::focusWidget())) m_stripButtons.value(m_mode)->setFocus();
+    m_wf->settings().setValue("gui/mode_panel_hidden", hidden);
 }
 
 QWidget* MainWindow::buildSinglePage() {
@@ -814,10 +933,6 @@ QWidget* MainWindow::buildSinglePage() {
     auto* v = new QVBoxLayout(page);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(10);
-    auto* hint = label("A whole spectrum each time you press Measure.", "muted");
-    hint->setWordWrap(true);
-    v->addWidget(hint);
-    v->addSpacing(4);
     // absorbance at one or two wavelengths
     v->addWidget(section("Also: absorbance at one wavelength"));
     m_ratioPanel = new QFrame;
@@ -1280,7 +1395,7 @@ void MainWindow::buildMenus() {
         a->setCheckable(true);
         a->setChecked(i == 0);
         modes->addAction(a);
-        connect(m_modeButtons[i], &QPushButton::clicked, a, [a] { a->setChecked(true); });
+        m_modeActions << a;
     }
 
     // Instrument: the connection, the lamps (also a click on the lamp status), rarely changed settings, the log
@@ -1336,6 +1451,12 @@ void MainWindow::buildMenus() {
     hide->setCheckable(true);
     hide->setChecked(m_logHideIdle);
     connect(hide, &QAction::toggled, this, [this](bool on) { m_logHideIdle = on; });
+
+    auto* view = menuBar()->addMenu("&View");
+    m_hideModePanel = view->addAction("&Hide mode panel");
+    m_hideModePanel->setCheckable(true);
+    m_hideModePanel->setShortcut(Qt::Key_F9);
+    connect(m_hideModePanel, &QAction::toggled, this, [this](bool on) { setModePanelHidden(on); });
 
     auto* settings = menuBar()->addMenu("&Settings");
     auto* look = settings->addMenu("&Appearance");
@@ -1401,7 +1522,15 @@ void MainWindow::setMode(int mode) {
     }
     m_mode = mode;
     m_modePages->setCurrentIndex(mode);
+    for (int i = 0; i < m_modePages->count(); ++i)   // the stack as tall as the shown page: the colour follows it
+        m_modePages->widget(i)->setSizePolicy(QSizePolicy::Preferred, i == mode ? QSizePolicy::Preferred
+                                                                                 : QSizePolicy::Ignored);
     for (int i = 0; i < m_modeButtons.size(); ++i) m_modeButtons[i]->setChecked(i == mode);
+    for (int i = 0; i < m_stripButtons.size(); ++i) m_stripButtons[i]->setChecked(i == mode);
+    for (int i = 0; i < m_modeActions.size(); ++i) m_modeActions[i]->setChecked(i == mode);
+    m_modeList->removeWidget(m_modeDesc);   // the description goes under the selected mode
+    m_modeList->insertWidget(mode + 1, m_modeDesc);
+    m_modeDesc->setText(m_modeDescs.value(mode));
     if (mode != 1) {   // back to single spectra
         m_plot->setOverlay({}, {});
         m_plot->setMainColour({});
