@@ -483,6 +483,7 @@ QWidget* MainWindow::buildPanel() {
     range->addWidget(label("→", "muted"));
     range->addWidget(m_end, 1);
     form->addRow(label("From / to (nm)", "muted"), range);
+    m_rangeRow = range;
     auto* presets = new QHBoxLayout;
     presets->setSpacing(6);
     for (const Preset& p : rangePresets()) {
@@ -502,6 +503,7 @@ QWidget* MainWindow::buildPanel() {
     }
     presets->addStretch(1);
     form->addRow(new QLabel, presets);
+    m_presetRow = presets;
     // each setting has a list (the values the instrument takes) or a number field; refresh() shows the right one
     auto pair = [](QWidget* a, QWidget* b) {
         auto* w = new QWidget;
@@ -2165,6 +2167,14 @@ void MainWindow::refresh() {
     if (m_mode == 0 && s.running) { enable = false; m_measure->setToolTip("A time series is running"); }
     else if (!connected) m_measure->setToolTip("Connect to an instrument first.");
     else if (m_mode != 3) m_measure->setToolTip("");
+    {   // Single wavelength: one Stop (the big button); no range, step or scan time
+        const bool sw = m_mode == kModeSingleWl;
+        m_stop->setVisible(!sw);
+        m_form->setRowVisible(m_rangeRow, !sw);
+        m_form->setRowVisible(m_presetRow, !sw);
+        m_form->setRowVisible(m_stepBox->parentWidget(), !sw);
+        m_form->setRowVisible(m_estimate, !sw);
+    }
     m_measure->setText("  " + big);
     m_measure->setEnabled(enable);
     m_stop->setEnabled(connected && (busy || s.running || s.waitingToStart || st["scan_armed"].toBool()));

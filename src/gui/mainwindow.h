@@ -218,6 +218,7 @@ private:
     bool isSeriesMode() const { return m_mode == 1 || m_mode == kModeSingleWl; }
     QWidget* buildSingleWlPage();
     QDoubleSpinBox* m_swNm = nullptr;
+    QLayout *m_rangeRow = nullptr, *m_presetRow = nullptr;
     QLabel *m_swValue = nullptr, *m_swInfo = nullptr;
     QDialog *m_seriesDlg = nullptr, *m_calDlg = nullptr;
     QPushButton* m_seriesSetup = nullptr;
