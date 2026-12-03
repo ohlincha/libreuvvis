@@ -52,11 +52,14 @@ private slots:
                                "REG:SCAN:END 250.000000", "REG:SCAN:RUN", "REG:SCAN:DATA?", "REG:MONO:POS 500.000000",
                                "REG:SLIT:DEP:POS[2]  1.900000", "REG:AVER:DEP:TIME[1]  0.200000",
                                "REG:0TCAL:MOD MEASURE", "DIAG:IDLE:DATA?", "SERV:INST:SERN?",
-                               "REG:MPLIER:GAIN 30", "REG:BEAM:MOD DB", "REG:SBATT:POS 100"})   // vendor start-up
+                               "REG:MPLIER:GAIN 30", "REG:BEAM:MOD DB", "REG:SBATT:POS 100",   // vendor start-up
+                               "REG:LAMP:EN", "REG:LAMP:DEP:WAV[2]  319.200000", "REG:LAMP:DEP:WAV[2]  340.000000",
+                               "REG:GRAT:EN", "REG:DET:DEP:POS[2]  PMT"})   // changeover tables
             QVERIFY2(checkLine(ok, nullptr), ok);
-        // seen from the vendor, but never sent by LibreUVVis: lamps, raw I2C, clock, hardware tables
-        for (const char* no : {"REG:UVLA:EN", "REG:VISLA:EN", "REG:LAMP:EN", "REG:LAMP:MOD auto", "REG:UVLA:STAT? STA",
-                               "SERV:UVLA:LIFET?", "SERV:IICB:DATA 36", "SYST:TIME:HOUR 9", "REG:GRAT:EN",
+        // seen from the vendor, but never sent by LibreUVVis: lamp on/off, raw I2C, clock
+        for (const char* no : {"REG:UVLA:EN", "REG:VISLA:EN", "REG:LAMP:MOD manual", "REG:UVLA:STAT? STA",
+                               "SERV:UVLA:LIFET?", "SERV:IICB:DATA 36", "SYST:TIME:HOUR 9", "REG:LAMP:DEP:WAV[2]  500.000000",
+                               "REG:LAMP:DEP:WAV[2] 319.200000",
                                "REG:MPLIER:GAIN 111", "REG:BEAM:MOD SBR", "REG:MONO:IN",   // other values
                                // out of range or not the seen form
                                "REG:SCAN:STA 4000.000000", "REG:SCAN:STA 800", "REG:SCAN:STA  800.000000",

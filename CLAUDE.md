@@ -23,7 +23,7 @@ design: drive-by users, one big Measure button). Protocols in `protocols/<instru
 - Don't hard-code real people's names (operators come from settings or `operators.txt`).
 - Protocol files mark what is seen and what is inferred; keep that. Never write code that sends a command the
   vendor software has not been seen to send (the allowlists `lambda::checkLine`, `shimadzu::checkPayload` enforce
-  it), never a lamp command, and none without the operator's OK. Untested on real hardware: say so in README.md and
+  it), never a lamp on/off command (`UVLA`/`VISLA`; the user approved the Lambda's lamp *changeover* table, 2026-12-03), and none without the operator's OK. Untested on real hardware: say so in README.md and
   one "Tested with" line in About.
 - Window text is plain, neutral lab language: no vendor software, recordings, protocol codes, nicknames, test
   dates or dev notes (only the traffic log and raw-signal diagnostics are technical).
