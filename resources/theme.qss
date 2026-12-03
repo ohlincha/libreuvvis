@@ -14,7 +14,7 @@ QLabel[role="foot"] { color: {{muted}}; font-size: 14px; }
 
 QFrame#header { background: {{bg}}; border: 0; border-bottom: 1px solid {{border}}; }
 QFrame#pill { background: {{panel2}}; border: 1px solid {{border2}}; border-radius: 19px; }
-QFrame#pill:hover { border-color: {{accent}}; }
+
 QLabel#pillName { font-weight: 600; font-size: 14px; }
 QLabel#pillModel { color: {{muted}}; font-size: 14px; }
 

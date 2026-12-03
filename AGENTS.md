@@ -85,6 +85,17 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `read_at` | `nm` (a number or a list) | a job: go to each wavelength, read; result in `readings` |
 | `poll` | `interval_ms` | idle status polling (default 1500; 0 = off) |
 
+## Design rules (GUI)
+
+- **The window never needs scrolling** at the smallest supported screen (1536×864, 125 % scaling). Measurement
+  buttons and immediate settings stay on the permanent panels; secondary set-up goes behind a button or a small
+  dialog ("Set up series…", calibration "Set up…"); long lists and logs may scroll inside their own box. The colour
+  wheel (then the mode's description) is left out when the left panel is short; the right panel is always whole.
+  Check every mode on both instruments at 1536×864 (`QT_QPA_PLATFORM=offscreen:configfile=screen.json` with a
+  1536×864 screen) after any panel change.
+- **Same behaviour on every instrument** as far as practicable: one control per user-level action, the
+  instrument-specific mechanics inside it (New blank zeroes and measures the blank as each instrument needs).
+
 ## Measuring (the workflow the operator uses)
 
 These are what the GUI's buttons send; an agent can use them too (on the operator's session, they show up on screen).

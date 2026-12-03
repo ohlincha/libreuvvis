@@ -24,7 +24,7 @@ software over their RS-232 ports:
   not switched. No Energy mode (UVPC switches the other lamp off in it). No raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,
   detector, filter, gain or attenuator tables.
 - The program **asks the operator before the first byte** goes to an instrument (headless use needs an explicit
-  `yes`). **Dry run** shows what would be sent, with a simulator answering. If the connection drops during a time
+  `yes`). **Dry run** (command line only) shows what would be sent, with a simulator answering. If the connection drops during a time
   series or a queue, the program connects again to the same port by itself; that reuses the operator's approval for
   that port in the same session (nothing else is sent than at the first connect).
 - The time series, the queue and the blank handling only string together the jobs above (scan, baseline, auto zero,
@@ -54,14 +54,18 @@ logging by hand.
   reported, the program connects again and goes on; missed points are counted.
 - **Queue**: a list of sample names (type or paste from a spreadsheet); the program asks for each cuvette in turn
   ("insert cuvette, press Enter") and saves each under its own name.
-- **Header**: the instrument (its model, ready/busy; a name can be set in Settings), the warm-up state the instrument reports (UV-2101PC self-test after power-on), the blank
+- **Header**: the connect bar (choose the instrument, or the Lambda 750 simulator, and press Connect; then
+  "Connected" and Disconnect), the instrument's state (ready/busy), the warm-up state the instrument reports (UV-2101PC self-test after power-on), the blank
   and its age, where files go, and who is measuring.
 - The traffic log (Instrument → Traffic log) still shows every byte both ways. Dark theme; fonts Inter and
   JetBrains Mono are bundled (SIL Open Font License, `resources/fonts/`).
 - **Command line for people and AI agents** (`LibreUVVisCLI`): every action and every piece of state as JSON
   (including measure, blank, series, queue, the day log and the export); it can also attach to the running GUI over a
   local socket, so an agent drives and observes the same session the operator sees. See [AGENTS.md](AGENTS.md).
-- **Simulators** for both instruments (`--port sim`, or `LibreUVVisCLI simulate` behind a pseudo-terminal).
+- **Simulators** for both instruments (`--port sim`, or `LibreUVVisCLI simulate` behind a pseudo-terminal); in the
+  window, "Lambda 750 (simulator)" in the instrument list. The window never needs scrolling (checked at 1536×864):
+  set-up for a series or a calibration is behind its own button.
+- **λmax** is marked only on a real band (well above the noise and the local baseline, not at the window edge).
 - **Traffic logs** in the LibreTap session format; `LibreUVVisCLI check-recording` checks any LibreTap/Tick
   recording of the vendor software with the same parsers and allowlists.
 

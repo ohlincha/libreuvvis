@@ -30,7 +30,6 @@ private:
     uvvis::Session* m_session;
     QComboBox* m_instrument;
     QComboBox* m_port;
-    QCheckBox* m_dry;
 };
 
 // Instrument settings (advanced): built from state.capabilities.settings; values() holds only what was changed.

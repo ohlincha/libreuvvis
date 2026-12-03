@@ -16,6 +16,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
+#include <functional>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
@@ -68,6 +69,19 @@ using namespace uvvis;
 
 // A mouse wheel over a list or number field in a scrolling panel scrolls the panel; it changes the field only once
 // the field has been clicked (otherwise scrolling past the speed list changed the speed and called for a new blank).
+// Calls a function on a widget's resize and layout changes.
+class ResizeHook : public QObject {
+public:
+    ResizeHook(QObject* parent, std::function<void()> f) : QObject(parent), m_f(std::move(f)) {}
+    bool eventFilter(QObject*, QEvent* e) override {
+        if (e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest)
+            QMetaObject::invokeMethod(this, m_f, Qt::QueuedConnection);
+        return false;
+    }
+private:
+    std::function<void()> m_f;
+};
+
 class WheelGuard : public QObject {
 public:
     using QObject::QObject;
@@ -80,7 +94,7 @@ public:
                 QCoreApplication::sendEvent(a->viewport(), e);
                 return true;
             }
-        return false;
+        return true;
     }
 };
 
@@ -276,8 +290,10 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     }
     statusBar()->addWidget(m_saving);
     auto* wheelGuard = new WheelGuard(this);
+    QList<QWidget*> fields = m_modeExpanded->findChildren<QWidget*>();
     for (QScrollArea* a : findChildren<QScrollArea*>())
-        for (QWidget* f : a->widget() ? a->widget()->findChildren<QWidget*>() : QList<QWidget*>())
+        if (a->widget()) fields += a->widget()->findChildren<QWidget*>();
+    for (QWidget* f : fields)
             if (qobject_cast<QComboBox*>(f) || qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QTimeEdit*>(f)) {
                 f->setFocusPolicy(Qt::StrongFocus);
                 f->installEventFilter(wheelGuard);
@@ -310,10 +326,28 @@ QWidget* MainWindow::buildHeader() {
     bl->addWidget(label("LibreUVVis", "brand"));
     row->addWidget(brand);
 
-    auto* pill = new ClickFrame;
+    // connect bar: the instrument, Connect/Disconnect, the state
+    m_instSelect = new QComboBox;
+    m_instSelect->setObjectName("instSelect");
+    m_instSelect->setToolTip("The instrument to connect to");
+    m_instSelect->setMinimumWidth(190);
+    fillInstSelect();
+    connect(m_instSelect, &QComboBox::activated, this, [this] {
+        const QString d = m_instSelect->currentData().toString();
+        m_kind = d.startsWith("sim:") ? d.mid(4) : d;
+        m_wf->settings().setValue("gui/last_instrument", m_kind);
+        m_wf->settings().setValue("gui/last_choice", d);
+        refresh();
+    });
+    row->addWidget(m_instSelect);
+    m_connectBtn = new QPushButton("Connect");
+    m_connectBtn->setObjectName("connectButton");
+    m_connectBtn->setCursor(Qt::PointingHandCursor);
+    m_connectBtn->setMinimumWidth(110);
+    connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::onConnectButton);
+    row->addWidget(m_connectBtn);
+    auto* pill = new QFrame;
     pill->setObjectName("pill");
-    pill->setCursor(Qt::PointingHandCursor);
-    pill->setToolTip("The instrument: click to connect or disconnect");
     auto* pl = new QHBoxLayout(pill);
     pl->setContentsMargins(12, 4, 14, 4);
     pl->setSpacing(8);
@@ -325,7 +359,6 @@ QWidget* MainWindow::buildHeader() {
     pl->addWidget(m_dot);
     pl->addWidget(m_pillName);
     pl->addWidget(m_pillModel);
-    connect(pill, &ClickFrame::clicked, this, &MainWindow::pillMenu);
     row->addWidget(pill);
     m_simBanner = new QLabel;
     m_simBanner->setObjectName("simBanner");
@@ -360,28 +393,6 @@ QWidget* MainWindow::buildHeader() {
         run({{"cmd", "operator_set"}, {"name", m_operator->itemText(i)}});
     });
     row->addWidget(m_operator);
-    auto* insts = new QWidget;
-    auto* xl = new QHBoxLayout(insts);
-    xl->setContentsMargins(8, 0, 0, 0);
-    xl->setSpacing(6);
-    for (const QString& k : driverKinds()) {
-        auto* b = chip(chipName(m_wf->settings().nickname(k), k));
-        b->setProperty("kind", k);
-        b->setToolTip(instrumentModel(k));
-        connect(b, &QPushButton::clicked, this, [this, k] {
-            if (m_session.isConnected()) {
-                refresh();
-                return;
-            }
-            m_kind = k;
-            m_wf->settings().setValue("gui/last_instrument", k);
-            refresh();
-            connectDialog();
-        });
-        m_instChips << b;
-        xl->addWidget(b);
-    }
-    row->addWidget(insts);
     return h;
 }
 
@@ -504,11 +515,11 @@ QWidget* MainWindow::buildPanel() {
     form->addRow(label("Slit", "muted"), pair(m_slitBox, m_slit));
     form->addRow(label("Speed", "muted"), m_speed);
     m_avgBox = new QComboBox;
-    m_avgBox->addItem("Quick (0.04 s per point)", 0.04);
+    m_avgBox->addItem("Fast (0.04 s per point)", 0.04);
     m_avgBox->addItem("Normal (0.2 s per point)", 0.2);
-    m_avgBox->addItem("Low noise (1 s per point)", 1.0);
+    m_avgBox->addItem("Slow (1 s per point)", 1.0);
     m_avgBox->addItem("Custom…", -1.0);
-    m_avgBox->setToolTip("Averaging time per data point: longer gives less noise and a slower scan.");
+    m_avgBox->setToolTip("How fast the instrument scans (averaging time per data point). Slower: less noise.");
     connect(m_avgBox, QOverload<int>::of(&QComboBox::activated), this, [this] {
         const double v = m_avgBox->currentData().toDouble();
         m_resp->setVisible(v < 0);
@@ -525,7 +536,7 @@ QWidget* MainWindow::buildPanel() {
     avgL->addWidget(m_avgBox);
     avgL->addWidget(m_resp);
     m_resp->setVisible(false);
-    form->addRow(label("Averaging", "muted"), avgW);
+    form->addRow(label("Speed", "muted"), avgW);   // the same row name on every instrument
     m_estimate = label("", "muted");
     m_estimate->setWordWrap(true);
     m_estimate->setToolTip("Estimated scan time for these settings.");
@@ -771,8 +782,17 @@ QWidget* MainWindow::buildMain() {
 }
 
 // The settings of each mode (Spectrum, Series, Queue, Calibrate), one page per mode: in the mode panel on the left.
+namespace {
+// The mode pages: as tall as the room left in the panel, at least the page's minimum (set by the panel), so the
+// panel's layout does not size it from the page's wrapped text.
+class ModeStack : public QStackedWidget {
+public:
+    bool hasHeightForWidth() const override { return false; }
+};
+}   // namespace
+
 QWidget* MainWindow::buildModes() {
-    m_modePages = new QStackedWidget;
+    m_modePages = new ModeStack;
     m_modePages->addWidget(buildSinglePage());
     m_modePages->addWidget(buildSeriesPage());
     m_modePages->addWidget(buildQueuePage());
@@ -834,15 +854,10 @@ QWidget* MainWindow::buildModePanel() {
     hl->setContentsMargins(0, 0, 0, 0);
     hl->setSpacing(0);
 
-    // expanded
-    auto* area = new QScrollArea;
-    area->setObjectName("sideScroll");
-    area->setWidgetResizable(true);
-    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    area->setFrameShape(QFrame::NoFrame);
-    area->setFixedWidth(310);
+    // expanded: never scrolls; the colour wheel is left out when the window is too low for it
     auto* w = new QWidget;
     w->setObjectName("sidePanel");
+    w->setFixedWidth(310);
     auto* v = new QVBoxLayout(w);
     v->setContentsMargins(14, 14, 14, 14);
     v->setSpacing(10);
@@ -874,21 +889,44 @@ QWidget* MainWindow::buildModePanel() {
     m_modeList->insertWidget(1, m_modeDesc);
     v->addLayout(m_modeList);
     v->addSpacing(4);
-    v->addWidget(m_modeBox);
-    v->addSpacing(6);
-    v->addWidget(section("Colour"));
+    m_modeBox->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);   // its minimum is set from the page shown
+    v->addWidget(m_modeBox, 1);
+    m_wheelBox = new QWidget;
+    auto* wv = new QVBoxLayout(m_wheelBox);
+    wv->setContentsMargins(0, 6, 0, 0);
+    wv->setSpacing(10);
+    wv->addWidget(section("Colour"));
     m_wheel = new ColourWheel;
     connect(m_wheel, &ColourWheel::bandClicked, this, [this](double nm) {
         m_plot->setMarkers({nm}, {ColourWheel::colour(ColourWheel::segment(nm))});
     });
-    v->addWidget(m_wheel);
-    v->addStretch(1);
+    wv->addWidget(m_wheel);
+    m_wheelBox->setMinimumHeight(1);   // not part of the panel's minimum: shown only when it fits
+    v->addWidget(m_wheelBox);
+    w->installEventFilter(new ResizeHook(w, [this, w, v] {
+        // the mode's page: at least its minimum (wrapped text at its width), never more than the room left
+        if (QWidget* page = m_modePages->currentWidget()) {
+            int minH = page->minimumSizeHint().height();
+            for (QLabel* l : page->findChildren<QLabel*>())
+                if (l->wordWrap() && l->isVisibleTo(page) && !l->text().isEmpty())
+                    minH += std::max(0, l->heightForWidth(l->width() > 50 ? l->width() : 280) - l->minimumSizeHint().height());
+            if (m_modePages->minimumHeight() != minH) m_modePages->setMinimumHeight(minH);
+        }
+        // the colour wheel goes first, then the mode's description, when the window is too low for them
+        const int box = m_wheelBox->layout()->sizeHint().height() + v->spacing();
+        const int desc = m_modeDesc->heightForWidth(m_modeDesc->width() > 50 ? m_modeDesc->width() : 280) + 2;
+        int need = v->hasHeightForWidth() ? v->totalHeightForWidth(w->width()) : -1;
+        if (need < 0) need = v->totalSizeHint().height();
+        const int base = need - (m_wheelBox->isVisibleTo(w) ? box : 0) - (m_modeDesc->isVisibleTo(w) ? desc : 0);
+        const bool descFits = w->height() >= base + desc;
+        m_modeDesc->setVisible(descFits);
+        m_wheelBox->setVisible(descFits && w->height() >= base + desc + box);
+    }));
     for (QWidget* f : w->findChildren<QWidget*>())
         if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
             f->setMinimumWidth(40);
-    area->setWidget(w);
-    m_modeExpanded = area;
-    hl->addWidget(area);
+    m_modeExpanded = w;
+    hl->addWidget(w);
 
     // collapsed: a strip of mode symbols
     auto* strip = new QFrame;
@@ -1043,10 +1081,24 @@ QWidget* MainWindow::buildSeriesPage() {
     whl->addWidget(m_whenAt);
     whl->addWidget(m_atTime, 1);
     f->addRow(label("Start", "muted"), when);
-    v->addWidget(m_seriesForm);
+    m_seriesDlg = new QDialog(this);
+    m_seriesDlg->setWindowTitle("Series set-up");
+    auto* dl = new QVBoxLayout(m_seriesDlg);
+    dl->addWidget(m_seriesForm);
+    m_seriesDlgSummary = label("", "muted");
+    m_seriesDlgSummary->setWordWrap(true);
+    dl->addWidget(m_seriesDlgSummary);
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(bb, &QDialogButtonBox::rejected, m_seriesDlg, &QDialog::reject);
+    dl->addWidget(bb);
+    m_seriesDlg->setMinimumWidth(360);
     m_seriesSummary = label("", "muted");
     m_seriesSummary->setWordWrap(true);
     v->addWidget(m_seriesSummary);
+    m_seriesSetup = ghost("Set up series…");
+    m_seriesSetup->setToolTip("Interval, duration, what to measure and when to start.");
+    connect(m_seriesSetup, &QPushButton::clicked, this, [this] { m_seriesDlg->show(); m_seriesDlg->raise(); });
+    v->addWidget(m_seriesSetup);
     for (QSpinBox* b : {m_everyN, m_forN})
         connect(b, qOverload<int>(&QSpinBox::valueChanged), this, [this] { updateSeriesSummary(); });
     for (QComboBox* b : {m_everyUnit, m_forUnit})
@@ -1063,9 +1115,6 @@ QWidget* MainWindow::buildSeriesPage() {
     m_seriesTiming->setWordWrap(true);
     v->addWidget(m_seriesStatus);
     v->addWidget(m_seriesTiming);
-    auto* hint = label("Start series starts it; Stop ends it.", "muted");
-    hint->setWordWrap(true);
-    v->addWidget(hint);
     v->addStretch(1);
     updateSeriesSummary();
     return page;
@@ -1075,7 +1124,7 @@ QWidget* MainWindow::buildCalibPage() {
     auto* page = new QWidget;
     auto* v = new QVBoxLayout(page);
     v->setContentsMargins(0, 0, 0, 0);
-    v->setSpacing(10);
+    v->setSpacing(6);
     auto* f = new QFormLayout;
     f->setContentsMargins(0, 0, 0, 0);
     f->setHorizontalSpacing(10);
@@ -1127,7 +1176,23 @@ QWidget* MainWindow::buildCalibPage() {
     f->addRow(label("Unit", "muted"), m_calUnit);
     f->addRow(label("Measure by", "muted"), m_calBy);
     f->addRow(new QLabel, m_calZero);
-    v->addLayout(f);
+    m_calDlg = new QDialog(this);
+    m_calDlg->setWindowTitle("Calibration set-up");
+    auto* dl = new QVBoxLayout(m_calDlg);
+    dl->addLayout(f);
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(bb, &QDialogButtonBox::rejected, m_calDlg, &QDialog::reject);
+    dl->addWidget(bb);
+    m_calDlg->setMinimumWidth(340);
+    auto* setupRow = new QHBoxLayout;
+    setupRow->setSpacing(8);
+    m_calSummary = label("", "muted");
+    auto* setup = ghost("Set up…");
+    setup->setToolTip("Wavelength, path length, unit and how to measure.");
+    connect(setup, &QPushButton::clicked, this, [this] { m_calDlg->show(); m_calDlg->raise(); });
+    setupRow->addWidget(m_calSummary, 1);
+    setupRow->addWidget(setup);
+    v->addLayout(setupRow);
     auto set = [this] {
         QJsonObject r{{"cmd", "calib_set"}, {"path_cm", m_calPath->value()}, {"unit", m_calUnit->currentData().toString()},
                       {"through_zero", m_calZero->isChecked()}, {"by", m_calBy->currentData().toString()}};
@@ -1141,7 +1206,10 @@ QWidget* MainWindow::buildCalibPage() {
     connect(m_calZero, &QCheckBox::toggled, this, set);
 
     v->addSpacing(4);
-    v->addWidget(section("Standards"));
+    auto* stdHead = new QHBoxLayout;
+    stdHead->addWidget(section("Standards"));
+    stdHead->addStretch(1);
+    v->addLayout(stdHead);
     auto table = [](const QStringList& head) {
         auto* t = new QTableWidget(0, head.size());
         t->setHorizontalHeaderLabels(head);
@@ -1160,11 +1228,12 @@ QWidget* MainWindow::buildCalibPage() {
         if (m_calSync || it->column() != 2) return;
         run({{"cmd", "calib_use"}, {"index", it->row()}, {"use", it->checkState() == Qt::Checked}});
     });
-    v->addWidget(m_calStd);
+    m_calStd->setMinimumHeight(76);
+    v->addWidget(m_calStd, 3);
     auto* add = new QHBoxLayout;
     add->setSpacing(6);
     m_calConc = new QLineEdit;
-    m_calConc->setPlaceholderText("conc., e.g. 0.5");
+    m_calConc->setPlaceholderText("conc.");
     m_calConc->setToolTip("The standard's concentration, in the unit above.");
     auto* measStd = ghost("Measure standard");
     connect(measStd, &QPushButton::clicked, this, [this] {
@@ -1176,41 +1245,34 @@ QWidget* MainWindow::buildCalibPage() {
     m_calConcUnit = label("mM", "muted");
     add->addWidget(m_calConc, 1);
     add->addWidget(m_calConcUnit);
+    add->addWidget(measStd);
     v->addLayout(add);
     auto* rem = ghost("Remove");
+    rem->setProperty("small", true);
     rem->setToolTip("Remove the selected standard");
+    stdHead->addWidget(rem);
     connect(rem, &QPushButton::clicked, this, [this] {
         const int r = m_calStd->currentRow();
         if (r >= 0) run({{"cmd", "calib_remove"}, {"kind", "standard"}, {"index", r}});
     });
-    auto* btns = new QHBoxLayout;
-    btns->setSpacing(6);
-    btns->addWidget(measStd, 2);
-    btns->addWidget(rem, 1);
-    v->addLayout(btns);
 
-    v->addSpacing(4);
-    v->addWidget(section("Result"));
     m_calFit = new QLabel;
     m_calFit->setTextFormat(Qt::RichText);
     m_calFit->setWordWrap(true);
     m_calFit->setProperty("role", "mono");
     v->addWidget(m_calFit);
 
-    v->addSpacing(4);
     v->addWidget(section("Unknowns"));
     m_calUnk = table({"Sample", "A", "Conc."});
     m_calUnk->setToolTip("Concentrations from the calibration line.");
-    v->addWidget(m_calUnk);
-    auto* foot = label("Unknowns: put the sample in and press Measure. Everything is saved in "
-                       "calibration_NNN.csv in today's folder.", "muted");
-    foot->setWordWrap(true);
-    v->addWidget(foot);
+    m_calUnk->setToolTip("Unknowns: put the sample in and press Measure. Everything is saved in "
+                         "calibration_NNN.csv in today's folder.");
+    m_calUnk->setMinimumHeight(66);
+    v->addWidget(m_calUnk, 2);
     auto* fresh = ghost("New calibration");
     fresh->setToolTip("Start again with no standards. The current calibration stays saved.");
     connect(fresh, &QPushButton::clicked, this, [this] { run({{"cmd", "calib_new"}}); });
     v->addWidget(fresh);
-    v->addStretch(1);
     return page;
 }
 
@@ -1228,6 +1290,11 @@ void MainWindow::refreshCalib() {
     }
     const bool hasStd = !c["standards"].toArray().isEmpty();
     m_calConcUnit->setText(unit);
+    m_calSummary->setText((c["nm"].isDouble() ? QStringLiteral("%1 nm").arg(c["nm"].toDouble(), 0, 'f', 1)
+                                               : QStringLiteral("No wavelength yet"))
+                          + QStringLiteral(" · %1 cm · %2").arg(c["path_cm"].toDouble(1), 0, 'g', 3).arg(unit));
+    m_calSummary->setToolTip(QStringLiteral("Measure by %1%2").arg(c["by"].toString("reading") == "scan" ? "whole spectrum" : "reading")
+                                 .arg(c["through_zero"].toBool() ? ", line through zero" : ""));
     if (m_mode == 3 && m_calTabs->currentIndex() == 0 && !m_splitBtn->isChecked()) {   // the title names what is shown
         m_lastName->setText(c["name"].toString().isEmpty() ? QStringLiteral("New calibration") : c["name"].toString());
         const int ns = int(c["standards"].toArray().size()), nu = int(c["unknowns"].toArray().size());
@@ -1407,8 +1474,8 @@ void MainWindow::buildMenus() {
 
     // Instrument: the connection, the lamps (also a click on the lamp status), rarely changed settings, the log
     auto* inst = menuBar()->addMenu("&Instrument");
-    inst->addAction("&Connect…", this, &MainWindow::connectDialog);
-    inst->addAction("&Disconnect", this, [this] { run({{"cmd", "disconnect"}}); });
+    inst->addAction("&Connect…", this, [this] { if (!m_session.isConnected()) onConnectButton(); });
+    inst->addAction("&Disconnect", this, [this] { if (m_session.isConnected()) onConnectButton(); });
     inst->addAction("&Reconnect", this, [this] { run({{"cmd", "reconnect"}}); });
     inst->addSeparator();
     auto* lamps = inst->addMenu("&Lamps");
@@ -1446,10 +1513,6 @@ void MainWindow::buildMenus() {
         m_wf->settings().setValue("gui/traffic_log", !m_logDock->isHidden());
     });
     inst->addAction(tl);
-    auto* cold = inst->addAction("Simulator: photometer not initialised");
-    cold->setCheckable(true);
-    cold->setToolTip("The UV-2101PC simulator starts not initialised");
-    connect(cold, &QAction::toggled, this, [this](bool on) { m_simCold = on; });
     auto* raw = inst->addAction("Show raw signal (diagnostics)");
     raw->setCheckable(true);
     raw->setToolTip("The light reaching the detector, not the sample's spectrum");
@@ -1479,7 +1542,7 @@ void MainWindow::buildMenus() {
     settings->addAction("&Operators, data folder and blanks…", this, [this] {
         SettingsDialog d(m_wf.get(), this);
         if (d.exec() == QDialog::Accepted) {
-            for (QPushButton* b : m_instChips) b->setText(chipName(m_wf->settings().nickname(b->property("kind").toString()), b->property("kind").toString()));
+            fillInstSelect();
             refreshToday();
             refresh();
         }
@@ -1689,14 +1752,14 @@ void MainWindow::instrumentSettings() {
 }
 
 void MainWindow::connectDialog() {
-    if (m_session.isConnected()) return pillMenu();
+    if (m_session.isConnected()) return;
     ConnectDialog d(&m_session, m_wf.get(), m_kind, this);
     if (d.exec() != QDialog::Accepted) return;
     m_kind = d.instrument();
     m_wf->settings().setValue("gui/last_instrument", m_kind);
     m_wf->settings().setValue("gui/last_port", d.port());
     QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d.port()}, {"dry_run", d.dryRun()}};
-    if (m_simCold && (d.port().startsWith("sim") || d.dryRun())) r["sim_cold"] = true;
+    if (m_simCold && d.port().startsWith("sim")) r["sim_cold"] = true;
     run(r);
 }
 
@@ -1799,26 +1862,44 @@ void MainWindow::refreshInit(const QJsonObject& st) {
     m_initShown = true;
 }
 
-void MainWindow::pillMenu() {
-    if (!m_session.isConnected() && m_session.state()["initialise"].toObject()["needed"].toBool()) {
-        QMenu m(this);
-        m.addAction("Initialise the photometer (about 4.5 min)…", this, &MainWindow::offerInitialise);
-        m.addAction("Connect…", this, &MainWindow::connectDialog);
-        m.exec(QCursor::pos());
-        return;
-    }
-    if (!m_session.isConnected()) return connectDialog();
-    QMenu m(this);
-    m.addAction("Disconnect", this, [this] {
+void MainWindow::fillInstSelect() {
+    const QString cur = m_instSelect->currentData().toString();
+    m_instSelect->clear();
+    for (const QString& k : driverKinds()) m_instSelect->addItem(chipName(m_wf->settings().nickname(k), k), k);
+    m_instSelect->addItem(chipName(m_wf->settings().nickname("lambda750"), "lambda750") + " (simulator)", "sim:lambda750");
+    const QString want = cur.isEmpty() ? m_wf->settings().value("gui/last_choice", m_kind).toString() : cur;
+    m_instSelect->setCurrentIndex(std::max(0, m_instSelect->findData(want)));
+}
+
+// Connect (the simulator at once; an instrument through the port dialog) or Disconnect.
+void MainWindow::onConnectButton() {
+    if (m_session.isConnected()) {
         if (m_wf->series().running &&
             QMessageBox::question(this, "Disconnect", "Disconnect? The time series stops; the points so far are saved.") != QMessageBox::Yes)
             return;
         if (m_wf->series().running) run({{"cmd", "series_stop"}});
         run({{"cmd", "disconnect"}});
-    });
-    m.addAction("Reconnect", this, [this] { run({{"cmd", "reconnect"}}); });
-    m.addAction(m_logDock->toggleViewAction());
-    m.exec(QCursor::pos());
+        return;
+    }
+    if (m_session.isActive()) return;
+    const QString d = m_instSelect->currentData().toString();
+    m_kind = d.startsWith("sim:") ? d.mid(4) : d;
+    m_wf->settings().setValue("gui/last_instrument", m_kind);
+    m_wf->settings().setValue("gui/last_choice", d);
+    if (m_session.state()["initialise"].toObject()["needed"].toBool() && m_kind == "uv2101pc") {
+        QMenu m(this);
+        m.addAction("Initialise the photometer (about 4.5 min)…", this, &MainWindow::offerInitialise);
+        m.addAction("Connect…", this, &MainWindow::connectDialog);
+        m.exec(m_connectBtn->mapToGlobal(QPoint(0, m_connectBtn->height())));
+        return;
+    }
+    if (d.startsWith("sim:")) {
+        QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d}};
+        if (m_simCold) r["sim_cold"] = true;
+        run(r);
+        return;
+    }
+    connectDialog();
 }
 
 void MainWindow::onBigButton() {
@@ -1932,13 +2013,13 @@ void MainWindow::refresh() {
     const QDateTime now = m_wf->now();
 
     // pill
-    m_pillName->setText(m_wf->settings().nickname(kind));
+
     QString state;
     QColor dot = th.faint;
     const QString warm = st["warm_up"].toObject()["state"].toString();
     const bool needsInit = st["initialise"].toObject()["needed"].toBool();
     if (!connected) state = busy ? (st["initialise"].toObject()["running"].toBool() ? "initialising…" : "connecting…")
-                                 : needsInit ? "not initialised: click to initialise" : "not connected";
+                                 : needsInit ? "not initialised" : "";
     else if (busy) {   // what it is doing, in words (not the command's name)
         static const QHash<QString, QString> doing{
             {"measure", "measuring"}, {"blank", "measuring the blank"}, {"read", "reading"},
@@ -1961,11 +2042,20 @@ void MainWindow::refresh() {
     setWindowTitle(simulated ? "LibreUVVis — SIMULATOR (not the instrument)" : "LibreUVVis");
     m_dot->setColor(dot);
     refreshInit(st);
-    const QString nick = m_wf->settings().nickname(kind);
-    m_pillModel->setText(nick == instrumentModel(kind) ? state : instrumentModel(kind) + " · " + state);
-    for (QPushButton* b : m_instChips) {
-        b->setChecked(b->property("kind").toString() == kind);
-        b->setEnabled(!connected || b->isChecked());
+    m_pillName->setText(connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"));
+    m_pillModel->setText(state);
+    m_pillModel->setVisible(!state.isEmpty());
+    if (connected) {   // the selector shows what is connected (also when connected from the local API)
+        const int i = m_instSelect->findData(simulated && kind == "lambda750" ? QStringLiteral("sim:lambda750") : kind);
+        if (i >= 0) m_instSelect->setCurrentIndex(i);
+    }
+    m_instSelect->setEnabled(!connected && !busy);
+    m_connectBtn->setText(connected ? QStringLiteral("Disconnect") : busy ? QStringLiteral("Connecting…") : QStringLiteral("Connect"));
+    m_connectBtn->setEnabled(connected || !busy);
+    if (m_connectBtn->property("primary").toBool() == connected) {
+        m_connectBtn->setProperty("primary", !connected);
+        m_connectBtn->style()->unpolish(m_connectBtn);
+        m_connectBtn->style()->polish(m_connectBtn);
     }
 
     // lamps, blank, folder
@@ -2046,7 +2136,7 @@ void MainWindow::refresh() {
     if (prompt && !(m_mode == 1 && stop)) { big = "Continue"; enable = !busy; }
     if (busy && !stop) big = !connected ? QStringLiteral("Connecting…") : (m_mode == 0 || m_mode == 3 ? QStringLiteral("Measuring…") : big);
     if (m_mode == 0 && s.running) { enable = false; m_measure->setToolTip("A time series is running"); }
-    else if (!connected) m_measure->setToolTip("Connect to an instrument first (click the instrument at the top)");
+    else if (!connected) m_measure->setToolTip("Connect to an instrument first.");
     else if (m_mode != 3) m_measure->setToolTip("");
     m_measure->setText("  " + big);
     m_measure->setEnabled(enable);
@@ -2153,9 +2243,10 @@ void MainWindow::refresh() {
             ScanParams q = base;
             q.speed = m_speed->itemData(k).toString();
             const double t = d->estimateScanSeconds(q);
-            m_speed->setItemText(k, q.speed + (std::isfinite(t) ? " · about " + human(t) : QString()));
+            const QString name = q.speed.left(1).toUpper() + q.speed.mid(1);   // "Fast", as on every instrument
+            m_speed->setItemText(k, name + (std::isfinite(t) ? " · about " + human(t) : QString()));
         }
-        static const char* avgNames[] = {"Quick", "Normal", "Low noise"};
+        static const char* avgNames[] = {"Fast", "Normal", "Slow"};
         for (int k = 0; k + 1 < m_avgBox->count(); ++k) {
             ScanParams q = base;
             q.integrationS = m_avgBox->itemData(k).toDouble();
@@ -2278,6 +2369,7 @@ void MainWindow::refreshSeries(bool force) {
     m_seriesStatus->setText(status);
     m_seriesTiming->setText(timing);
     m_seriesForm->setEnabled(!s.running && !s.waitingToStart);
+    m_seriesSetup->setEnabled(!s.running && !s.waitingToStart);
 
     const QVector<Workflow::SeriesPoint>& data = m_loadedSeries ? m_loadedPoints : s.data;
     if (!force && data.size() == m_seriesShownPoints) return;
@@ -2720,8 +2812,14 @@ void MainWindow::updateSeriesSummary() {
         if (begin < QDateTime::currentDateTime()) begin = begin.addDays(1);
     }
     const QString what = m_whatScan->isChecked() ? QStringLiteral("spectra") : QStringLiteral("readings");
-    m_seriesSummary->setText(QStringLiteral("→ %1 %2, from %3 to about %4, each saved as it comes in")
-                                 .arg(count).arg(what, begin.toString("HH:mm"), begin.addSecs(total).toString("HH:mm")));
+    const QString plan = QStringLiteral("→ %1 %2, from %3 to about %4, each saved as it comes in")
+                             .arg(count).arg(what, begin.toString("HH:mm"), begin.addSecs(total).toString("HH:mm"));
+    if (m_seriesDlgSummary) m_seriesDlgSummary->setText(plan);
+    const QString each = m_whatScan->isChecked() ? QStringLiteral("whole spectrum")
+                                                 : QStringLiteral("A at %1 nm").arg(m_wavelengths->text().trimmed());
+    m_seriesSummary->setText(QStringLiteral("Every %1 %2, stop after %3 %4 · %5\n%6")
+                                 .arg(m_everyN->value()).arg(m_everyUnit->currentText()).arg(m_forN->value())
+                                 .arg(m_forUnit->currentText(), each, plan));
 }
 
 // ---------------------------------------------------------------- troubleshooting

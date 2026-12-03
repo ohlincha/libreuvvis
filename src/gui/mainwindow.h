@@ -34,6 +34,7 @@ class Dot;
 class PlotWidget;
 class SeriesPlot;
 
+class QDialog;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -95,7 +96,6 @@ private:
     void onBigButton();
     void onEnter();
     void connectDialog();
-    void pillMenu();
     void offerInitialise();                    // UV-2101PC not initialised: the operator decides
     void refreshInit(const QJsonObject& st);   // the Photometer On progress dialog
     bool m_simCold = false;                    // simulator: a photometer that is not initialised
@@ -128,7 +128,10 @@ private:
     QLabel *m_pillName = nullptr, *m_pillModel = nullptr, *m_lamps = nullptr, *m_blankLabel = nullptr,
            *m_saving = nullptr;
     QComboBox* m_operator = nullptr;
-    QList<QPushButton*> m_instChips;
+    QComboBox* m_instSelect = nullptr;   // the instrument to connect to (and the Lambda 750 simulator)
+    QPushButton* m_connectBtn = nullptr;
+    void fillInstSelect();
+    void onConnectButton();
 
     // main column
     QFrame* m_sampleBox = nullptr;
@@ -212,6 +215,10 @@ private:
     QTimeEdit* m_atTime = nullptr;
     QLabel* m_seriesSummary = nullptr;
     QWidget* m_seriesForm = nullptr;
+    QDialog *m_seriesDlg = nullptr, *m_calDlg = nullptr;
+    QPushButton* m_seriesSetup = nullptr;
+    QLabel *m_calSummary = nullptr, *m_seriesDlgSummary = nullptr;
+    QWidget* m_wheelBox = nullptr;
     void updateSeriesSummary();
     QLabel *m_seriesStatus = nullptr, *m_seriesTiming = nullptr, *m_seriesLegend = nullptr;
     SeriesPlot* m_seriesPlot = nullptr;
