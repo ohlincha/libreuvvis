@@ -53,10 +53,9 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     auto* prow = new QHBoxLayout;
     prow->addWidget(m_port, 1);
     prow->addWidget(again);
-    m_dry = new QCheckBox("Dry run: send nothing, a simulator answers");
     f->addRow("Instrument", m_instrument);
     f->addRow("Port", prow);
-    f->addRow("", m_dry);
+    m_instrument->setEnabled(false);   // chosen in the window's connect bar
     v->addLayout(f);
     v->addWidget(muted("Close any other program that uses the port."));
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
@@ -70,14 +69,6 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     const int i = m_port->findData(last);
     if (i >= 0) m_port->setCurrentIndex(i);
     else if (!last.isEmpty()) m_port->setEditText(last);
-    m_dry->setChecked(false);   // never remembered: a dry run left on looked like the real instrument (Frankie, 2026-12-02)
-    connect(m_port, &QComboBox::currentIndexChanged, this, [this] {
-        const QString p = m_port->currentData().toString();
-        if (p.startsWith("sim:")) {
-            const int k = m_instrument->findData(p.mid(4));
-            if (k >= 0) m_instrument->setCurrentIndex(k);
-        }
-    });
 }
 
 void ConnectDialog::refresh() {
@@ -86,11 +77,7 @@ void ConnectDialog::refresh() {
     for (const QJsonValue& v : m_session->handle({{"cmd", "ports"}})["ports"].toArray()) {
         const QJsonObject p = v.toObject();
         const QString name = p["name"].toString(), d = p["description"].toString();
-        if (name.startsWith("sim:")) {   // "Simulator: Lambda 750", not the internal port name
-            auto drv = makeDriver(name.mid(4));
-            m_port->addItem(QStringLiteral("Simulator: %1 (no instrument)").arg(drv ? drv->displayName() : name.mid(4)), name);
-            continue;
-        }
+        if (name.startsWith("sim:")) continue;   // the simulator is chosen in the connect bar
         m_port->addItem(d.isEmpty() ? name : name + "  —  " + d, name);
     }
     const int i = m_port->findData(cur);
@@ -98,7 +85,7 @@ void ConnectDialog::refresh() {
 }
 
 QString ConnectDialog::instrument() const { return m_instrument->currentData().toString(); }
-bool ConnectDialog::dryRun() const { return m_dry->isChecked(); }
+bool ConnectDialog::dryRun() const { return false; }
 QString ConnectDialog::port() const {
     const int i = m_port->currentIndex();
     if (i >= 0 && m_port->currentText() == m_port->itemText(i)) return m_port->itemData(i).toString();
@@ -114,8 +101,8 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
     v->setContentsMargins(24, 22, 24, 20);   // as the other dialogs
     v->setSpacing(12);
     v->addWidget(muted(sent.isEmpty()
-                           ? "The values shown are the usual ones. OK sets all four on the instrument."
-                           : "As last set. OK sets all four on the instrument."));
+                           ? "The values shown are the usual ones. OK sets them on the instrument."
+                           : "As last set. OK sets them on the instrument."));
     auto* f = new QFormLayout;
     f->setSpacing(12);
     for (const QJsonValue& sv : schema) {
