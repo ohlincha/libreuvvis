@@ -227,7 +227,12 @@ void CalibrationPlot::paintEvent(QPaintEvent*) {
     const Theme& th = Theme::current();
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    const QRectF r(58, 24, width() - 78, height() - 24 - 48);
+    // a residuals strip under the fit (same concentration axis) once the line has a standard to spare
+    int used = 0;
+    for (const Point& q : m_std) used += q.use;
+    const bool resid = m_fit && used >= 3 && height() > 330;
+    const double rh = resid ? std::min(120.0, height() * 0.26) : 0;
+    const QRectF r(58, 24, width() - 78, height() - 24 - 48 - (resid ? rh + 28 : 0));
     double cmax = 0, amax = 0;
     for (const Point& q : m_std) { cmax = std::max(cmax, q.c); amax = std::max(amax, q.a); }
     for (const Point& q : m_unk) {
@@ -238,9 +243,7 @@ void CalibrationPlot::paintEvent(QPaintEvent*) {
         p.setPen(th.faint);
         p.setFont(Theme::ui(15));
         p.drawText(rect(), Qt::AlignCenter,
-                   std::isfinite(m_nm) ? QStringLiteral("No standards yet. Enter a concentration under Standards and press "
-                                                        "Measure standard.")
-                                       : QStringLiteral("Set the wavelength under Calibrate, then measure the standards."));
+                   std::isfinite(m_nm) ? QStringLiteral("No standards") : QStringLiteral("No wavelength set"));
         return;
     }
     cmax = cmax > 0 ? cmax * 1.1 : 1;
@@ -259,8 +262,32 @@ void CalibrationPlot::paintEvent(QPaintEvent*) {
         p.drawText(QRectF(X(c) - 40, r.bottom() + 6, 80, 18), Qt::AlignHCenter | Qt::AlignTop, QString::number(c, 'g', 4));
     p.setPen(th.faint);
     p.setFont(Theme::ui(12));
-    p.drawText(QRectF(r.left(), r.bottom() + 24, r.width(), 18), Qt::AlignHCenter | Qt::AlignTop,
+    p.drawText(QRectF(r.left(), height() - 24, r.width(), 18), Qt::AlignHCenter | Qt::AlignTop,
                QStringLiteral("concentration (%1)").arg(m_unit));
+    if (resid) {   // residual A - fit against concentration
+        const QRectF rr(r.left(), r.bottom() + 28, r.width(), rh);
+        double emax = 0;
+        for (const Point& q : m_std) emax = std::max(emax, std::abs(q.a - (m_slope * q.c + m_intercept)));
+        emax = emax > 0 ? emax * 1.2 : 1e-3;
+        auto RY = [&](double e) { return rr.center().y() - e / emax * rr.height() / 2; };
+        p.setPen(QPen(th.border, 1));
+        p.drawRect(rr);
+        p.setPen(QPen(th.accent, 1.5));
+        p.drawLine(QPointF(rr.left(), RY(0)), QPointF(rr.right(), RY(0)));
+        p.setFont(Theme::mono(11));
+        p.setPen(th.muted);
+        for (double e : {-emax / 1.2, emax / 1.2})
+            p.drawText(QRectF(0, RY(e) - 9, r.left() - 8, 18), Qt::AlignRight | Qt::AlignVCenter, QString::number(e, 'g', 2));
+        p.setFont(Theme::ui(12));
+        p.setPen(th.faint);
+        p.drawText(QRectF(rr.left() + 6, rr.top() + 2, 200, 16), Qt::AlignLeft | Qt::AlignTop, QStringLiteral("residual (A)"));
+        for (const Point& q : m_std) {
+            p.setPen(QPen(th.text, 1.6));
+            p.setBrush(q.use ? th.text : Qt::transparent);
+            p.drawEllipse(QPointF(X(q.c), RY(q.a - (m_slope * q.c + m_intercept))), 4, 4);
+        }
+        p.setBrush(Qt::NoBrush);
+    }
     p.drawText(QRectF(0, 2, r.left() + 200, 18), Qt::AlignLeft | Qt::AlignVCenter,
                QStringLiteral("A at %1 nm").arg(m_nm, 0, 'g', 6));
     p.setFont(Theme::mono(12));

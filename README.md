@@ -47,9 +47,9 @@ logging by hand.
   baseline, and auto zero (which zeroes whatever is in the beam) runs right after it, with the blank in.
 - **Everything is saved and logged automatically** (below), and listed under **Today**; click an entry to show it
   again. "Export all as one sheet" writes one CSV with a wavelength column and one column per spectrum.
-- **A at λ / ratio**: absorbance at one or two wavelengths (e.g. 260 and 280 nm) and their ratio, from the shown
-  spectrum or measured at those wavelengths ("Read now", saved like a measurement).
-- **Time series**: every 30 s for 2 h (or N points), at fixed wavelengths or full scans, starting now or at a time;
+- **Single wavelength**: set the wavelength and press Start reading: readings one after another, A against time
+  live with the latest value shown large, until Stop; saved like a time series (CSV time, A) with the day log.
+- **Time series** (spectra over time): every 30 s for 2 h (or N points), full scans, starting now or at a time;
   progress, the next point's countdown, A(t) live; each point is saved as it comes in. A dropped connection is
   reported, the program connects again and goes on; missed points are counted.
 - **Queue**: a list of sample names (type or paste from a spreadsheet); the program asks for each cuvette in turn
@@ -65,6 +65,8 @@ logging by hand.
 - **Simulators** for both instruments (`--port sim`, or `LibreUVVisCLI simulate` behind a pseudo-terminal); in the
   window, "Lambda 750 (simulator)" in the instrument list. The window never needs scrolling (checked at 1536×864):
   set-up for a series or a calibration is behind its own button.
+- **Calibration**: Beer–Lambert line with R², s(y/x), the standard errors of slope and intercept, a residuals plot,
+  and each unknown's concentration ± its standard error (replicates of the same name pooled), all in the saved CSV.
 - **λmax** is marked only on a real band (well above the noise and the local baseline, not at the window edge).
 - **Traffic logs** in the LibreTap session format; `LibreUVVisCLI check-recording` checks any LibreTap/Tick
   recording of the vendor software with the same parsers and allowlists.

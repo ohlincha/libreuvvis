@@ -147,7 +147,26 @@ LineFit fitLine(const QVector<double>& c, const QVector<double>& a, bool through
     }
     f.r2 = sst > 0 ? 1 - ssr / sst : NAN;
     f.ok = true;
+    f.throughZero = throughZero;
+    f.meanY = my;
+    double sxx = 0, sx2 = 0;
+    for (int i = 0; i < f.n; ++i) { sxx += (x[i] - mx) * (x[i] - mx); sx2 += x[i] * x[i]; }
+    f.sxx = throughZero ? sx2 : sxx;
+    const int dof = f.n - (throughZero ? 1 : 2);
+    if (dof > 0) {
+        f.syx = std::sqrt(ssr / dof);
+        f.sSlope = f.syx / std::sqrt(f.sxx);
+        f.sIntercept = throughZero ? 0.0 : f.syx * std::sqrt(sx2 / (f.n * sxx));
+    }
     return f;
+}
+
+double concentrationSd(const LineFit& f, double y0, int m) {
+    if (!f.ok || !std::isfinite(f.syx) || f.slope == 0 || m < 1 || !(f.sxx > 0)) return NAN;
+    const double b = f.slope;
+    const double q = f.throughZero ? 1.0 / m + y0 * y0 / (b * b * f.sxx)
+                                   : 1.0 / m + 1.0 / f.n + (y0 - f.meanY) * (y0 - f.meanY) / (b * b * f.sxx);
+    return std::abs(f.syx / b) * std::sqrt(q);
 }
 
 double absorptivity(double slope, double pathCm, const QString& unit) {
@@ -335,7 +354,8 @@ QJsonObject Workflow::help() const {
         {"skip_blank", "scan without a blank (when measure asks for one; recorded as blank_skipped in the files)"},
         {"cancel", "drop the current prompt; stops a waiting queue"},
         {"sample", "name=<sample name> (the next file: <name>_NNN)"},
-        {"series_start", "every=30s (for=2h | count=240) (wavelengths=273,350 | scan=true) [start=now|15:30] [name=]"},
+        {"series_start", "every=30s (for=2h | count=240) (wavelengths=273,350 | scan=true) [start=now|15:30] [name=]; "
+                         "continuous=true nm=520: readings one after another until series_stop (Single wavelength)"},
         {"series_stop", "stop the time series (a point in progress finishes)"},
         {"series_status", "progress, next point, data"},
         {"queue_set", "names=[...] or text=\"a\\nb\\nc\" [fresh=true]: the samples to measure (unchanged ones keep their status)"},
@@ -365,7 +385,7 @@ QJsonObject Workflow::seriesJson() const {
     QJsonObject o{{"running", s.running}, {"waiting_to_start", s.waitingToStart}, {"name", s.number},
                   {"file", s.file}, {"every_s", s.schedule.everyS}, {"total", s.schedule.total},
                   {"done", s.next}, {"points", s.points}, {"missed", s.missed}, {"failures", s.failures},
-                  {"full_scan", s.fullScan}, {"last_error", s.lastError}};
+                  {"full_scan", s.fullScan}, {"continuous", s.continuous}, {"last_error", s.lastError}};
     QJsonArray wl;
     for (double w : s.wavelengths) wl.append(w);
     o["wavelengths"] = wl;
@@ -860,6 +880,37 @@ QJsonObject Workflow::cmdCancel() {
 
 // ---------------------------------------------------------------- calibration
 
+namespace {
+// Each unknown's concentration and standard error (one reading), and those of the mean of its replicates (the
+// unknowns with the same name apart from the _NNN counter).
+struct UnknownStat { double conc = NAN, sd = NAN, meanConc = NAN, meanSd = NAN; int replicates = 1; };
+QVector<UnknownStat> unknownStats(const Workflow::Calibration& c) {
+    static const QRegularExpression counter(QStringLiteral("_\\d+$"));
+    QVector<UnknownStat> out(c.unknowns.size());
+    QHash<QString, QVector<int>> groups;
+    for (int i = 0; i < c.unknowns.size(); ++i) groups[QString(c.unknowns[i].name).remove(counter)] << i;
+    const bool ok = c.fit.ok && c.fit.slope != 0;
+    for (const QVector<int>& g : groups) {
+        double sum = 0;
+        int m = 0;
+        for (int i : g)
+            if (std::isfinite(c.unknowns[i].a)) { sum += c.unknowns[i].a; ++m; }
+        const double y0 = m ? sum / m : NAN;
+        for (int i : g) {
+            UnknownStat& u = out[i];
+            const double a = c.unknowns[i].a;
+            u.replicates = std::max(1, m);
+            if (!ok) continue;
+            u.conc = (a - c.fit.intercept) / c.fit.slope;
+            u.sd = concentrationSd(c.fit, a, 1);
+            u.meanConc = (y0 - c.fit.intercept) / c.fit.slope;
+            u.meanSd = concentrationSd(c.fit, y0, std::max(1, m));
+        }
+    }
+    return out;
+}
+}   // namespace
+
 QJsonObject Workflow::calibJson() const {
     const Calibration& c = m_cal;
     auto pt = [&](const CalPoint& p, bool standard) {
@@ -867,15 +918,24 @@ QJsonObject Workflow::calibJson() const {
         if (standard) {
             o["conc"] = num(p.conc);
             o["use"] = p.use;
-        } else {
-            o["conc"] = num(c.fit.ok && c.fit.slope != 0 ? (p.a - c.fit.intercept) / c.fit.slope : NAN);
+            o["residual"] = num(c.fit.ok ? p.a - (c.fit.slope * p.conc + c.fit.intercept) : NAN);
         }
         return o;
     };
     QJsonArray st, un;
     for (const CalPoint& p : c.standards) st.append(pt(p, true));
-    for (const CalPoint& p : c.unknowns) un.append(pt(p, false));
+    const QVector<UnknownStat> us = unknownStats(c);
+    for (int i = 0; i < c.unknowns.size(); ++i) {
+        QJsonObject o = pt(c.unknowns[i], false);
+        o["conc"] = num(us[i].conc);
+        o["conc_sd"] = num(us[i].sd);
+        o["replicates"] = us[i].replicates;
+        o["mean_conc"] = num(us[i].meanConc);
+        o["mean_conc_sd"] = num(us[i].meanSd);
+        un.append(o);
+    }
     QJsonObject fit{{"ok", c.fit.ok}, {"n", c.fit.n}, {"slope", num(c.fit.slope)}, {"intercept", num(c.fit.intercept)},
+                    {"s_yx", num(c.fit.syx)}, {"s_slope", num(c.fit.sSlope)}, {"s_intercept", num(c.fit.sIntercept)},
                     {"r2", num(c.fit.r2)}, {"absorptivity", num(absorptivity(c.fit.slope, c.pathCm, c.unit))},
                     {"absorptivity_unit", c.unit == "mg/L" ? "L mg-1 cm-1" : "L mol-1 cm-1"}};
     return {{"nm", num(c.nm)}, {"path_cm", c.pathCm}, {"unit", c.unit}, {"through_zero", c.throughZero},
@@ -1015,16 +1075,23 @@ void Workflow::refitAndSaveCal() {
     t += QStringLiteral("# fit: slope %1 per %2, intercept %3, R2 %4, n %5, absorptivity %6 %7\n")
              .arg(c.fit.slope, 0, 'g', 6).arg(c.unit).arg(c.fit.intercept, 0, 'g', 6).arg(c.fit.r2, 0, 'f', 5)
              .arg(c.fit.n).arg(eps, 0, 'g', 6).arg(c.unit == "mg/L" ? "L mg-1 cm-1" : "L mol-1 cm-1");
-    t += "kind,name,conc_" + QString(c.unit).remove('/') + ",A,used_in_fit,time,file\n";
+    t += QStringLiteral("# s(y/x) %1, s(slope) %2, s(intercept) %3\n")
+             .arg(c.fit.syx, 0, 'g', 4).arg(c.fit.sSlope, 0, 'g', 4).arg(c.fit.sIntercept, 0, 'g', 4);
+    auto g = [](double v, int p) { return std::isfinite(v) ? QString::number(v, 'g', p) : QString(); };
+    const QString cu = QString(c.unit).remove('/');
+    t += "kind,name,conc_" + cu + ",A,used_in_fit,residual_A,conc_sd_" + cu + ",replicates,mean_conc_" + cu +
+         ",mean_conc_sd_" + cu + ",time,file\n";
     for (const CalPoint& p : c.standards)
-        t += QStringLiteral("standard,%1,%2,%3,%4,%5,%6\n")
-                 .arg(p.name).arg(p.conc, 0, 'g', 7).arg(p.a, 0, 'g', 7)
-                 .arg(p.use ? "yes" : "no", p.time.toString(Qt::ISODate), p.file);
-    for (const CalPoint& p : c.unknowns) {
-        const double conc = c.fit.ok && c.fit.slope != 0 ? (p.a - c.fit.intercept) / c.fit.slope : NAN;
-        t += QStringLiteral("unknown,%1,%2,%3,,%4,%5\n")
-                 .arg(p.name, std::isfinite(conc) ? QString::number(conc, 'g', 7) : QString())
-                 .arg(p.a, 0, 'g', 7).arg(p.time.toString(Qt::ISODate), p.file);
+        t += QStringLiteral("standard,%1,%2,%3,%4,%5,,,,,%6,%7\n")
+                 .arg(p.name, g(p.conc, 7), g(p.a, 7), p.use ? "yes" : "no",
+                      g(c.fit.ok ? p.a - (c.fit.slope * p.conc + c.fit.intercept) : NAN, 4),
+                      p.time.toString(Qt::ISODate), p.file);
+    const QVector<UnknownStat> us = unknownStats(c);
+    for (int i = 0; i < c.unknowns.size(); ++i) {
+        const CalPoint& p = c.unknowns[i];
+        t += QStringLiteral("unknown,%1,%2,%3,,,%4,%5,%6,%7,%8,%9\n")
+                 .arg(p.name, g(us[i].conc, 7), g(p.a, 7), g(us[i].sd, 3), QString::number(us[i].replicates),
+                      g(us[i].meanConc, 7), g(us[i].meanSd, 3), p.time.toString(Qt::ISODate), p.file);
     }
     f.write(t.toUtf8());
 }
@@ -1104,12 +1171,16 @@ QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
     const QString why = checkReady();
     if (!why.isEmpty()) return err(why);
     Series s;
+    s.continuous = r["continuous"].toBool(false);
     double every = 0;
-    if (r["every"].isDouble()) every = r["every"].toDouble();
+    if (s.continuous && !r.contains("every")) every = 1;   // nominal: each reading starts when the last is done
+    else if (r["every"].isDouble()) every = r["every"].toDouble();
     else if (!parseDuration(r["every"].toString(), &every)) return err("every=<interval>, e.g. every=30s");
     if (every <= 0) return err("every must be more than 0 s");
     s.schedule.everyS = every;
-    if (r.contains("count")) {
+    if (s.continuous && !r.contains("count") && !r.contains("for") && !r.contains("duration")) {
+        s.schedule.total = 1000000;   // until Stop
+    } else if (r.contains("count")) {
         s.schedule.total = r["count"].isDouble() ? r["count"].toInt() : r["count"].toString().toInt();
     } else {
         const QJsonValue fv = r.contains("for") ? r["for"] : r["duration"];
@@ -1128,6 +1199,7 @@ QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
         parseWavelengths(wv.toString(), &s.wavelengths);
     }
     s.fullScan = r["scan"].toBool(false) || s.wavelengths.isEmpty();
+    if (s.continuous && s.fullScan) return err("continuous readings need a wavelength (nm=)");
     const ScanParams p = m_session->params();
     const double lo = std::min(p.startNm, p.endNm), hi = std::max(p.startNm, p.endNm);
     for (double w : s.wavelengths)
@@ -1176,8 +1248,9 @@ void Workflow::beginSeries() {
         QString head = "# LibreUVVis " LIBREUVVIS_VERSION " time series " + s.number + "\n";
         head += "# instrument: " + m_session->kind() + " (" + m_settings.nickname(m_session->kind()) + ")\n";
         head += "# operator: " + m_settings.currentOperator() + "\n";
-        head += QStringLiteral("# every_s: %1, points: %2, start: %3\n")
-                    .arg(s.schedule.everyS).arg(s.schedule.total).arg(s.schedule.start.toString(Qt::ISODate));
+        head += s.continuous ? QStringLiteral("# continuous readings until stopped, start: %1\n").arg(s.schedule.start.toString(Qt::ISODate))
+                             : QStringLiteral("# every_s: %1, points: %2, start: %3\n")
+                                   .arg(s.schedule.everyS).arg(s.schedule.total).arg(s.schedule.start.toString(Qt::ISODate));
         head += QStringLiteral("# mode: %1, range: %2-%3 nm\n").arg(s.fullScan ? "full scans" : "single wavelengths")
                     .arg(p.startNm).arg(p.endNm);
         head += "# blank: " + m_blank.name + " " + m_blank.time.toString(Qt::ISODate) + "\n";
@@ -1192,12 +1265,14 @@ void Workflow::beginSeries() {
     for (double w : s.wavelengths) wl.append(w);
     side["wavelengths"] = wl;
     side["full_scan"] = s.fullScan;
+    side["continuous"] = s.continuous;
     QFile j(saved.base + ".json");
     if (j.open(QIODevice::WriteOnly | QIODevice::NewOnly)) j.write(QJsonDocument(side).toJson());
     QJsonObject row = logRow("series", s.number, QFileInfo(s.file).fileName());
     QStringList w;
     for (double x : s.wavelengths) w << nmText(x);
-    row["note"] = QStringLiteral("every %1 s, %2 points, %3").arg(s.schedule.everyS).arg(s.schedule.total)
+    row["note"] = s.continuous ? "single wavelength, A at " + w.join(", ") + " nm, until stopped"
+                  : QStringLiteral("every %1 s, %2 points, %3").arg(s.schedule.everyS).arg(s.schedule.total)
                       .arg(s.fullScan ? (w.isEmpty() ? QStringLiteral("full scans") : "full scans, A at " + w.join(", ") + " nm")
                                       : "A at " + w.join(", ") + " nm");
     writeLog(row, &e);
@@ -1307,7 +1382,8 @@ void Workflow::tick() {
         return;
     }
     int missed = 0;
-    const int slot = s.schedule.slotNow(s.next, t, &missed);
+    const int slot = s.continuous ? (t >= s.schedule.start && s.next < s.schedule.total ? s.next : -1)
+                                  : s.schedule.slotNow(s.next, t, &missed);
     if (slot < 0) {
         if (s.next >= s.schedule.total) finishSeries("done");
         return;

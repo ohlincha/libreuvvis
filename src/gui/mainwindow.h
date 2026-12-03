@@ -63,8 +63,6 @@ private:
     void setModePanelHidden(bool hidden);
     QWidget *m_modeExpanded = nullptr, *m_modeStrip = nullptr;
     QVBoxLayout* m_modeList = nullptr;
-    QLabel* m_modeDesc = nullptr;
-    QStringList m_modeDescs;
     QList<QPushButton*> m_stripButtons;
     QList<class QAction*> m_modeActions;
     class QAction* m_hideModePanel = nullptr;
@@ -215,6 +213,12 @@ private:
     QTimeEdit* m_atTime = nullptr;
     QLabel* m_seriesSummary = nullptr;
     QWidget* m_seriesForm = nullptr;
+    // Single wavelength (mode 4): continuous readings at one wavelength, A(t) live
+    static constexpr int kModeSingleWl = 4;
+    bool isSeriesMode() const { return m_mode == 1 || m_mode == kModeSingleWl; }
+    QWidget* buildSingleWlPage();
+    QDoubleSpinBox* m_swNm = nullptr;
+    QLabel *m_swValue = nullptr, *m_swInfo = nullptr;
     QDialog *m_seriesDlg = nullptr, *m_calDlg = nullptr;
     QPushButton* m_seriesSetup = nullptr;
     QLabel *m_calSummary = nullptr, *m_seriesDlgSummary = nullptr;

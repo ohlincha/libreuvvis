@@ -69,8 +69,18 @@ bool parseDuration(const QString& text, double* seconds);
 bool parseWavelengths(const QString& text, QVector<double>* out);
 
 // ---- calibration (Beer-Lambert): A = slope * c + intercept, slope = epsilon * path length
-struct LineFit { bool ok = false; double slope = NAN, intercept = 0, r2 = NAN; int n = 0; };
+// syx: residual standard deviation s(y/x); sSlope, sIntercept: their standard errors (NaN if n too small);
+// meanY, sxx (sum of (x - mean x)^2, or of x^2 through zero) for concentrationSd().
+struct LineFit {
+    bool ok = false, throughZero = false;
+    double slope = NAN, intercept = 0, r2 = NAN;
+    int n = 0;
+    double syx = NAN, sSlope = NAN, sIntercept = NAN, meanY = NAN, sxx = NAN;
+};
 LineFit fitLine(const QVector<double>& c, const QVector<double>& a, bool throughZero);
+// The standard error of a concentration read from the line for the mean y0 of m replicate readings:
+// s = syx / b * sqrt(1/m + 1/n + (y0 - mean y)^2 / (b^2 sxx)); through zero: sqrt(1/m + y0^2 / (b^2 sum x^2)).
+double concentrationSd(const LineFit& f, double y0, int m);
 // epsilon in L mol-1 cm-1 for a molar unit (M, mM, uM/µM); for mg/L the absorptivity in L mg-1 cm-1. NaN if unknown.
 double absorptivity(double slope, double pathCm, const QString& unit);
 // "now", "", "15:30" (today, or tomorrow if past), ISO date-time -> a time
@@ -144,6 +154,7 @@ public:
         int next = 0, points = 0, missed = 0, failures = 0;
         QVector<double> wavelengths;
         bool fullScan = false;
+        bool continuous = false;   // single wavelength: one reading after another until Stop
         QString name, file, number;
         QString lastError;
         QDateTime retryAt;
