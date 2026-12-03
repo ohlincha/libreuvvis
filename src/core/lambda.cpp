@@ -81,7 +81,10 @@ bool checkLine(const QByteArray& line, QString* why) {
         "REG:DET:MOD auto", "REG:DET:EN", "REG:BEAM:MOD DB", "REG:BEAM:EN", "REG:MPLIER:GAIN 30", "REG:MPLIER:EN",
         "REG:CBM:MOD fix", "REG:CBM:POS 100", "REG:CBM:EN", "REG:SAMP:POS front", "REG:SAMP:EN",
         "REG:RBATT:MOD fix", "REG:RBATT:POS 100", "REG:RBATT:EN", "REG:SBATT:MOD fix", "REG:SBATT:POS 100",
-        "REG:SBATT:EN", "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN"};
+        "REG:SBATT:EN", "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN",
+        // detector changeover table, as the vendor program sends it (2026-12-03)
+        "REG:DET:DEP:NUM 2", "REG:DET:DEP:WAV[1]  3350.000000", "REG:DET:DEP:POS[1]  PBS",
+        "REG:DET:DEP:WAV[2]  860.800000", "REG:DET:DEP:POS[2]  PMT"};
     if (exact.contains(line)) return true;
     struct Form { QRegularExpression re; double lo, hi; const char* what; };
     static const Form forms[] = {
@@ -154,8 +157,8 @@ Capabilities LambdaDriver::capabilities() const {
 
 QStringList LambdaDriver::connectPlan() const {
     return {"SYST:STAT? (status)", "SYST:ID?, SYST:VERS?, SERV:INST:SERN?, DIAG:ACC:NAM? (identity, read only)",
-            "start-up setup: REG:DET/BEAM DB/MPLIER:GAIN 30/CBM 100/SAMP front/RBATT 100/SBATT 100/"
-            "PBS:GAIN 1, each with :EN",
+            "start-up setup: REG:DET/BEAM DB/MPLIER:GAIN 30/CBM 100/RBATT 100/SBATT 100/"
+            "DET:DEP (PBS from 3350, PMT from 860.8)/PBS:GAIN 1/SAMP front, each with :EN",
             "then idle polling: SYST:STAT?, DIAG:MONO:POS?, DIAG:SLIT:POS?, DIAG:IDLE:DATA?"};
 }
 
@@ -293,11 +296,15 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
     // attenuators fixed at 100 %, front sample position, PbS gain 1. Without it the instrument keeps whatever it
     // had (after power-on, or UV WinLab's last settings); a gain range change mid-scan is the likely cause of a
     // 0.01 A step seen on Banshee, 2026-12-02 (untested). No lamp commands, no MONO:IN (meaning unknown).
+    // Order as the vendor program sends it (2026-12-03): ... SBATT, detector changeover table, PbS, then sample position.
     static const QList<QByteArray> setup = {
         "REG:DET:MOD auto", "REG:DET:EN", "REG:BEAM:MOD DB", "REG:BEAM:EN", "REG:MPLIER:GAIN 30", "REG:MPLIER:EN",
-        "REG:CBM:MOD fix", "REG:CBM:POS 100", "REG:CBM:EN", "REG:SAMP:POS front", "REG:SAMP:EN",
+        "REG:CBM:MOD fix", "REG:CBM:POS 100", "REG:CBM:EN",
         "REG:RBATT:MOD fix", "REG:RBATT:POS 100", "REG:RBATT:EN", "REG:SBATT:MOD fix", "REG:SBATT:POS 100",
-        "REG:SBATT:EN", "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN"};
+        "REG:SBATT:EN",
+        "REG:DET:MOD auto", "REG:DET:DEP:NUM 2", "REG:DET:DEP:WAV[1]  3350.000000", "REG:DET:DEP:POS[1]  PBS",
+        "REG:DET:DEP:WAV[2]  860.800000", "REG:DET:DEP:POS[2]  PMT", "REG:DET:EN",
+        "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN", "REG:SAMP:POS front", "REG:SAMP:EN"};
     for (const QByteArray& c : setup)
         if (!set(c, c.endsWith(":EN") ? 30000 : 5000, error)) return false;
     (*id)["setup"] = "start-up: double beam, PMT gain 30, attenuators 100 %, beam mask 100 %, front";
@@ -320,7 +327,7 @@ bool LambdaDriver::status(InstrumentStatus* st, QString* error) {
     if (!ask("DIAG:IDLE:DATA?", &a, 3000, error)) return false;
     bool ok = false;
     const double v = a.toDouble(&ok);
-    if (ok) {
+    if (ok && std::abs(v) < 100000) {   // "100001.000000" seen on Banshee 2026-12-03: no reading (overload or not ready)
         st->reading = v;
         st->readingOrdinate = kRaw;
     }

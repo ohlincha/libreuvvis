@@ -202,9 +202,16 @@ REG:MONO:POS 800.000000, REG:MONO:EN      park at the start again
 `REG:DET:MOD auto`/`:EN`, `REG:BEAM:MOD DB`/`:EN`, `REG:MPLIER:GAIN 30`/`:EN`, `REG:CBM:MOD fix`, `:POS 100`/`:EN`,
 `REG:SAMP:POS front`/`:EN`, `REG:RBATT:MOD fix`, `:POS 100`/`:EN`, `REG:SBATT:MOD fix`, `:POS 100`/`:EN`,
 `REG:PBS:MOD fix`, `:GAIN 1`/`:EN` (plus lamp commands and `REG:MONO:IN`, which LibreUVVis does not send).
-Without it (0.6.x on Banshee, 2026-12-02, after a power cycle) a sample scan showed a 0.01 A box-shaped step
-where the raw signal exceeded ~0.37, consistent with the PMT gain changing range; whether this cures it is
-untested.
+Seen again in a normal start (2026-12-03), in this order: DET auto/EN, BEAM DB, MPLIER 30, CBM, RBATT, SBATT, then
+the detector changeover table (`REG:DET:MOD auto`, `REG:DET:DEP:NUM 2`, `REG:DET:DEP:WAV[1]  3350.000000`,
+`REG:DET:DEP:POS[1]  PBS`, `REG:DET:DEP:WAV[2]  860.800000`, `REG:DET:DEP:POS[2]  PMT`, `REG:DET:EN`; two spaces
+before the values), PBS fix/1/EN, and `REG:SAMP:POS front`/`:EN` last. The vendor program sends `MPLIER:GAIN 30`
+even with "PMT gain: Auto" on screen. LibreUVVis 0.6.18 sends this whole block in this order at connect.
+Without it (0.6.7 on Banshee, 2026-12-02, after a power cycle) a scan showed a 0.01 A step at 511–557 nm and the
+sample gave a flat line; with it (0.6.14, 2026-12-03) both are gone and raw values match the vendor program's
+(blank at 525 nm: 0.02545 vs 0.02564).
+`E1` and `E2` (energy, sample/reference beam) are `REG:BEAM:MOD SBS` / `SBR` + `:EN`; back to A is `DB` + `:EN`.
+`DIAG:IDLE:DATA?` once answered `100001.000000` (2026-12-03): treated as "no reading".
 
 **Stop** (the vendor's Stop button):
 
@@ -259,7 +266,7 @@ Only these forms, checked line by line before writing (`lambda::checkLine`):
 `REG:SCAN:MODE MONO|STA|INT|END|EN|RUN|DATA?`, `REG:MONO:POS|EN`, `REG:0TCAL:MOD MEASURE|EN|SAVE`, and the slit and
 response-time tables exactly as in section 6 with only `SLIT:DEP:POS[2]` (0.05–5 nm) and `AVER:DEP:TIME[1|2]`
 (0.04–5 s) varied. Wavelengths 175–3300 nm, data interval 0.01–5 nm. Not: lamps, I²C, the clock, the grating,
-detector, filter, gain, beam, attenuator and sample tables (left as the vendor software loaded them).
+filter table and any value other than the start-up setup of section 9 (detector, gain, beam, attenuators, sample position).
 
 ## 12. Not known yet
 
@@ -268,7 +275,7 @@ detector, filter, gain, beam, attenuator and sample tables (left as the vendor s
 - What `REG:FILT:…DEF` selects, `REG:MONO:IN`, and the meaning of `-241` beyond "nothing there".
 - Whether the instrument keeps the tables over a power cycle (if not, a scan after power-on without the vendor
   software may run with defaults).
-- Which holder `REG:SAMP:POS front`/`rear` names (inferred: front = the holder nearer the operator).
+- `REG:SAMP:POS front` = holder A (front) as the sample beam is inferred from the vendor's "Sample Beam Front" and the A/B test.
 - Whether a Lambda 900 answers identically (very likely, from the firmware name).
 
 ## Recording notes
