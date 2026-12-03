@@ -192,10 +192,8 @@ SettingsDialog::SettingsDialog(Workflow* wf, QWidget* parent) : QDialog(parent),
     m_age->setSpecialValueText("no limit");
     m_age->setValue(s.blankMaxAgeMin());
     f->addRow("New blank after", m_age);
-    m_zero = new QCheckBox("Auto zero for each measurement where it is safe");
-    m_zero->setChecked(s.autoZeroEach());
-    m_zero->setToolTip("Lambda 750: before each scan. UV-2101PC: after each blank.");
-    f->addRow("", m_zero);
+    m_zero = new QCheckBox;   // not shown: zeroing is part of every blank (and every Lambda scan)
+    m_zero->setChecked(true);
     v->addLayout(f);
     // below the form: as a form row under the list, this note was drawn over the list
     auto* opsNote = muted("Names in operators.txt, next to the settings file, are added to Who measures.");
