@@ -81,6 +81,7 @@ signals:
     void idle();                // nothing runs any more (no job, no extension procedure)
 
 private:
+    QJsonObject handleCommand(const QJsonObject& request);
     QJsonObject cmdConnect(const QJsonObject& r);
     QJsonObject cmdDisconnect();
     QJsonObject cmdSet(const QJsonObject& r);
@@ -131,6 +132,7 @@ private:
     bool m_scanArmed = false;   // the instrument refused RUN (ERROR 140): Stop clears it
     QStringList m_initSteps;
     qint64 m_initStartMs = 0, m_initLastStepMs = 0;
+    qint64 m_jobStartMs = 0;
     ScanParams m_params;
     QJsonObject m_instSettings;   // instrument settings as last sent by this session (empty: none sent)
     Spectrum m_spectrum, m_background, m_partial;

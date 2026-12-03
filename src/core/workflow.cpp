@@ -1,5 +1,7 @@
 #include "core/workflow.h"
 
+#include "core/applog.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -189,7 +191,7 @@ QString WorkflowSettings::defaultFile() {
 
 WorkflowSettings::WorkflowSettings(const QString& file) {
     m_s = std::make_unique<QSettings>(file.isEmpty() ? defaultFile() : file, QSettings::IniFormat);
-    if (!m_s->contains("operators/names")) m_s->setValue("operators/names", QStringList{"Guest"});   // first run
+    if (!m_s->contains("operators/names")) put("operators/names", QStringList{"Guest"});   // first run
     // operators.txt next to the settings: one name per line (# comments)
     QFile f(QFileInfo(m_s->fileName()).absolutePath() + "/operators.txt");
     if (f.open(QIODevice::ReadOnly)) {
@@ -203,6 +205,16 @@ WorkflowSettings::WorkflowSettings(const QString& file) {
 }
 
 QString WorkflowSettings::file() const { return m_s->fileName(); }
+
+// Every setting change goes through here and is logged with its old and new value.
+void WorkflowSettings::put(const QString& key, const QVariant& v) {
+    const QVariant old = m_s->value(key);
+    const bool same = old == v || (old.isValid() && old.toString() == v.toString() &&
+                                   (v.typeId() != QMetaType::QStringList || old.toStringList() == v.toStringList()));
+    m_s->setValue(key, v);
+    if (same) return;
+    AppLog::instance().write("setting", {{"key", key}, {"old", QJsonValue::fromVariant(old)}, {"new", QJsonValue::fromVariant(v)}});
+}
 
 QStringList WorkflowSettings::operators() const {
     QStringList v = m_s->value("operators/names").toStringList();
@@ -218,7 +230,7 @@ void WorkflowSettings::setOperators(const QStringList& names) {
     for (const QString& n : names)
         if (!n.trimmed().isEmpty() && !v.contains(n.trimmed())) v << n.trimmed();
     if (v.isEmpty()) v << "Guest";
-    m_s->setValue("operators/names", v);
+    put("operators/names", v);
 }
 
 QString WorkflowSettings::currentOperator() const {
@@ -228,7 +240,7 @@ QString WorkflowSettings::currentOperator() const {
 
 void WorkflowSettings::setCurrentOperator(const QString& name) {
     if (!operators().contains(name)) setOperators(m_s->value("operators/names").toStringList() << name);
-    m_s->setValue("operators/current", name);
+    put("operators/current", name);
 }
 
 QString WorkflowSettings::nickname(const QString& kind) const {
@@ -238,17 +250,17 @@ QString WorkflowSettings::nickname(const QString& kind) const {
     return v.isEmpty() || v == "Banshee" || v == "Frankie" ? def : v;
 }
 
-void WorkflowSettings::setNickname(const QString& kind, const QString& name) { m_s->setValue("nicknames/" + kind, name); }
+void WorkflowSettings::setNickname(const QString& kind, const QString& name) { put("nicknames/" + kind, name); }
 QString WorkflowSettings::dataRoot() const { return m_s->value("data/root", DataStore::defaultRoot()).toString(); }
-void WorkflowSettings::setDataRoot(const QString& root) { m_s->setValue("data/root", root); }
+void WorkflowSettings::setDataRoot(const QString& root) { put("data/root", root); }
 int WorkflowSettings::blankMaxAgeMin() const { return m_s->value("blank/max_age_min", 60).toInt(); }
-void WorkflowSettings::setBlankMaxAgeMin(int m) { m_s->setValue("blank/max_age_min", m); }
+void WorkflowSettings::setBlankMaxAgeMin(int m) { put("blank/max_age_min", m); }
 bool WorkflowSettings::autoZeroEach() const { return m_s->value("measure/autozero_each", true).toBool(); }
-void WorkflowSettings::setAutoZeroEach(bool on) { m_s->setValue("measure/autozero_each", on); }
+void WorkflowSettings::setAutoZeroEach(bool on) { put("measure/autozero_each", on); }
 QString WorkflowSettings::lastBlankName() const { return m_s->value("blank/name", "water").toString(); }
-void WorkflowSettings::setLastBlankName(const QString& n) { m_s->setValue("blank/name", n); }
+void WorkflowSettings::setLastBlankName(const QString& n) { put("blank/name", n); }
 QVariant WorkflowSettings::value(const QString& key, const QVariant& def) const { return m_s->value(key, def); }
-void WorkflowSettings::setValue(const QString& key, const QVariant& v) { m_s->setValue(key, v); }
+void WorkflowSettings::setValue(const QString& key, const QVariant& v) { put(key, v); }
 
 QJsonObject WorkflowSettings::toJson() const {
     QJsonObject nick;

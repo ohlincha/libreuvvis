@@ -1,5 +1,7 @@
 #include "core/session.h"
 
+#include "core/applog.h"
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -44,6 +46,7 @@ Session::Session(QObject* parent) : QObject(parent) {
 }
 
 Session::~Session() {
+    AppLog::instance().clearSessionLog(&m_log);
     m_stop = true;
     QMetaObject::invokeMethod(m_worker, [this] {
         if (m_pollTimer) m_pollTimer->stop();
@@ -125,6 +128,9 @@ void Session::reportResult(const QString& job, bool r, const QString& e) {
         m_lastError = e;
     }
     m_log.note(QStringLiteral("%1 %2%3").arg(job, r ? "done" : "failed", e.isEmpty() ? "" : ": " + e));
+    QJsonObject j{{"kind", "procedure"}, {"job", job}, {"ok", r}};
+    if (!e.isEmpty()) j["error"] = e;
+    m_log.event(j);
     emit stateChanged();
     checkIdle();
 }
@@ -267,7 +273,26 @@ static QJsonObject mergedHelp(const SessionExtension* ext) {
     return o;
 }
 
+// Every command that changes something is logged with its answer (read-only queries are left out: they repeat).
 QJsonObject Session::handle(const QJsonObject& r) {
+    static const QSet<QString> quiet{"state", "status", "info", "help", "log", "ports", "instruments", "wait",
+                                     "spectrum", "readings", "today", "plan"};
+    const QString cmd = r["cmd"].toString().toLower();
+    if (quiet.contains(cmd)) return handleCommand(r);
+    QJsonObject out = handleCommand(r);
+    QJsonObject e{{"kind", "command"}, {"request", r}, {"ok", out["ok"].toBool()}};
+    if (out.contains("error")) e["error"] = out["error"];
+    for (const char* k : {"path", "file", "files", "job", "name"})
+        if (out.contains(k)) e[k] = out[k];
+    if (!m_log.file().isEmpty()) m_log.event(e);
+    else {   // no session folder yet (e.g. a connect refused before it started): the app log
+        e.remove("kind");
+        AppLog::instance().write("command", e);
+    }
+    return out;
+}
+
+QJsonObject Session::handleCommand(const QJsonObject& r) {
     const QString cmd = r["cmd"].toString().toLower();
     if (m_ext) {
         QJsonObject out;
@@ -464,8 +489,28 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
                               {"note", sim ? "simulated" : ""}};
                 f.write(QJsonDocument(s).toJson());
             }
-            QMutexLocker l(&m_mutex);
-            m_logFile = dir + "/events.jsonl";
+            {
+                QMutexLocker l(&m_mutex);
+                m_logFile = dir + "/events.jsonl";
+            }
+            // the context first: program, computer, settings, and the port (with its USB adapter)
+            QJsonObject c = AppLog::instance().context();
+            c["kind"] = "context";
+            c["instrument"] = kind;
+            c["port"] = port;
+            c["simulated"] = sim;
+            c["dry_run"] = dryRun;
+            for (const QSerialPortInfo& pi : QSerialPortInfo::availablePorts()) {
+                if (pi.portName() != port && pi.systemLocation() != port) continue;
+                QJsonObject u{{"description", pi.description()}, {"manufacturer", pi.manufacturer()},
+                              {"serial", pi.serialNumber()}, {"location", pi.systemLocation()}};
+                if (pi.hasVendorIdentifier() && pi.hasProductIdentifier())
+                    u["vid_pid"] = QStringLiteral("%1:%2").arg(pi.vendorIdentifier(), 4, 16, QChar('0'))
+                                       .arg(pi.productIdentifier(), 4, 16, QChar('0'));
+                c["port_info"] = u;
+            }
+            m_log.event(c);
+            AppLog::instance().setSessionLog(&m_log);
         }
     }
     {
@@ -474,6 +519,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         m_port = port;
         m_simulated = sim;
         m_dryRun = dryRun;
+        AppLog::instance().setSimulated(sim);
         m_identity = {};
         m_instSettings = {};
         m_status = {};
@@ -540,6 +586,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             }
         }
         m_log.note("connected");
+        m_log.event({{"kind", "identity"}, {"identity", id}, {"transport", m_io->describe()}});
         {
             const Capabilities caps = m_driver->capabilities();
             InstrumentStatus now;
@@ -774,6 +821,7 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
         m_partial = {};
     }
     m_log.note("job " + job + " started");
+    m_jobStartMs = QDateTime::currentMSecsSinceEpoch();
     emit stateChanged();
     QMetaObject::invokeMethod(m_worker, [this, job, work] {
         QString e;
@@ -807,6 +855,12 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
     }
     m_log.note(QStringLiteral("job %1 %2%3").arg(job, r ? "done" : "failed", e.isEmpty() ? "" : ": " + e));
     m_busy = false;
+    {
+        QJsonObject j{{"kind", "job"}, {"job", job}, {"ok", r},
+                      {"duration_s", (QDateTime::currentMSecsSinceEpoch() - m_jobStartMs) / 1000.0}};
+        if (!e.isEmpty()) j["error"] = e;
+        m_log.event(j);
+    }
     emit jobFinished(job, r, e);
     emit stateChanged();
     emit spectrumChanged();

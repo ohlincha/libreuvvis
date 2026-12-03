@@ -8,9 +8,12 @@
 #include <algorithm>
 #include "gui/mainwindow.h"
 #include "gui/theme.h"
+#include "gui/uilog.h"
+#include "core/applog.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QMessageBox>
 #include <QHelpEvent>
 #include <QTextDocument>
 #include <QToolTip>
@@ -39,6 +42,7 @@ int main(int argc, char** argv) {
     QApplication::setApplicationName("LibreUVVis");
     QApplication::setOrganizationName("LibreUVVis");
     QApplication::setApplicationVersion(LIBREUVVIS_VERSION);
+    uvvis::AppLog::instance().installHandlers();   // Qt warnings and crashes into the log (opened below)
     QCommandLineParser cl;
     cl.setApplicationDescription("UV/Vis spectrophotometers: PerkinElmer Lambda 750/900, Shimadzu UV-2101PC");
     cl.addHelpOption();
@@ -58,7 +62,11 @@ int main(int argc, char** argv) {
     QApplication::setStyle(QStyleFactory::create("Fusion"));
     app.installEventFilter(new ToolTips(&app));
     Theme::apply(&app, cl.isSet(theme) ? cl.value(theme) : QStringLiteral("dark"));
+    app.installEventFilter(new UiLog(&app));   // before the window: it sees every menu entry being added
     MainWindow w(cl.value(server), cl.value(settings), cl.value(dataRoot));
+    // the troubleshooting log, always on: <data folder>/logs/app-<date>.jsonl, and each session's events.jsonl
+    uvvis::AppLog::instance().setContextProvider([&w] { return w.logContext(); });
+    const bool crashed = uvvis::AppLog::instance().open(w.workflow()->store().root() + "/logs");
     // applied again once the window exists: on X11 the font set before it (Inter) was replaced by the desktop's
     w.setTheme(cl.isSet(theme) ? cl.value(theme) : w.workflow()->settings().value("gui/theme", "dark").toString(), false);
     // never larger than the screen (selenium: 1536x864 at 125 %); small screens start maximised
@@ -77,6 +85,11 @@ int main(int argc, char** argv) {
         w.session()->handle({{"cmd", "open"}, {"path", cl.positionalArguments().first()}});
     if (cl.isSet(demo))
         QTimer::singleShot(100, &w, [&w, k = cl.value(demo), m = cl.value(mode)] { w.runDemo(k, m); });
+
+    if (crashed)
+        QTimer::singleShot(300, &w, [&w] {
+            QMessageBox::information(&w, "LibreUVVis", "LibreUVVis closed unexpectedly last time. Its log was kept.");
+        });
 
     const QString shot = qEnvironmentVariable("LIBREUVVIS_SHOT");
     if (!shot.isEmpty()) {
@@ -101,5 +114,8 @@ int main(int argc, char** argv) {
             QApplication::quit();
         });
     }
-    return app.exec();
+    const int rc = app.exec();
+    uvvis::AppLog::instance().setContextProvider({});
+    uvvis::AppLog::instance().close();
+    return rc;
 }

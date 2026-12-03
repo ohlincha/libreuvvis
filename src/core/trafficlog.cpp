@@ -119,6 +119,24 @@ void TrafficLog::error(const QString& text) {
     add(std::move(e));
 }
 
+void TrafficLog::event(QJsonObject o) {
+    if (!o.contains("t")) o["t"] = nowEpoch();
+    QMutexLocker lock(&m_mutex);
+    if (!m_file.isOpen()) return;
+    m_file.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + "\n");
+    m_file.flush();
+}
+
+void TrafficLog::timeout(const QString& text) {
+    event({{"kind", "timeout"}, {"text", text}});
+    error(text);
+}
+
+int TrafficLog::fileHandle() const {
+    QMutexLocker lock(&m_mutex);
+    return m_file.isOpen() ? m_file.handle() : -1;
+}
+
 QVector<TrafficEntry> TrafficLog::since(qint64 after, int max) const {
     QMutexLocker lock(&m_mutex);
     QVector<TrafficEntry> out;

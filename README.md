@@ -86,6 +86,17 @@ Files are never overwritten: the number continues from the files already in the 
 To give a lab its list without typing it on each PC, put an `operators.txt` (one name per line, `#` for comments)
 next to that settings file.
 
+**Troubleshooting log (always on, nothing deleted automatically):** every button, menu entry and shortcut,
+every dialog (title, text, answer), every setting change (old → new), status messages, commands, job durations,
+replies that timed out, Qt warnings and crashes, each with a timestamp, as JSON lines. Each connection's
+`events.jsonl` (with the traffic, in the program's local data folder, `logs/`) starts with the context: version
+and git commit, OS, Qt, screens and scaling, the settings file, operator, folders, the port and its USB adapter
+(VID:PID, serial), then the instrument's identity. Outside sessions: `<data folder>/logs/app-YYYY-MM-DD.jsonl`
+(start, exit, simulator marked). After a crash the next start says so once. **Help → Report a problem…** asks what
+you were doing and saves one `.zip` on the Desktop (or a chosen folder): the last two session logs, today's
+program log and day log, the settings and the note, with a README.txt. It contains operator and sample names, so
+keep it within the lab.
+
 What is not known yet (per instrument) is listed in the program (`LibreUVVisCLI instruments`) and in the protocol
 files.
 

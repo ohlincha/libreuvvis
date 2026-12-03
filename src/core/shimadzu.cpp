@@ -385,6 +385,10 @@ bool ShimadzuDriver::command(const QByteArray& payload, QVector<QByteArray>* rep
         if (m_io->log()) m_io->log()->error(m);
         return false;
     };
+    auto late = [&](const QString& m) {   // no answer within the time allowed: flagged in the log
+        if (m_io->log()) m_io->log()->event({{"kind", "timeout"}, {"text", m}});
+        return fail(m);
+    };
     QString why;
     if (!checkCommand(payload, &why))
         return fail(QStringLiteral("refused to send %1: %2").arg(QString::fromLatin1(payload), why));
@@ -395,19 +399,19 @@ bool ShimadzuDriver::command(const QByteArray& payload, QVector<QByteArray>* rep
     m_io->send(esc ? QByteArray("\x1b\x05", 2) : QByteArray(1, ENQ));
     Token t;
     for (;;) {
-        if (!nextToken(&t, 2000)) return fail("the instrument does not answer (is it on and connected?)");
+        if (!nextToken(&t, 2000)) return late("the instrument does not answer (is it on and connected?)");
         if (t.type == Token::Ack) break;
         ackUnsolicited(t);
     }
     m_io->send(frame(payload));
     for (;;) {
-        if (!nextToken(&t, 3000)) return fail("the instrument did not acknowledge " + QString::fromLatin1(payload));
+        if (!nextToken(&t, 3000)) return late("the instrument did not acknowledge " + QString::fromLatin1(payload));
         if (t.type == Token::Ack) break;
         ackUnsolicited(t);
     }
     for (;;) {
         if (!nextToken(&t, quietMs))
-            return fail(QStringLiteral("no answer to %1 within %2 s").arg(QString::fromLatin1(payload)).arg(quietMs / 1000.0));
+            return late(QStringLiteral("no answer to %1 within %2 s").arg(QString::fromLatin1(payload)).arg(quietMs / 1000.0));
         switch (t.type) {
         case Token::Enq: m_io->send(QByteArray(1, ACK)); break;
         case Token::Frame:
@@ -417,7 +421,7 @@ bool ShimadzuDriver::command(const QByteArray& payload, QVector<QByteArray>* rep
                 m_io->note("stop requested");
                 m_io->send(QByteArray("\x1b\x05", 2));
                 for (;;) {
-                    if (!nextToken(&t, 3000)) return fail("the instrument did not confirm the stop");
+                    if (!nextToken(&t, 3000)) return late("the instrument did not confirm the stop");
                     if (t.type == Token::Ack) break;
                     if (t.type == Token::Frame) m_io->note("frame after the stop: " + QString::fromLatin1(t.payload));
                 }
@@ -485,9 +489,11 @@ bool ShimadzuDriver::connectInstrument(QJsonObject* id, QString* error) {
         else if (t.type == Token::Nak) answered = true;
         else ackUnsolicited(t);
     }
-    if (!answered)
+    if (!answered) {
+        if (m_io->log()) m_io->log()->event({{"kind", "timeout"}, {"text", "no answer to the connection check"}});
         return fail("the instrument does not answer (is it on and connected? It does not answer for the first "
                     "seconds after power-on)");
+    }
     (*id)["model"] = displayName();
     (*id)["initialised_before"] = initialised;
     QByteArray a;

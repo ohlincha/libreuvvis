@@ -33,6 +33,11 @@ public:
     void data(const QString& dir, const QByteArray& bytes, bool dryRun = false);
     void note(const QString& text);
     void error(const QString& text);
+    // A troubleshooting entry (UI action, dialog, command, job, context…) written to the file only; "t" is added.
+    void event(QJsonObject o);
+    // Something the instrument should have answered and did not within its time: an error, flagged "timeout".
+    void timeout(const QString& text);
+    int fileHandle() const;   // the open file's descriptor (-1: none), for the crash handler
 
     QVector<TrafficEntry> since(qint64 afterSeq, int max = 1000) const;   // entries with seq > afterSeq
     QVector<TrafficEntry> tail(int n) const;
