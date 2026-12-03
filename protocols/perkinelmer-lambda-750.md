@@ -27,6 +27,8 @@ and skips late replies; untested on the instrument.
 - The sample compartment (photographed on Banshee, 2026-12-02) is one box with two cell holders one behind the other,
   each with its own pair of beam windows in the side walls: one holder for the sample, one for the blank/reference
   (double beam). There is no second sample compartment.
+- The lab calls the two holders **A** (nearer the front of the instrument) and **B** (the interior one). Which one
+  is in the sample beam and which in the reference beam is not yet measured (dye in A, empty B, then swapped).
 - All printable ASCII, measurement data included. Every message ends in LF (0x0A); **no CR** anywhere.
 
 ## 2. Identity (seen)
