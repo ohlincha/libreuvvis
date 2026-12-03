@@ -27,8 +27,11 @@ and skips late replies; untested on the instrument.
 - The sample compartment (photographed on Banshee, 2026-12-02) is one box with two cell holders one behind the other,
   each with its own pair of beam windows in the side walls: one holder for the sample, one for the blank/reference
   (double beam). There is no second sample compartment.
-- The lab calls the two holders **A** (nearer the front of the instrument) and **B** (the interior one). Which one
-  is in the sample beam and which in the reference beam is not yet measured (dye in A, empty B, then swapped).
+- The lab calls the two holders **A** (nearer the front of the instrument) and **B** (the interior one). A is in the sample beam,
+  **B in the reference beam** (Banshee 2026-12-03: dye in A gives a positive
+  band at 431 nm, dye in B the mirror image; blank with both holders empty).
+- With the vendor start-up block sent at connect (0.6.13+), the 511–557 nm step seen earlier is gone (largest
+  point-to-point jump 0.0035 A); the flat scan of 2026-12-02 (0.6.7) was taken with the compartment state unset.
 - All printable ASCII, measurement data included. Every message ends in LF (0x0A); **no CR** anywhere.
 
 ## 2. Identity (seen)
