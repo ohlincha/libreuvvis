@@ -139,7 +139,7 @@ Capabilities LambdaDriver::capabilities() const {
     c.step = true;
     c.slit = true;
     c.integration = true;
-    c.autoZero = true;
+    c.autoZero = false;          // done automatically before every scan (no separate button)
     c.autoZeroKind = "dark";
     c.baseline = true;
     c.baselineKind = "pc";
@@ -486,6 +486,10 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         return false;
     }
     constexpr int kEn = 90000;   // :EN blocks until the hardware has arrived (17 s seen for 1000 nm)
+    // The vendor program runs the 0 %T calibration before every scan, blank and sample alike (2026-12-03); so does this.
+    if (!set("REG:0TCAL:MOD MEASURE", 5000, error) || !set("REG:0TCAL:EN", kEn, error) ||
+        !set("REG:0TCAL:SAVE", 30000, error))
+        return false;
     if (std::isfinite(p.slitNm))
         for (const QString& l : slitLines(p.slitNm))
             if (!set(l.toLatin1(), l.endsWith(":EN") ? kEn : 5000, error)) return false;
@@ -593,6 +597,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     s.meta["end_nm"] = p.endNm;
     s.meta["step_nm"] = p.stepNm;
     if (std::isfinite(p.slitNm)) s.meta["slit_nm"] = p.slitNm;
+    s.meta["zeroed"] = true;   // 0 %T calibration at the start of the scan
     if (std::isfinite(p.integrationS)) s.meta["response_s"] = p.integrationS;
     if (low) s.meta["warning"] = QStringLiteral("%1 points at or below zero: no light or a saturated detector").arg(low);
     if (stopped) s.meta["stopped"] = true;
