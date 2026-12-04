@@ -234,11 +234,16 @@ private:
     QWidget* buildSingleWlPage();
     QWidget* buildSamplesBox();
     void refreshSamples(bool force = false);
+    void setSamplesOpen(bool open);
+    void updateSamplesToggle();
     QJsonObject blankRequest() const;   // New blank: read at the wavelength(s) in Single wavelength and Series readings
     QDoubleSpinBox *m_swNm = nullptr, *m_swSeconds = nullptr;
     QWidget* m_samplesBox = nullptr;
     SeriesPlot* m_samplesPlot = nullptr;
     QLabel* m_samplesTitle = nullptr;
+    QSplitter* m_samplesSplit = nullptr;
+    QWidget* m_samplesTableBox = nullptr;
+    QPushButton* m_samplesToggle = nullptr;
     QTableWidget* m_samplesTable = nullptr;
     QPushButton *m_samplesRepeat = nullptr, *m_samplesDelete = nullptr;
     QString m_samplesKey;
