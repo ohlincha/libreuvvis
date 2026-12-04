@@ -61,7 +61,7 @@ private slots:
         // seen from the vendor, but never sent by LibreUVVis: the tungsten lamp, other lamp forms, raw I2C, clock
         for (const char* no : {"REG:VISLA:EN", "REG:VISLA:STAT off", "REG:VISLA:STAT on", "REG:UVLA:STAT  off",
                                "REG:UVLA:STAT OFF", "REG:UVLA:STAT off\n", "REG:LAMP:DEP:WAV[2]  200.000000",
-                               "REG:LAMP:DEP:WAV[2]  150.0", "REG:LAMP:MOD manual", "REG:UVLA:STAT? STA",
+                               "REG:LAMP:DEP:WAV[2]  150.0", "REG:LAMP:MOD manual", "REG:UVLA:STAT? 1",
                                "SERV:UVLA:LIFET?", "SERV:IICB:DATA 36", "SYST:TIME:HOUR 9", "REG:LAMP:DEP:WAV[2]  500.000000",
                                "REG:LAMP:DEP:WAV[2] 319.200000",
                                "REG:MPLIER:GAIN 111", "REG:BEAM:MOD SB", "REG:MONO:IN",   // other values

@@ -73,6 +73,7 @@ bool checkLine(const QByteArray& line, QString* why) {
     static const QSet<QByteArray> exact = {
         "SYST:STOP", "SYST:STAT?", "SYST:ID?", "SYST:VERS?", "SERV:INST:SERN?", "DIAG:ACC:NAM?",
         "DIAG:MONO:POS?", "DIAG:SLIT:POS?", "DIAG:CBM:POS?", "DIAG:SAMP:POS?", "DIAG:IDLE:DATA?",
+        "REG:UVLA:STAT? STA", "REG:VISLA:STAT? STA",   // lamp state, read only (the vendor program at connect)
         "DIAG:0TCAL?", "DIAG:SLITCAL?", "DIAG:UVVISCAL?", "DIAG:NIRCAL?",
         "REG:SCAN:MODE MONO", "REG:SCAN:EN", "REG:SCAN:RUN", "REG:SCAN:DATA?", "REG:MONO:EN",
         "REG:0TCAL:MOD MEASURE", "REG:0TCAL:EN", "REG:0TCAL:SAVE",
@@ -509,6 +510,16 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
         m_sent[sub] = subsystemLines(sub, {}, {});
     for (const QString& sub : {QStringLiteral("LAMP"), QStringLiteral("GRAT")}) m_sent[sub] = subsystemLines(sub, {}, m_cfg);
     (*id)["setup"] = "start-up: double beam, PMT gain 30, attenuators 100 %, beam mask 100 %, front";
+    // the lamps' state, read as the vendor program does at connect (answers "on"/"off"; anything else: unknown)
+    for (const auto& [q, key] : {std::pair<const char*, const char*>{"REG:UVLA:STAT? STA", "d2_lamp"},
+                                 std::pair<const char*, const char*>{"REG:VISLA:STAT? STA", "wi_lamp"}}) {
+        QByteArray a;
+        QString e;
+        if (ask(q, &a, 3000, &e)) {
+            const QByteArray v = a.trimmed().toLower();
+            if (v == "on" || v == "off") (*id)[key] = QString::fromLatin1(v);
+        }
+    }
     return true;
 }
 
@@ -862,6 +873,7 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l.startsWith("REG:") && l.endsWith("? STA")) {
         const QByteArray key = l.left(l.size() - 5);
         if (m_staged.contains(key)) return answer(m_staged.value(key), 0.1);
+        if (key == "REG:UVLA:STAT" || key == "REG:VISLA:STAT") return answer("on", 0.1);   // both lamps on (seen)
         return answer("ERROR: -113, \"Undefined header\"", 0.1);   // simulator only
     }
     if (l == "SYST:STOP") {
