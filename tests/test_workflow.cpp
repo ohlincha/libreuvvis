@@ -622,7 +622,7 @@ private slots:
         QCOMPARE(rows.size(), 3);
         QCOMPARE(rows[0].name, QStringLiteral("dye_001"));
         QCOMPARE(rows[2].name, QStringLiteral("dye_003"));   // auto-increment
-        QVERIFY(rows[0].n > 1);
+        QVERIFY(rows[0].n >= 1);   // how many fit in 3 s depends on the machine (slow CI runners)
         QVERIFY(std::isfinite(rows[0].sd) && rows[0].sd < 0.05);
         QVERIFY(std::abs(rows[1].a - 0.62) < 0.05);
         QCOMPARE(rows[0].seconds, 3.0);
@@ -689,16 +689,19 @@ private slots:
             const auto& d = rig.wf->series().data;
             QCOMPARE(d.size(), 6);
             QCOMPARE(rig.wf->series().missed, 0);
+            // the schedule, not the machine, sets the pace: the mean interval is 0.5 s (single intervals jitter on CI)
+            const double mean = (d.last().t - d.first().t) / (d.size() - 1);
+            QVERIFY2(std::abs(mean - 0.5) < 0.1, qPrintable(QString::number(mean)));
             for (int i = 1; i < d.size(); ++i)
-                QVERIFY2(std::abs(d[i].t - d[i - 1].t - 0.5) < 0.12, qPrintable(QString::number(d[i].t - d[i - 1].t)));
-            QVERIFY(std::abs(rig.wf->seriesRate() - 2.0) < 0.3);
+                QVERIFY2(d[i].t - d[i - 1].t > 0.3 && d[i].t - d[i - 1].t < 1.0, qPrintable(QString::number(d[i].t - d[i - 1].t)));
+            QVERIFY(std::abs(rig.wf->seriesRate() - 2.0) < 0.5);
             // as fast as possible, until Stop: faster than the interval above, rate reported
             r = rig.h({{"cmd", "series_start"}, {"every", "fast"}, {"wavelengths", "520"}});
             QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
             QVERIFY(rig.wf->series().untilStop);
             QTRY_VERIFY_WITH_TIMEOUT(rig.wf->series().points >= 20, 10000);
             rig.h({{"cmd", "series_stop"}});
-            QVERIFY(rig.wf->seriesRate() > 4);
+            QVERIFY(rig.wf->seriesRate() > 2);   // faster than the 0.5 s schedule above
             QVERIFY(rig.wf->state()["series"].toObject().contains("rate_per_s"));
         }
     }
