@@ -951,6 +951,13 @@ QWidget* MainWindow::buildModePanel() {
         syncMethodBox();
     });
     head->addWidget(m_methodBox, 1);
+    auto* defaults = ghost("Default settings");   // the same as Defaults in the method list
+    defaults->setObjectName("defaultSettings");
+    defaults->setToolTip("Every setting to its default");
+    connect(defaults, &QPushButton::clicked, this, [this] {
+        loadMethod({{"cmd", "method_defaults"}});
+        syncMethodBox();
+    });
     auto* more = ghost("…");
     more->setToolTip("Load a method from a file, or save the current settings as a method");
     auto* moreMenu = new QMenu(more);
@@ -969,6 +976,7 @@ QWidget* MainWindow::buildModePanel() {
     hide->setToolTip("Hide the mode panel (F9)");
     head->addWidget(hide);
     v->addLayout(head);
+    v->addWidget(defaults);   // under the method box: next to it, the box would be too narrow to read
     v->addSpacing(2);
     m_modeList = new QVBoxLayout;
     m_modeList->setSpacing(2);
@@ -1859,15 +1867,20 @@ void MainWindow::fillLampMenu(QMenu* menu) {
     const QJsonObject idn = st["identity"].toObject();
     for (const QJsonValue& v : lamps) {
         const QString key = v.toObject()["key"].toString(), name = v.toObject()["label"].toString();
-        const bool isOn = idn[key].toString() == "on";
-        m.addAction(QStringLiteral("%1 is %2: switch %3").arg(name, isOn ? "on" : "off", isOn ? "off" : "on"), this,
-                    [this, key, name, isOn] {
-            if (isOn && QMessageBox::question(this, "Switch a lamp off",
-                    "Switch the " + name.left(1).toLower() + name.mid(1) +
-                        " off? Switched on again, it needs several minutes to stabilise.") != QMessageBox::Yes)
-                return;
-            run({{"cmd", "lamp"}, {"name", key}, {"on", !isOn}});
-        });
+        const QString now = idn[key].toString();   // "on", "off", or empty: not known (Lambda 750 until switched)
+        auto add = [&](bool on) {
+            const QString text = now.isEmpty() ? QStringLiteral("%1: switch %2").arg(name, on ? "on" : "off")
+                                               : QStringLiteral("%1 is %2: switch %3").arg(name, now, on ? "on" : "off");
+            m.addAction(text, this, [this, key, name, on] {
+                if (!on && QMessageBox::question(this, "Switch a lamp off",
+                        "Switch the " + name.left(1).toLower() + name.mid(1) +
+                            " off? Switched on again, it needs several minutes to stabilise.") != QMessageBox::Yes)
+                    return;
+                run({{"cmd", "lamp"}, {"name", key}, {"on", on}});
+            });
+        };
+        if (now != "on") add(true);
+        if (now != "off") add(false);
     }
 }
 
@@ -2204,13 +2217,15 @@ void MainWindow::refresh() {
                     : warm == "ready" ? QStringLiteral("ready") : QStringLiteral("…");
     if (connected && idn.contains("wi_lamp") && warm != "warming up")   // UV-2101PC: as reported at connect (Y, Z)
         lamps = QStringLiteral("visible %1 · UV %2").arg(idn["wi_lamp"].toString(), idn["d2_lamp"].toString());
+    else if (connected && idn.contains("d2_lamp") && warm != "warming up")   // Lambda 750: as last switched here
+        lamps = QStringLiteral("%1 · UV %2").arg(lamps, idn["d2_lamp"].toString());
     m_lampBox->setVisible(connected);
     m_blankLabel->setVisible(connected);
     m_lamps->setText(QStringLiteral("Lamps: <b style='color:%1'>%2</b>")
                          .arg(warm == "warming up" || d2off ? th.accentHover.name() : th.text.name(), lamps));
     m_lamps->setToolTip((w["detail"].toString().isEmpty() ? QStringLiteral("Visible = tungsten lamp, UV = deuterium lamp.")
                                                           : w["detail"].toString()) +
-                        (d2off ? QStringLiteral("\nThe UV lamp is off: little light below about 360 nm.") : QString()) +
+                        (d2off ? QStringLiteral("\nThe UV lamp is off: little light in the UV.") : QString()) +
                         QStringLiteral("\nClick to switch a lamp."));
     const QJsonObject b = wf["blank"].toObject();
     QString bt;

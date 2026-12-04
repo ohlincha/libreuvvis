@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreUVVis VERSION 0.6.27 LANGUAGES CXX)
+project(LibreUVVis VERSION 0.6.28 LANGUAGES CXX)
 
 # LibreUVVis: one program for the lab's UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC).
 # Layout:  src/core  library: drivers, simulators, traffic log, session, local API (Qt Core, SerialPort, Network)
@@ -69,13 +69,18 @@ if(LIBREUVVIS_TESTS)
   file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/test_*.cpp)
   foreach(src ${TEST_SOURCES})
     get_filename_component(name ${src} NAME_WE)
-    if(name STREQUAL "test_logging" AND NOT LIBREUVVIS_GUI)
-      continue()   # it drives the GUI's logging hook
+    if((name STREQUAL "test_logging" OR name STREQUAL "test_dialogs") AND NOT LIBREUVVIS_GUI)
+      continue()   # they drive GUI code
     endif()
     add_executable(${name} ${src})
     target_link_libraries(${name} PRIVATE libreuvvis_core Qt6::Test)
     if(name STREQUAL "test_logging")
       target_sources(${name} PRIVATE src/gui/uilog.cpp)
+      target_link_libraries(${name} PRIVATE Qt6::Widgets)
+    endif()
+    if(name STREQUAL "test_dialogs")
+      target_sources(${name} PRIVATE src/gui/dialogs.cpp src/gui/dialogs.h)
+      target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
       target_link_libraries(${name} PRIVATE Qt6::Widgets)
     endif()
     target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"

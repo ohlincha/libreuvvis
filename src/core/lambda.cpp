@@ -67,8 +67,9 @@ int pointCount(double start, double end, double step) {
 static constexpr double kMinNm = 175, kMaxNm = 3300;
 
 bool checkLine(const QByteArray& line, QString* why) {
-    // Sent by the vendor software exactly like this (recordings of 2026-11-29/30). Nothing that switches a lamp
-    // (REG:UVLA, REG:VISLA; REG:LAMP only as the changeover table below), nothing from SERV:IICB (raw I2C) and no clock setting.
+    // Sent by the vendor software exactly like this (recordings of 2026-11-29/30). The UV (deuterium) lamp on/off only
+    // as recorded (REG:UVLA, approved by the user 2026-12-04; only on the operator's command), never the tungsten lamp
+    // (REG:VISLA, not recorded); nothing from SERV:IICB (raw I2C) and no clock setting.
     static const QSet<QByteArray> exact = {
         "SYST:STOP", "SYST:STAT?", "SYST:ID?", "SYST:VERS?", "SERV:INST:SERN?", "DIAG:ACC:NAM?",
         "DIAG:MONO:POS?", "DIAG:SLIT:POS?", "DIAG:CBM:POS?", "DIAG:SAMP:POS?", "DIAG:IDLE:DATA?",
@@ -88,9 +89,12 @@ bool checkLine(const QByteArray& line, QString* why) {
         "REG:DET:DEP:NUM 2", "REG:DET:DEP:WAV[1]  3350.000000", "REG:DET:DEP:POS[1]  PBS",
         "REG:DET:DEP:WAV[2]  860.800000", "REG:DET:DEP:POS[2]  PMT",
         // lamp (source) and grating changeover tables, as the vendor program sends them at method load (2026-12-03);
-        // they set where each lamp lights the sample, not whether a lamp is on (no UVLA/VISLA command is ever sent)
+        // they set where each lamp lights the sample. With the UV lamp off, the change point is 150 (WAV[2] below)
         "REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000", "REG:LAMP:DEP:POS[1]  vis",
         "REG:LAMP:DEP:POS[2]  uv", "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN",
+        "REG:LAMP:DEP:WAV[2]  150.000000",
+        // the UV (deuterium) lamp off and on, as the vendor program sends them (2026-12-04)
+        "REG:UVLA:STAT off", "REG:UVLA:STAT on", "REG:UVLA:EN",
         "REG:GRAT:MOD auto", "REG:GRAT:DEP:NUM 2", "REG:GRAT:DEP:WAV[1]  3350.000000", "REG:GRAT:DEP:POS[1]  NIR",
         "REG:GRAT:DEP:WAV[2]  860.800000", "REG:GRAT:DEP:POS[2]  UVVIS", "REG:GRAT:EN",
         // the vendor program's settings, one at a time against the emulator (2026-12-04): ordinate E1/E2 (single
@@ -206,9 +210,10 @@ QStringList subsystemLines(const QString& sub, const ScanParams& p, const QJsonO
     if (sub == "DET")
         return {"REG:DET:MOD auto", "REG:DET:DEP:NUM 2", "REG:DET:DEP:WAV[1]  3350.000000", "REG:DET:DEP:POS[1]  PBS",
                 "REG:DET:DEP:WAV[2]  " + f6(n("detector_change_nm")), "REG:DET:DEP:POS[2]  PMT", "REG:DET:EN"};
-    if (sub == "LAMP")   // where each lamp lights the sample; never whether a lamp is on
+    if (sub == "LAMP")   // where each lamp lights the sample; with the UV lamp off (uv_lamp "off"), the change is at 150
         return {"REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000", "REG:LAMP:DEP:POS[1]  vis",
-                "REG:LAMP:DEP:WAV[2]  " + f6(n("lamp_change_nm")), "REG:LAMP:DEP:POS[2]  uv",
+                "REG:LAMP:DEP:WAV[2]  " + f6(c["uv_lamp"].toString() == "off" ? 150.0 : n("lamp_change_nm")),
+                "REG:LAMP:DEP:POS[2]  uv",
                 "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN"};
     if (sub == "BEAM")
         return {QStringLiteral("REG:BEAM:MOD ") + (p.ordinate == "E1" ? "SBS" : p.ordinate == "E2" ? "SBR" : "DB"),
@@ -277,6 +282,7 @@ Capabilities LambdaDriver::capabilities() const {
     c.defaultIntegration = 0.2;
     c.ordinates = {"A", "%T", "%R", "E1", "E2"};
     c.settings = settingsSchema();
+    c.lamps = QJsonArray{QJsonObject{{"key", "d2_lamp"}, {"label", "UV lamp (deuterium)"}}};   // the tungsten lamp: never
     c.notes = {
         "A scan measures the instrument's energy signal; measure the blank first, then samples are shown as "
         "A = log10(E_blank/E_sample) (or %T, %R = 100·E_sample/E_blank).",
@@ -284,7 +290,8 @@ Capabilities LambdaDriver::capabilities() const {
         "Slit and response on the scan settings are the UV/Vis ones; the NIR slit, NIR response, gains, change "
         "points, attenuators, beam mask and sample beam are under Advanced settings.",
         "Settings go to the instrument when a measurement starts; only those that changed are sent.",
-        "Lamps are never switched on or off.",
+        "The UV (deuterium) lamp is switched on or off only on the operator's command; the visible (tungsten) lamp "
+        "never.",
         "The instrument does not report detector saturation: values fall to about 0 or below, and the result is "
         "flagged.",
     };
@@ -295,7 +302,7 @@ QStringList LambdaDriver::connectPlan() const {
     return {"SYST:STAT? (status)", "SYST:ID?, SYST:VERS?, SERV:INST:SERN?, DIAG:ACC:NAM? (identity, read only)",
             "start-up setup: REG:DET/BEAM DB/MPLIER:GAIN 30/CBM 100/RBATT 100/SBATT 100/"
             "DET:DEP (PBS from 3350, PMT from 860.8)/PBS:GAIN 1/SAMP front, each with :EN",
-            "changeover tables: LAMP:DEP (lamp change, default 319.2 nm; no lamp on/off), GRAT:DEP (860.8 nm)",
+            "changeover tables: LAMP:DEP (lamp change, default 319.2 nm), GRAT:DEP (860.8 nm)",
             "then idle polling: SYST:STAT?, DIAG:MONO:POS?, DIAG:SLIT:POS?, DIAG:IDLE:DATA?"};
 }
 
@@ -350,6 +357,27 @@ QStringList LambdaDriver::scanPlan(const ScanParams& p) const {
 }
 
 bool LambdaDriver::checkCommand(const QByteArray& c, QString* why) const { return checkLine(c, why); }
+
+bool LambdaDriver::setLamp(const QString& key, bool on, QJsonObject* state, QString* error) {
+    // As the vendor program (2026-12-04): REG:UVLA:STAT off|on, REG:UVLA:EN, then the lamp table: with the UV lamp
+    // off its change point is 150 nm (the tungsten lamp everywhere), on again the set lamp change. No read-back is
+    // sent (REG:UVLA:STAT? is not on the list), so the state shown is the one last set here.
+    if (key != "d2_lamp") {
+        if (error) *error = "unknown lamp " + key;
+        return false;
+    }
+    pump();
+    m_sent.remove("LAMP");
+    if (!set(on ? "REG:UVLA:STAT on" : "REG:UVLA:STAT off", 5000, error) || !set("REG:UVLA:EN", 60000, error))
+        return false;
+    m_cfg["uv_lamp"] = on ? "on" : "off";
+    const QStringList lines = subsystemLines("LAMP", {}, m_cfg);
+    for (const QString& l : lines)
+        if (!set(l.toLatin1(), l.endsWith(":EN") ? 60000 : 5000, error)) return false;
+    m_sent["LAMP"] = lines;
+    (*state)["d2_lamp"] = on ? "on" : "off";
+    return true;
+}
 
 bool LambdaDriver::readLine(QByteArray* line, int timeoutMs) {
     QDeadlineTimer dl(timeoutMs);
@@ -424,6 +452,7 @@ bool LambdaDriver::set(const QByteArray& cmd, int timeoutMs, QString* error) {
 }
 
 bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
+    m_cfg.remove("uv_lamp");   // not known after a new connection: the normal lamp table goes out
     // whatever the instrument still had to say from before (an aborted job, a late OK) is not for us
     {
         QByteArray stale;
@@ -759,6 +788,7 @@ double LambdaSimulator::energyAt(double nm, bool withSample) const {
     // lamp and detector response: a broad hump, dying below about 260 nm (synthetic)
     double e = 0.22 * std::exp(-std::pow((nm - 700) / 500, 2)) * (1 - std::exp(-(nm - 240) / 25));
     if (nm < 240) e = 0;
+    if (m_staged.value("REG:UVLA:STAT") == "off" && nm < 330) e *= 0.03;   // the tungsten lamp alone (synthetic)
     if (withSample)
         e *= std::pow(10.0, -(sampleAmount() * 0.6 * std::exp(-0.5 * std::pow((nm - 520) / 30, 2)) +
                               0.25 * std::exp(-0.5 * std::pow((nm - 970) / 35, 2)) + 0.02));

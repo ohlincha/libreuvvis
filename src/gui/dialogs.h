@@ -38,6 +38,7 @@ class InstrumentSettingsDialog : public QDialog {
 public:
     InstrumentSettingsDialog(const QJsonArray& schema, const QJsonObject& sent, QWidget* parent = nullptr);
     QJsonObject values() const;
+    void restoreDefaults();   // every setting in the dialog to its default (the "Default settings" button)
 
 private:
     QJsonArray m_schema;

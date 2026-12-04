@@ -100,7 +100,7 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
     auto* v = new QVBoxLayout(this);
     v->setContentsMargins(24, 22, 24, 20);   // as the other dialogs
     v->setSpacing(12);
-    v->addWidget(muted(sent.isEmpty() ? "The values shown are the usual ones." : "As last set."));
+    v->addWidget(muted(sent.isEmpty() ? "Default settings." : "As last set."));
     // two columns when there are many, so the dialog fits a small screen
     auto* cols = new QHBoxLayout;
     cols->setSpacing(28);
@@ -139,9 +139,20 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
     v->addLayout(cols);
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     bb->button(QDialogButtonBox::Ok)->setProperty("primary", true);
+    auto* defaults = bb->addButton("Default settings", QDialogButtonBox::ResetRole);
+    defaults->setObjectName("defaultSettings");
+    connect(defaults, &QPushButton::clicked, this, &InstrumentSettingsDialog::restoreDefaults);
     connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
     v->addWidget(bb);
+}
+
+void InstrumentSettingsDialog::restoreDefaults() {
+    for (int i = 0; i < m_edits.size(); ++i) {
+        const QJsonValue def = m_schema[i].toObject()["default"];
+        if (auto* c = qobject_cast<QComboBox*>(m_edits[i])) c->setCurrentIndex(std::max(0, c->findData(def.toString())));
+        else if (auto* s = qobject_cast<QDoubleSpinBox*>(m_edits[i])) s->setValue(def.toDouble());
+    }
 }
 
 QJsonObject InstrumentSettingsDialog::values() const {

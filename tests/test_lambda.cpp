@@ -54,10 +54,14 @@ private slots:
                                "REG:0TCAL:MOD MEASURE", "DIAG:IDLE:DATA?", "SERV:INST:SERN?",
                                "REG:MPLIER:GAIN 30", "REG:BEAM:MOD DB", "REG:SBATT:POS 100",   // vendor start-up
                                "REG:LAMP:EN", "REG:LAMP:DEP:WAV[2]  319.200000", "REG:LAMP:DEP:WAV[2]  340.000000",
-                               "REG:GRAT:EN", "REG:DET:DEP:POS[2]  PMT"})   // changeover tables
+                               "REG:GRAT:EN", "REG:DET:DEP:POS[2]  PMT",   // changeover tables
+                               // the UV lamp off and on (approved 2026-12-04), the lamp table with the UV lamp off
+                               "REG:UVLA:STAT off", "REG:UVLA:STAT on", "REG:UVLA:EN", "REG:LAMP:DEP:WAV[2]  150.000000"})
             QVERIFY2(checkLine(ok, nullptr), ok);
-        // seen from the vendor, but never sent by LibreUVVis: lamp on/off, raw I2C, clock
-        for (const char* no : {"REG:UVLA:EN", "REG:VISLA:EN", "REG:LAMP:MOD manual", "REG:UVLA:STAT? STA",
+        // seen from the vendor, but never sent by LibreUVVis: the tungsten lamp, other lamp forms, raw I2C, clock
+        for (const char* no : {"REG:VISLA:EN", "REG:VISLA:STAT off", "REG:VISLA:STAT on", "REG:UVLA:STAT  off",
+                               "REG:UVLA:STAT OFF", "REG:UVLA:STAT off\n", "REG:LAMP:DEP:WAV[2]  200.000000",
+                               "REG:LAMP:DEP:WAV[2]  150.0", "REG:LAMP:MOD manual", "REG:UVLA:STAT? STA",
                                "SERV:UVLA:LIFET?", "SERV:IICB:DATA 36", "SYST:TIME:HOUR 9", "REG:LAMP:DEP:WAV[2]  500.000000",
                                "REG:LAMP:DEP:WAV[2] 319.200000",
                                "REG:MPLIER:GAIN 111", "REG:BEAM:MOD SB", "REG:MONO:IN",   // other values
@@ -112,13 +116,60 @@ private slots:
                                "REG:DET:DEP:WAV[2]  650.000000", "REG:MPLIER:GAIN 100", "REG:MPLIER:GAIN 0",
                                "REG:PBS:GAIN 11", "REG:PBS:GAIN 1.5", "REG:CBM:POS 101", "REG:SBATT:POS 50",
                                "REG:RBATT:POS 5", "REG:SAMP:POS back", "REG:AVER:DEP:TIME[1]  11.000000",
-                               "REG:SLIT:DEP:POS[1]  0.100000", "REG:UVLA:STAT off", "REG:SBATT:MOD auto"})
+                               "REG:SLIT:DEP:POS[1]  0.100000", "REG:VISLA:STAT off", "REG:SBATT:MOD auto"})
             QVERIFY2(!checkLine(no, nullptr), no);
         // and the driver refuses them before anything is sent
         LambdaDriver d;
         QString e;
         QVERIFY(!d.applySettings({{"lamp_change_nm", 360.0}}, nullptr, &e));
         QVERIFY(d.applySettings(other, nullptr, &e));
+    }
+
+    void uvLampOffAndOn() {   // exactly the lines the vendor program sent (2026-12-04)
+        TrafficLog log;
+        auto simu = std::make_unique<LambdaSimulator>();
+        simu->setTimeScale(0.01);
+        LambdaSimulator* sim = simu.get();
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        LambdaDriver d;
+        d.setTransport(&io);
+        QJsonObject id, st;
+        QString e;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        QCOMPARE(d.capabilities().lamps.size(), 1);   // the UV lamp only
+        QCOMPARE(d.capabilities().lamps[0].toObject()["key"].toString(), QStringLiteral("d2_lamp"));
+        QVERIFY(!d.setLamp("wi_lamp", false, &st, &e));
+        QVERIFY(d.applySettings({{"lamp_change_nm", 330.0}}, nullptr, &e));
+        int mark = int(sim->received().size());
+        QVERIFY2(d.setLamp("d2_lamp", false, &st, &e), qPrintable(e));
+        QCOMPARE(st["d2_lamp"].toString(), QStringLiteral("off"));
+        QCOMPARE(QString::fromLatin1(sim->received().mid(mark)),
+                 QStringLiteral("REG:UVLA:STAT off\nREG:UVLA:EN\nREG:LAMP:MOD auto\nREG:LAMP:DEP:NUM 3\n"
+                                "REG:LAMP:DEP:WAV[1]  3350.000000\nREG:LAMP:DEP:POS[1]  vis\n"
+                                "REG:LAMP:DEP:WAV[2]  150.000000\nREG:LAMP:DEP:POS[2]  uv\n"
+                                "REG:LAMP:DEP:WAV[3]  150.000000\nREG:LAMP:DEP:POS[3]  vis\nREG:LAMP:EN\n"));
+        // a scan afterwards keeps the lamp table as it is (not the normal one again)
+        ScanParams p;
+        p.startNm = 400;
+        p.endNm = 395;
+        p.stepNm = 1;
+        p.slitNm = 2;
+        p.integrationS = 0.2;
+        Spectrum s;
+        std::atomic_bool go{false};
+        mark = int(sim->received().size());
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));
+        QVERIFY(!sim->received().mid(mark).contains("REG:LAMP"));
+        mark = int(sim->received().size());
+        QVERIFY2(d.setLamp("d2_lamp", true, &st, &e), qPrintable(e));
+        QCOMPARE(st["d2_lamp"].toString(), QStringLiteral("on"));
+        QCOMPARE(QString::fromLatin1(sim->received().mid(mark)),
+                 QStringLiteral("REG:UVLA:STAT on\nREG:UVLA:EN\nREG:LAMP:MOD auto\nREG:LAMP:DEP:NUM 3\n"
+                                "REG:LAMP:DEP:WAV[1]  3350.000000\nREG:LAMP:DEP:POS[1]  vis\n"
+                                "REG:LAMP:DEP:WAV[2]  330.000000\nREG:LAMP:DEP:POS[2]  uv\n"
+                                "REG:LAMP:DEP:WAV[3]  150.000000\nREG:LAMP:DEP:POS[3]  vis\nREG:LAMP:EN\n"));
     }
 
     void onlyChangedSubsystemsSent() {   // as the vendor program at Start: only what changed, a changed table whole
@@ -303,7 +354,7 @@ private slots:
 
         // refused: nothing reaches the instrument
         const QByteArray before = sim->received();
-        QVERIFY(!d.set("REG:UVLA:EN", 1000, &e));
+        QVERIFY(!d.set("REG:VISLA:EN", 1000, &e));
         QVERIFY(e.contains("refused"));
         ScanParams bad = p;
         bad.stepNm = 0.7;
