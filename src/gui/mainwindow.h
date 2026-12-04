@@ -154,6 +154,7 @@ private:
     QAction* m_autoZeroAct = nullptr;
     QDoubleSpinBox *m_start = nullptr, *m_end = nullptr, *m_step = nullptr, *m_slit = nullptr, *m_resp = nullptr;
     QComboBox *m_speed = nullptr, *m_stepBox = nullptr, *m_slitBox = nullptr, *m_avgBox = nullptr;
+    QComboBox* m_ordinate = nullptr;   // A, %T, %R, E1, E2 (instruments that offer them)
     QLabel* m_estimate = nullptr;
     QLabel* m_scanHead = nullptr;
     class QFormLayout* m_form = nullptr;

@@ -236,7 +236,8 @@ QJsonObject Session::commandHelp() {
         {"initialise", "UV-2101PC Photometer On (12-step self-test, about 4.5 min), only when the operator asks: "
                        "connects again and runs it; progress in state.initialise"},
         {"disconnect", "close the port"},
-        {"set", "start= end= step= slit= integration= speed=  (nm, nm, nm, nm, s, fast|medium|slow|very slow; null = the instrument's default)"},
+        {"set", "start= end= step= slit= integration= speed= ordinate=  (nm, nm, nm, nm, s, fast|medium|slow|very slow, "
+                "A|%T|%R|E1|E2; null = the instrument's default)"},
         {"scan", "measure with the parameters (a job; Lambda: shown as A when a background exists)"},
         {"baseline", "UV-2101PC: the instrument's baseline (M); Lambda: a background scan kept here (a job)"},
         {"autozero", "auto zero (UV-2101PC X; Lambda 0%T calibration) (a job)"},
@@ -631,6 +632,9 @@ QJsonObject Session::cmdSet(const QJsonObject& r) {
         const Capabilities c = d->capabilities();
         fillDefaults(&p, c);   // null = the instrument's default, never "leave as it is"
         if (!d->validate(p, &e)) return err(e);
+        if (!p.ordinate.isEmpty() && !c.ordinates.contains(p.ordinate))
+            return err(c.ordinates.isEmpty() ? QStringLiteral("ordinate: absorbance only on this instrument")
+                                             : "ordinate: one of " + c.ordinates.join(", "));
         QJsonArray ignored;
         if (!c.step && std::isfinite(p.stepNm) && r.contains("step")) ignored.append("step");
         if (!c.slit && std::isfinite(p.slitNm)) ignored.append("slit");
@@ -674,7 +678,8 @@ QJsonObject Session::cmdInstrumentSettings(const QJsonObject& r) {
             const double x = it.value().isString() ? it.value().toString().toDouble() : it.value().toDouble(NAN);
             if (!std::isfinite(x) || x < def["min"].toDouble() || x > def["max"].toDouble())
                 return err(QStringLiteral("%1: %2 to %3").arg(it.key()).arg(def["min"].toDouble()).arg(def["max"].toDouble()));
-            values[it.key()] = std::round(x * 10) / 10;
+            const double f = std::pow(10.0, def["decimals"].toInt(1));
+            values[it.key()] = std::round(x * f) / f;
         }
     }
     if (values.isEmpty()) {
@@ -793,7 +798,9 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
             }
             s.title = title.isEmpty() ? QStringLiteral("scan ") + s.time.toString("yyyy-MM-dd HH:mm:ss") : title;
             QMutexLocker l(&m_mutex);
-            if (s.ordinate == kRaw && !m_background.isEmpty()) {
+            if (p.ordinate == "E1" || p.ordinate == "E2") {   // single beam: the energy itself, no blank
+                s.meta["energy"] = p.ordinate;
+            } else if (s.ordinate == kRaw && !m_background.isEmpty()) {
                 Spectrum a;
                 QString e2;
                 if (absorbanceFromRatio(m_background, s, &a, &e2)) {

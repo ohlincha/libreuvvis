@@ -188,6 +188,59 @@ private slots:
         QVERIFY(wf.currentFolder().contains("/chen-wei/"));
     }
 
+    void methodRoundTripLambda() {   // the Lambda 750's ordinate and every instrument setting in a method
+        QTemporaryDir dir;
+        Session session;
+        session.setSimTimeScale(0.005);
+        session.setPollInterval(0);
+        Workflow wf(&session, dir.filePath("settings.ini"), dir.filePath("data"));
+        wf.setTickInterval(0);
+        wf.setUser("Anna Berg", "anna-berg");
+        session.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}});
+        QVERIFY(session.waitIdle(60000));
+        auto h = [&](const QJsonObject& r) {
+            const QJsonObject o = session.handle(r);
+            session.waitIdle(30000);
+            return o;
+        };
+        auto sent = [&](const char* k) { return session.state()["instrument_settings"].toObject()[k]; };
+        const QJsonObject other{{"cmd", "instrument"}, {"sample_beam", "rear"}, {"sample_attenuator", "1"},
+                                {"reference_attenuator", "10"}, {"beam_mask_pct", 50}, {"nir_slit", "fixed"},
+                                {"nir_slit_nm", 5.0}, {"nir_response_s", 0.48}, {"pmt_gain", 50}, {"nir_gain", 3},
+                                {"grating_change_nm", 850.0}, {"detector_change_nm", 840.0},
+                                {"lamp_change_nm", 340.0}, {"filters", "table"}};
+        QJsonObject r = h({{"cmd", "set"}, {"start", 700}, {"end", 300}, {"ordinate", "E2"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        r = h(other);
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(sent("nir_response_s").toDouble(), 0.48);   // two decimals kept
+        r = h({{"cmd", "method_save"}, {"name", "NIR energy"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        const QString path = r["path"].toString();
+        r = h({{"cmd", "method_defaults"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        session.waitIdle(30000);
+        QVERIFY(session.params().ordinate.isEmpty());
+        QCOMPARE(sent("sample_beam").toString(), QStringLiteral("front"));
+        QCOMPARE(sent("grating_change_nm").toDouble(), 860.8);
+        QCOMPARE(sent("filters").toString(), QStringLiteral("default"));
+        r = h({{"cmd", "method_load"}, {"path", path}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        session.waitIdle(30000);
+        const QString ord = session.params().ordinate;
+        const QJsonObject now = session.state()["instrument_settings"].toObject();
+        QStringList wrong;
+        for (auto it = other.begin(); it != other.end(); ++it)
+            if (it.key() != "cmd" && now[it.key()] != it.value())
+                wrong << it.key() + "=" + QJsonDocument(QJsonArray{now[it.key()]}).toJson(QJsonDocument::Compact);
+        const bool refused = !h({{"cmd", "set"}, {"ordinate", "E3"}})["ok"].toBool();
+        session.handle({{"cmd", "disconnect"}});
+        session.waitIdle(10000);
+        QCOMPARE(ord, QStringLiteral("E2"));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(", ")));
+        QVERIFY(refused);
+    }
+
     void methodRoundTrip() {   // save, change, Defaults, load: scan parameters, an instrument setting, a mode's set-up
         QTemporaryDir dir;
         Session session;

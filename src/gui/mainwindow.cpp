@@ -506,7 +506,7 @@ QWidget* MainWindow::buildPanel() {
     m_end = spin(175, 3300, 400, 1, "");
     m_step = spin(0.01, 5, 1, 2, " nm");
     m_slit = spin(0.05, 5, 2, 2, " nm");
-    m_resp = spin(0.04, 5, 0.2, 2, " s");
+    m_resp = spin(0.04, 10, 0.2, 2, " s");
     m_start->setToolTip("The scan runs from the first wavelength down to the second.");
     m_end->setToolTip("The scan runs from the first wavelength down to the second.");
     m_step->setToolTip("Distance between two data points. Smaller steps take longer.");
@@ -589,6 +589,27 @@ QWidget* MainWindow::buildPanel() {
     avgL->addWidget(m_resp);
     m_resp->setVisible(false);
     form->addRow(label("Speed", "muted"), avgW);   // the same row name on every instrument
+    m_ordinate = new QComboBox;
+    m_ordinate->addItem("A (absorbance)", "A");
+    m_ordinate->addItem("%T (transmittance)", "%T");
+    m_ordinate->addItem("%R (reflectance)", "%R");
+    m_ordinate->addItem("E1 (sample beam energy)", "E1");
+    m_ordinate->addItem("E2 (reference beam energy)", "E2");
+    m_ordinate->setToolTip("A, %T and %R are measured against the blank. E1 and E2 measure one beam alone, without a blank.");
+    connect(m_ordinate, QOverload<int>::of(&QComboBox::activated), this, [this] {
+        const QString o = m_ordinate->currentData().toString();
+        if (o == "A" || o == "%T" || o == "%R") {   // the result shown as chosen
+            const bool t = o != "A";
+            m_unitT->setText(o == "%R" ? "%R" : "%T");
+            m_plot->setPercentLabel(o == "%R" ? "%R" : "%T");
+            m_unitA->setChecked(!t);
+            m_unitT->setChecked(t);
+            m_plot->setPercentT(t);
+            m_wf->settings().setValue("gui/percent_t", t);
+        }
+        applyCustomParams();
+    });
+    form->addRow(label("Ordinate", "muted"), m_ordinate);
     m_estimate = label("", "muted");
     m_estimate->setWordWrap(true);
     m_estimate->setToolTip("Estimated scan time for these settings.");
@@ -2084,6 +2105,7 @@ void MainWindow::applyCustomParams() {
         r["slit"] = m_slitBox->isVisible() ? m_slitBox->currentData().toDouble() : m_slit->value();
     if (m_avgBox->isVisibleTo(this)) r["integration"] = m_avgBox->currentData().toDouble() > 0 ? m_avgBox->currentData().toDouble() : m_resp->value();
     if (m_speed->isVisible()) r["speed"] = m_speed->currentData().toString();
+    if (m_ordinate->isVisibleTo(this)) r["ordinate"] = m_ordinate->currentData().toString();
     run(r);
 }
 
@@ -2333,6 +2355,14 @@ void MainWindow::refresh() {
         m_slit->setVisible(!slitList);
         m_form->setRowVisible(m_speed, m_speed->count() > 0);
         m_form->setRowVisible(m_resp->parentWidget(), caps["integration"].toBool());
+        m_form->setRowVisible(m_ordinate, !caps["ordinates"].toArray().isEmpty());
+    }
+    if (!m_ordinate->hasFocus()) {
+        const QSignalBlocker bl(m_ordinate);
+        const QString o = par["ordinate"].isString() ? par["ordinate"].toString() : QStringLiteral("A");
+        m_ordinate->setCurrentIndex(std::max(0, m_ordinate->findData(o)));
+        m_unitT->setText(o == "%R" ? "%R" : "%T");
+        m_plot->setPercentLabel(o == "%R" ? "%R" : "%T");
     }
     auto pick = [](QComboBox* b, const QJsonValue& v) {
         if (b->hasFocus() || b->count() == 0) return;
@@ -2592,7 +2622,9 @@ void MainWindow::onSpectrum() {
     if (s.isEmpty()) return;
     // The Lambda streams raw energy (lamp × grating × detector): with a blank, show A point by point, as the result
     // will be. The raw curve looks like a spectrum but is not the sample's (Banshee, 2026-12-02).
-    if (s.ordinate == kRaw) {
+    const QString ord = m_session.params().ordinate;
+    if (ord == "E1" || ord == "E2") s.meta["energy"] = ord;   // single beam: the energy is the result
+    else if (s.ordinate == kRaw) {
         const Spectrum bg = m_session.background();
         bool ok = bg.size() >= s.size();
         for (int i = 0; ok && i < s.size(); ++i) ok = std::abs(bg.x[i] - s.x[i]) < 1e-6;
@@ -2780,7 +2812,8 @@ void MainWindow::onActivity() {
                 double y = s.y[i];
                 QString unit = s.ordinate;
                 const Spectrum bg = m_session.background();
-                if (s.ordinate == kRaw && job == "scan" && bg.size() > i && std::abs(bg.x[i] - s.x[i]) < 1e-6 && y > 0 && bg.y[i] > 0) {
+                const QString ord = m_session.params().ordinate;
+                if (s.ordinate == kRaw && job == "scan" && ord != "E1" && ord != "E2" && bg.size() > i && std::abs(bg.x[i] - s.x[i]) < 1e-6 && y > 0 && bg.y[i] > 0) {
                     y = std::log10(bg.y[i] / y);   // the Lambda: A from the blank, as the result will be
                     unit = kAbs;
                 }

@@ -64,11 +64,13 @@ QJsonObject BlankInfo::toJson(const QDateTime& now) const {
 
 QString blankStaleReason(const BlankInfo& b, const QString& instrument, const ScanParams& p, const QDateTime& now,
                          int maxAgeMin) {
+    if (p.ordinate == "E1" || p.ordinate == "E2") return {};   // single beam energy: no blank
     if (!b.valid) return QStringLiteral("no blank yet");
     if (b.instrument != instrument) return QStringLiteral("the blank was on another instrument");
     if (!same(b.params.startNm, p.startNm) || !same(b.params.endNm, p.endNm)) return QStringLiteral("the range changed");
     if (!same(b.params.stepNm, p.stepNm) || !same(b.params.slitNm, p.slitNm) ||
-        !same(b.params.integrationS, p.integrationS) || b.params.speed != p.speed)
+        !same(b.params.integrationS, p.integrationS) || b.params.speed != p.speed ||
+        b.params.ordinate == "E1" || b.params.ordinate == "E2")
         return QStringLiteral("the settings changed");
     if (maxAgeMin > 0 && b.time.secsTo(now) > qint64(maxAgeMin) * 60)
         return QStringLiteral("the blank is older than %1 min").arg(maxAgeMin);
@@ -1670,7 +1672,7 @@ bool Workflow::applyMethodSettings(const QJsonObject& s, QString* error) {
     }
     // scan parameters: the defaults (null = the instrument's default), then the method's
     QJsonObject set{{"cmd", "set"}, {"start", 800}, {"end", 400}, {"step", QJsonValue()}, {"slit", QJsonValue()},
-                    {"integration", QJsonValue()}, {"speed", QJsonValue()}};
+                    {"integration", QJsonValue()}, {"speed", QJsonValue()}, {"ordinate", QJsonValue()}};
     const QJsonObject p = s["params"].toObject();
     for (auto it = p.begin(); it != p.end(); ++it) set[it.key()] = it.value();
     QJsonObject r = m_session->handle(set);
