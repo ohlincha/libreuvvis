@@ -164,3 +164,14 @@ QPushButton[modeIcon="true"] { padding: 0; border: 0; border-left: 3px solid tra
 QPushButton[modeIcon="true"]:hover { color: {{text}}; }
 QPushButton[modeIcon="true"]:checked { background: {{accentSoft}}; border-left: 3px solid {{accent}}; color: {{text}}; }
 QPushButton[modeIcon="true"]:focus { border: 1px solid {{accent}}; border-left: 3px solid {{accent}}; }
+
+/* users: the sign-in page, the user chip, the usage log (as in LibreIR) */
+QWidget#loginPage { background: {{bg}}; }
+QLabel#loginTitle { font-size: 28px; font-weight: 600; }
+QLineEdit#userSearch { min-height: 46px; font-size: 16px; }
+QListWidget#userList { background: {{panel}}; border: 1px solid {{border}}; border-radius: 10px; outline: 0; padding: 1px; }
+QPushButton#start { min-height: 50px; font-size: 16px; }
+QPushButton#userChip { min-height: 38px; max-height: 38px; padding: 0 14px; border-radius: 10px; background: {{panel2}};
+                       border: 1px solid {{border2}}; font-size: 15px; font-weight: 600; }
+QPushButton#userChip:hover { border-color: {{accent}}; color: {{text}}; }
+QDialog#usageWindow QTableWidget { font-size: 14px; }

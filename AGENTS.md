@@ -101,7 +101,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 ## Measuring (the workflow the operator uses)
 
 These are what the GUI's buttons send; an agent can use them too (on the operator's session, they show up on screen).
-Every measurement is autosaved to `<data root>/<yyyy-mm-dd>/<operator>/<name>_NNN.csv` (+ `.jdx`, `.json` sidecar) and
+Every measurement is autosaved to `<data root>/<user>/<yyyy-mm-dd>/<name>_NNN.csv` (+ `.jdx`, `.json` sidecar) and
 appended to that folder's `log.csv`. Two-word commands can be typed as two words (`series start`) or with `_`.
 
 ```
@@ -134,7 +134,10 @@ LibreUVVisCLI --remote workflow                        # all of it: blank (age, 
 | `export_day` | `date`, `operator` | writes `<date>_all_spectra.csv` in the folder |
 | `operator_set` / `operators` | `name` | a new name is added to the list |
 | `preset_set` / `presets` | `name`, `start`, `end`, `step` | `sphere` (%R) is refused: not recorded yet |
-| `settings` | `data_root`, `blank_max_age_min`, `autozero_each`, `nickname_lambda750`, `nickname_uv2101pc`, `operators` | |
+| `settings` | `data_root`, `blank_max_age_min`, `autozero_each`, `nickname_lambda750`, `nickname_uv2101pc`, `operators`, `sign_in`, `auto_signout_min` | `sign_in`: the sign-in page and usage log (GUI) |
+| `methods` | | `mine`, `shared`, `dir`, `shared_dir`, `loaded` |
+| `method_save` | `name`, `note`, `shared` or `path`, `replace` | every setting as JSON |
+| `method_load` / `method_defaults` | `path` or `name` | settings missing from the file take their default; instrument settings go out when connected and idle |
 | `reconnect` | | connects as last time; a real port only if the operator approved it in this session |
 
 Don't `continue` a prompt on your own: it means "the operator has put the cuvette in". Ask them, or let them press

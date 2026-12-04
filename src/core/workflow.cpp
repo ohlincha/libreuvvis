@@ -1,5 +1,7 @@
 #include "core/workflow.h"
 
+#include "core/methods.h"
+
 #include "core/applog.h"
 
 #include <QDir>
@@ -252,6 +254,25 @@ void WorkflowSettings::setOperators(const QStringList& names) {
     put("operators/names", v);
 }
 
+bool WorkflowSettings::signInEnabled() const { return m_s->value("users/sign_in", true).toBool(); }
+void WorkflowSettings::setSignInEnabled(bool on) { put("users/sign_in", on); }
+int WorkflowSettings::autoSignOutMin() const { return std::max(0, m_s->value("users/auto_signout_min", 15).toInt()); }
+void WorkflowSettings::setAutoSignOutMin(int m) { put("users/auto_signout_min", std::max(0, m)); }
+
+void WorkflowSettings::remove(const QString& key) {
+    if (!m_s->contains(key)) return;
+    const QVariant old = m_s->value(key);
+    m_s->remove(key);
+    AppLog::instance().write("setting", {{"key", key}, {"old", QJsonValue::fromVariant(old)}, {"new", QJsonValue()}});
+}
+
+QStringList WorkflowSettings::keys(const QString& group) const {
+    QStringList v;
+    for (const QString& k : m_s->allKeys())
+        if (k.startsWith(group + "/")) v << k;
+    return v;
+}
+
 QString WorkflowSettings::currentOperator() const {
     const QString c = m_s->value("operators/current").toString();
     return c.isEmpty() ? operators().first() : c;
@@ -287,7 +308,7 @@ QJsonObject WorkflowSettings::toJson() const {
     return {{"file", file()}, {"operators", QJsonArray::fromStringList(operators())},
             {"operator", currentOperator()}, {"nicknames", nick}, {"data_root", dataRoot()},
             {"blank_max_age_min", blankMaxAgeMin()}, {"autozero_each", autoZeroEach()},
-            {"blank_name", lastBlankName()}};
+            {"blank_name", lastBlankName()}, {"sign_in", signInEnabled()}, {"auto_signout_min", autoSignOutMin()}};
 }
 
 // ======================================================================= workflow
@@ -488,6 +509,7 @@ bool Workflow::handle(const QJsonObject& r, QJsonObject* out) {
     else if (cmd == "operators") *out = ok({{"operators", QJsonArray::fromStringList(m_settings.operators())},
                                             {"operator", m_settings.currentOperator()}});
     else if (cmd == "preset_set" || cmd == "preset") *out = cmdPreset(r);
+    else if (cmd == "methods" || cmd == "method_save" || cmd == "method_load" || cmd == "method_defaults") *out = cmdMethod(cmd, r);
     else if (cmd == "presets") {
         QJsonArray a;
         for (const Preset& p : rangePresets()) a.append(p.toJson());
@@ -557,6 +579,8 @@ void Workflow::onJobFinished(const QString& job, bool r, const QString& e) {
             emit changed();
         }
     }
+    if (job == "connect" && r && !m_pendingInst.isEmpty())
+        QTimer::singleShot(0, this, [this] { sendPendingInstrumentSettings(); });
     if (!m_procActive || m_expectJob.isEmpty() || job != m_expectJob) return;
     m_expectJob.clear();
     if (!r) {
@@ -1363,6 +1387,7 @@ void Workflow::tryReconnect(std::function<void(bool)> after) {
 }
 
 void Workflow::tick() {
+    sendPendingInstrumentSettings();
     Series& s = m_series;
     if (!s.running || m_procActive || m_session->isBusy()) return;
     const QDateTime t = now();
@@ -1562,6 +1587,8 @@ QJsonObject Workflow::cmdSettings(const QJsonObject& r) {
     }
     if (r.contains("blank_max_age_min")) m_settings.setBlankMaxAgeMin(r["blank_max_age_min"].toInt());
     if (r.contains("autozero_each")) m_settings.setAutoZeroEach(r["autozero_each"].toBool());
+    if (r.contains("sign_in")) m_settings.setSignInEnabled(r["sign_in"].toBool());
+    if (r.contains("auto_signout_min")) m_settings.setAutoSignOutMin(r["auto_signout_min"].toInt());
     if (r["operators"].isArray()) {
         QStringList v;
         for (const QJsonValue& x : r["operators"].toArray()) v << x.toString();
@@ -1595,6 +1622,136 @@ QJsonObject Workflow::cmdExportDay(const QJsonObject& r) {
     int cols = 0;
     if (!m_store.exportDay(d, op, &path, &cols, &e)) return err(e);
     return ok({{"path", path}, {"spectra", cols}});
+}
+
+}  // namespace uvvis
+
+namespace uvvis {
+
+// ======================================================================= methods
+
+// the modes' set-up (gui/...): everything except the program's own state (window, theme, ports, last choices)
+static bool isModeKey(const QString& key) {
+    static const QStringList own = {"gui/theme", "gui/approved_ports", "gui/last_instrument", "gui/last_choice",
+                                    "gui/last_port", "gui/mode_panel_hidden", "gui/traffic_log"};
+    return key.startsWith("gui/") && !own.contains(key);
+}
+
+QString Workflow::methodsDir() const {
+    const QString op = m_settings.currentOperator();
+    if (m_settings.signInEnabled()) return m_store.userFolder(op) + "/methods";
+    return m_store.root() + "/methods-" + operatorFolderName(op);
+}
+
+QString Workflow::sharedMethodsDir() const { return m_store.root() + "/methods"; }
+
+QJsonObject Workflow::methodSettings() const {
+    const QJsonObject st = m_session->state();
+    QString k = m_session->kind();
+    if (k.isEmpty()) k = m_settings.value("gui/last_instrument", "lambda750").toString();
+    QJsonObject inst;   // every instrument setting: as loaded, else as sent, else the default
+    if (auto d = makeDriver(k)) {
+        const QJsonObject sent = st["instrument_settings"].toObject();
+        for (const QJsonValue& v : d->capabilities().settings) {
+            const QString key = v.toObject()["key"].toString();
+            inst[key] = m_pendingInst.contains(key) ? m_pendingInst[key] : sent.contains(key) ? sent[key] : v.toObject()["default"];
+        }
+    }
+    QJsonObject mode;
+    for (const QString& key : m_settings.keys("gui"))
+        if (isModeKey(key)) mode[key.mid(4)] = QJsonValue::fromVariant(m_settings.value(key));
+    return {{"instrument", k}, {"params", m_session->params().toJson()}, {"instrument_settings", inst}, {"mode", mode}};
+}
+
+bool Workflow::applyMethodSettings(const QJsonObject& s, QString* error) {
+    if (m_procActive || m_session->isBusy()) {
+        if (error) *error = "busy" + (m_procName.isEmpty() ? QString() : " with " + m_procName);
+        return false;
+    }
+    // scan parameters: the defaults (null = the instrument's default), then the method's
+    QJsonObject set{{"cmd", "set"}, {"start", 800}, {"end", 400}, {"step", QJsonValue()}, {"slit", QJsonValue()},
+                    {"integration", QJsonValue()}, {"speed", QJsonValue()}};
+    const QJsonObject p = s["params"].toObject();
+    for (auto it = p.begin(); it != p.end(); ++it) set[it.key()] = it.value();
+    QJsonObject r = m_session->handle(set);
+    if (!r["ok"].toBool()) {
+        if (error) *error = r["error"].toString();
+        return false;
+    }
+    // instrument settings: the defaults, then the method's; only those that differ from what was sent go out (a
+    // default is not forced on an instrument this session has not set)
+    m_pendingInst = {};
+    if (auto d = makeDriver(m_session->kind().isEmpty() ? s["instrument"].toString() : m_session->kind())) {
+        const QJsonObject sent = m_session->state()["instrument_settings"].toObject();
+        const QJsonObject want = s["instrument_settings"].toObject();
+        for (const QJsonValue& v : d->capabilities().settings) {
+            const QString key = v.toObject()["key"].toString();
+            const QJsonValue def = v.toObject()["default"];
+            const QJsonValue x = want.contains(key) ? want[key] : def;
+            if (sent.contains(key) ? sent[key] != x : x != def) m_pendingInst[key] = x;
+        }
+    }
+    // the modes' set-up: as new, then the method's
+    const QJsonObject mode = s["mode"].toObject();
+    for (const QString& key : m_settings.keys("gui"))
+        if (isModeKey(key) && !mode.contains(key.mid(4))) m_settings.remove(key);
+    for (auto it = mode.begin(); it != mode.end(); ++it) m_settings.setValue("gui/" + it.key(), it.value().toVariant());
+    sendPendingInstrumentSettings();
+    emit changed();
+    return true;
+}
+
+void Workflow::sendPendingInstrumentSettings() {
+    if (m_pendingInst.isEmpty() || !m_session->isConnected() || m_session->isActive()) return;
+    QJsonObject r = m_pendingInst;
+    r["cmd"] = "instrument";
+    m_pendingInst = {};
+    const QJsonObject out = m_session->handle(r);
+    if (!out["ok"].toBool()) m_session->log()->note("method: instrument settings not sent: " + out["error"].toString());
+}
+
+QJsonObject Workflow::cmdMethod(const QString& cmd, const QJsonObject& r) {
+    auto list = [](const QVector<Method>& v) {
+        QJsonArray a;
+        for (const Method& m : v) a.append(QJsonObject{{"name", m.name}, {"note", m.note}, {"path", m.path}, {"shared", m.shared}});
+        return a;
+    };
+    if (cmd == "methods")
+        return ok({{"mine", list(listMethods(methodsDir(), false))}, {"shared", list(listMethods(sharedMethodsDir(), true))},
+                   {"dir", methodsDir()}, {"shared_dir", sharedMethodsDir()}, {"loaded", m_method}});
+    if (cmd == "method_defaults" || (cmd == "method_load" && r["name"].toString().compare("defaults", Qt::CaseInsensitive) == 0 &&
+                                     !r.contains("path"))) {
+        QString e;
+        if (!applyMethodSettings({}, &e)) return err(e);
+        m_method = {{"name", "Defaults"}, {"defaults", true}};
+        return ok({{"method", m_method}, {"pending_instrument_settings", m_pendingInst}});
+    }
+    if (cmd == "method_load") {
+        QString path = r["path"].toString();
+        if (path.isEmpty() && !r["name"].toString().isEmpty()) {
+            const QString f = methodFileName(r["name"].toString());
+            path = QFileInfo::exists(methodsDir() + "/" + f) ? methodsDir() + "/" + f : sharedMethodsDir() + "/" + f;
+        }
+        Method m;
+        QString e;
+        if (!readMethod(path, &m, &e) || !applyMethodSettings(m.settings, &e)) return err(e);
+        m_method = {{"name", m.name}, {"path", m.path}, {"shared", QFileInfo(m.path).absolutePath() == QFileInfo(sharedMethodsDir()).absoluteFilePath()}};
+        return ok({{"method", m_method}, {"pending_instrument_settings", m_pendingInst}});
+    }
+    // method_save: name, note, shared (false: the user's own), path (a file anywhere), replace
+    Method m;
+    m.name = r["name"].toString().trimmed();
+    m.note = r["note"].toString();
+    m.savedBy = m_settings.currentOperator();
+    m.settings = methodSettings();
+    const QString path = r.contains("path") ? r["path"].toString()
+                                            : (r["shared"].toBool() ? sharedMethodsDir() : methodsDir()) + "/" + methodFileName(m.name);
+    if (QFileInfo::exists(path) && !r["replace"].toBool()) return err("a method with this name exists: " + path);
+    QString e;
+    if (!saveMethod(path, m, &e)) return err(e);
+    m_method = {{"name", m.name}, {"path", QFileInfo(path).absoluteFilePath()}, {"shared", r["shared"].toBool()}};
+    emit changed();
+    return ok({{"path", QFileInfo(path).absoluteFilePath()}, {"method", m_method}});
 }
 
 }  // namespace uvvis

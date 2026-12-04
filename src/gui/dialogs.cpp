@@ -179,6 +179,18 @@ SettingsDialog::SettingsDialog(Workflow* wf, QWidget* parent) : QDialog(parent),
     m_age->setSpecialValueText("no limit");
     m_age->setValue(s.blankMaxAgeMin());
     f->addRow("New blank after", m_age);
+    m_signIn = new QCheckBox("Sign-in and usage log");
+    m_signIn->setChecked(s.signInEnabled());
+    f->addRow("Users", m_signIn);
+    m_idle = new QSpinBox;
+    m_idle->setRange(0, 240);
+    m_idle->setSuffix(" min");
+    m_idle->setSpecialValueText("off");
+    m_idle->setValue(s.autoSignOutMin());
+    m_idle->setToolTip("Idle time before an automatic sign-out; never during a measurement");
+    f->addRow("Sign out after", m_idle);
+    m_idle->setEnabled(m_signIn->isChecked());
+    connect(m_signIn, &QCheckBox::toggled, m_idle, &QWidget::setEnabled);
     m_zero = new QCheckBox;   // not shown: zeroing is part of every blank (and every Lambda scan)
     m_zero->setChecked(true);
     v->addLayout(f);
@@ -203,7 +215,8 @@ void SettingsDialog::accept() {
     QJsonObject out;
     m_wf->handle({{"cmd", "settings"}, {"operators", ops}, {"nickname_lambda750", m_nickLambda->text().trimmed()},
                   {"nickname_uv2101pc", m_nickShimadzu->text().trimmed()}, {"data_root", m_root->text().trimmed()},
-                  {"blank_max_age_min", m_age->value()}, {"autozero_each", m_zero->isChecked()}},
+                  {"blank_max_age_min", m_age->value()}, {"autozero_each", m_zero->isChecked()},
+                  {"sign_in", m_signIn->isChecked()}, {"auto_signout_min", m_idle->value()}},
                  &out);
     QDialog::accept();
 }
