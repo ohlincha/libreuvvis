@@ -69,7 +69,7 @@ private:
     int m_h, m_v;
 };
 
-// A(t): one line per wavelength, time in minutes (or seconds for short series).
+// A(t): one line per wavelength, time in s, min or h by the length of the series; or A per sample (setSamples).
 // The calibration: absorbance against concentration, the standards (hollow = left out of the fit), the fitted
 // line, and the unknowns placed on the line with their concentrations.
 class CalibrationPlot : public QWidget {
@@ -95,6 +95,8 @@ public:
     explicit SeriesPlot(QWidget* parent = nullptr);
     void setData(const QVector<double>& t, const QVector<QVector<double>>& values, const QStringList& labels,
                  double plannedS, const QVector<QColor>& colours = {});
+    // A per sample (Single wavelength): points with ±SD bars, the sample number along the axis
+    void setSamples(const QStringList& names, const QVector<double>& a, const QVector<double>& sd);
     QSize sizeHint() const override { return {900, 280}; }
 
 protected:
@@ -106,4 +108,8 @@ private:
     QStringList m_labels;
     QVector<QColor> m_colours;
     double m_planned = 0;
+    bool m_samples = false;
+    QStringList m_names;
+    QVector<double> m_a, m_sd;
+    void paintSamples(QPainter& p);
 };

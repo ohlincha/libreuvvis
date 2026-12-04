@@ -4,6 +4,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -721,39 +722,87 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
             if (!std::isfinite(nm) || nm < caps.minNm || nm > caps.maxNm)
                 return err(QStringLiteral("wavelengths between %1 and %2 nm").arg(caps.minNm).arg(caps.maxNm));
         if (!caps.gotoWavelength) return err("not available for this instrument");
-        startJob(job, [this, nms](QString* e) {
+        // blank=true: the blank's reading at each wavelength, kept for A (Lambda: A = log10(E_blank / E); UV-2101PC:
+        // auto zero first when zero=true and one wavelength, then A minus the blank's A). for_s: repeated readings at
+        // one wavelength for that long. A wavelength already set is not set again.
+        const bool asBlank = r["blank"].toBool(false), zero = r["zero"].toBool(false) && caps.autoZero && nms.size() == 1;
+        const double forS = nms.size() == 1 ? std::max(0.0, r["for_s"].toDouble(0)) : 0.0;
+        startJob(job, [this, nms, asBlank, zero, forS](QString* e) {
             QJsonArray out;
+            QVector<QPair<double, double>> blanks;
             for (double nm : nms) {
                 if (m_stop) {
                     *e = "stopped";
                     return false;
                 }
-                if (!m_driver->gotoWavelength(nm, e)) return false;
                 InstrumentStatus st;
-                if (!m_driver->status(&st, e)) return false;
-                QJsonObject o{{"nm", nm}, {"ordinate", st.readingOrdinate},
-                              {"value", std::isfinite(st.reading) ? QJsonValue(st.reading) : QJsonValue()},
-                              {"time", QDateTime::currentDateTime().toString(Qt::ISODateWithMs)}};
-                if (st.readingOrdinate == kAbs && std::isfinite(st.reading)) o["A"] = st.reading;
-                if (st.readingOrdinate == kRaw && std::isfinite(st.reading)) {
-                    // Lambda: the PC computes A from the background (blank) scan at this wavelength
-                    const Spectrum bg = background();
-                    double b = NAN;
-                    for (int i = 0; i + 1 < bg.size(); ++i)
-                        if ((nm - bg.x[i]) * (nm - bg.x[i + 1]) <= 0) {
-                            const double t = bg.x[i] == bg.x[i + 1] ? 0 : (nm - bg.x[i]) / (bg.x[i + 1] - bg.x[i]);
-                            b = bg.y[i] + t * (bg.y[i + 1] - bg.y[i]);
-                            break;
-                        }
-                    if (std::isfinite(b) && b > 0 && st.reading > 0) o["A"] = std::log10(b / st.reading);
-                    else o["note"] = "raw: no background (blank) covering this wavelength";
+                {
+                    QMutexLocker l(&m_mutex);
+                    st = m_status;
                 }
-                out.append(o);
-                QMutexLocker l(&m_mutex);
-                m_status = st;
-                m_statusTime = nowEpoch();
+                const bool there = std::isfinite(m_atNm) && std::abs(m_atNm - nm) < 1e-6;
+                if (!there) {
+                    if (!m_driver->gotoWavelength(nm, e)) return false;
+                    m_atNm = nm;
+                }
+                if (zero && !m_driver->autoZero(e)) return false;
+                const double scale = m_simulated ? m_simScale : 1.0;
+                QElapsedTimer clock;
+                clock.start();
+                bool first = true;
+                while (first || clock.elapsed() / 1000.0 < forS * scale) {
+                    if (!first && m_stop) break;
+                    const bool full = first && !there;
+                    if (!(full ? m_driver->status(&st, e) : m_driver->readValue(&st, e))) return false;
+                    if (full) st.wavelengthNm = nm;
+                    QJsonObject o{{"nm", nm}, {"ordinate", st.readingOrdinate},
+                                  {"value", std::isfinite(st.reading) ? QJsonValue(st.reading) : QJsonValue()},
+                                  {"time", QDateTime::currentDateTime().toString(Qt::ISODateWithMs)},
+                                  {"t", clock.elapsed() / 1000.0 / scale}};
+                    if (asBlank) {
+                        if (std::isfinite(st.reading)) blanks.append({nm, st.reading});
+                        o["blank"] = true;
+                    } else {
+                        double b = NAN;
+                        bool fromRead = false;
+                        {
+                            QMutexLocker l(&m_mutex);
+                            for (const auto& q : m_readBlank)
+                                if (std::abs(q.first - nm) < 1e-6) { b = q.second; fromRead = true; }
+                        }
+                        if (st.readingOrdinate == kAbs && std::isfinite(st.reading))
+                            o["A"] = fromRead ? st.reading - b : st.reading;
+                        if (st.readingOrdinate == kRaw && std::isfinite(st.reading)) {
+                            if (!fromRead) {   // Lambda: A from the background (blank) scan at this wavelength
+                                const Spectrum bg = background();
+                                for (int i = 0; i + 1 < bg.size(); ++i)
+                                    if ((nm - bg.x[i]) * (nm - bg.x[i + 1]) <= 0) {
+                                        const double t = bg.x[i] == bg.x[i + 1] ? 0 : (nm - bg.x[i]) / (bg.x[i + 1] - bg.x[i]);
+                                        b = bg.y[i] + t * (bg.y[i + 1] - bg.y[i]);
+                                        break;
+                                    }
+                            }
+                            if (std::isfinite(b) && b > 0 && st.reading > 0) o["A"] = std::log10(b / st.reading);
+                            else o["note"] = "raw: no blank at this wavelength";
+                        }
+                    }
+                    out.append(o);
+                    {
+                        QMutexLocker l(&m_mutex);
+                        m_status = st;
+                        m_statusTime = nowEpoch();
+                    }
+                    first = false;
+                }
             }
             QMutexLocker l(&m_mutex);
+            if (asBlank) {
+                if (blanks.size() != nms.size()) {
+                    *e = "no reading on the blank";
+                    return false;
+                }
+                m_readBlank = blanks;
+            }
             m_readings = out;
             return true;
         });
@@ -833,6 +882,11 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
     QMetaObject::invokeMethod(m_worker, [this, job, work] {
         QString e;
         bool r = false;
+        if (job != "read_at") m_atNm = NAN;   // anything else may move the monochromator
+        if (job == "connect" || job == "baseline") {
+            QMutexLocker l(&m_mutex);
+            m_readBlank.clear();
+        }
         if (job != "connect" && !m_driver) e = "not connected";
         else r = work(&e);
         if (!r && m_io && !m_io->fault().isEmpty()) e = m_io->fault();
@@ -917,7 +971,7 @@ void Session::setProgress(int done, int total, const Spectrum& part) {
 }
 
 void Session::pollStatus() {   // worker thread
-    if (!m_driver || m_busy || m_inPoll) return;
+    if (!m_driver || m_busy || m_inPoll || m_pollPaused) return;
     m_inPoll = true;
     InstrumentStatus st;
     QString e;

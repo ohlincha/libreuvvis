@@ -59,7 +59,8 @@ QJsonObject BlankInfo::toJson(const QDateTime& now) const {
     if (!valid) return {{"valid", false}};
     return {{"valid", true}, {"name", name}, {"time", time.toString(Qt::ISODate)},
             {"age_min", std::round(time.secsTo(now) / 6.0) / 10}, {"instrument", instrument},
-            {"params", params.toJson()}, {"file", file}, {"auto_zeroed", autoZeroed}};
+            {"params", params.toJson()}, {"file", file}, {"auto_zeroed", autoZeroed},
+            {"at_nm", [this] { QJsonArray a; for (double x : nms) a.append(x); return a; }()}};
 }
 
 QString blankStaleReason(const BlankInfo& b, const QString& instrument, const ScanParams& p, const QDateTime& now,
@@ -67,6 +68,7 @@ QString blankStaleReason(const BlankInfo& b, const QString& instrument, const Sc
     if (p.ordinate == "E1" || p.ordinate == "E2") return {};   // single beam energy: no blank
     if (!b.valid) return QStringLiteral("no blank yet");
     if (b.instrument != instrument) return QStringLiteral("the blank was on another instrument");
+    if (!b.nms.isEmpty()) return QStringLiteral("the blank was read at one wavelength only");
     if (!same(b.params.startNm, p.startNm) || !same(b.params.endNm, p.endNm)) return QStringLiteral("the range changed");
     if (!same(b.params.stepNm, p.stepNm) || !same(b.params.slitNm, p.slitNm) ||
         !same(b.params.integrationS, p.integrationS) || b.params.speed != p.speed ||
@@ -323,7 +325,7 @@ Workflow::Workflow(Session* session, const QString& settingsFile, const QString&
     connect(m_session, &Session::jobFinished, this, &Workflow::onJobFinished);
     m_timer = new QTimer(this);
     connect(m_timer, &QTimer::timeout, this, &Workflow::tick);
-    m_timer->start(250);
+    m_timer->start(50);
 }
 
 Workflow::~Workflow() {
@@ -350,13 +352,22 @@ QString Workflow::blankReason() const {
 }
 
 QString Workflow::readBlankReason(const QVector<double>& nms) const {
-    QString r = blankReason();
-    if (!r.isEmpty() && r != QLatin1String("the range changed") && r != QLatin1String("the settings changed")) return r;
-    // a reading needs a blank on this instrument that covers the wavelengths (the Lambda computes A from it)
-    const double lo = std::min(m_blank.params.startNm, m_blank.params.endNm),
-                 hi = std::max(m_blank.params.startNm, m_blank.params.endNm);
-    for (double nm : nms)
-        if (nm < lo || nm > hi) return QStringLiteral("the blank does not cover %1 nm").arg(nmText(nm));
+    const ScanParams p = m_session->params();
+    if (p.ordinate == "E1" || p.ordinate == "E2") return {};
+    if (!m_blank.valid) return QStringLiteral("no blank yet");
+    if (m_blank.instrument != m_session->kind()) return QStringLiteral("the blank was on another instrument");
+    if (!m_blank.nms.isEmpty()) {   // a blank read at its wavelengths: the same wavelengths only
+        for (double nm : nms) {
+            bool found = false;
+            for (double b : m_blank.nms) found = found || std::abs(b - nm) < 0.01;
+            if (!found) return QStringLiteral("the wavelength changed");
+        }
+    } else {   // a blank scan that covers the wavelengths (the Lambda computes A from it)
+        const double lo = std::min(m_blank.params.startNm, m_blank.params.endNm),
+                     hi = std::max(m_blank.params.startNm, m_blank.params.endNm);
+        for (double nm : nms)
+            if (nm < lo || nm > hi) return QStringLiteral("the blank does not cover %1 nm").arg(nmText(nm));
+    }
     if (m_settings.blankMaxAgeMin() > 0 && m_blank.time.secsTo(now()) > qint64(m_settings.blankMaxAgeMin()) * 60)
         return QStringLiteral("the blank is older than %1 min").arg(m_settings.blankMaxAgeMin());
     return {};
@@ -371,14 +382,16 @@ QJsonObject Workflow::help() const {
         {"measure", "[name=] [prompt=true]: measure the sample with the current range; autosaved as <name>_NNN. "
                     "Asks for a blank first if there is none or it is stale (answer with continue, or skip_blank; "
                     "skip_blank=true scans without asking)"},
-        {"blank", "[name=water] [prompt=false]: measure the blank now (it is in the beam)"},
+        {"blank", "[name=water] [prompt=false] [nm=520]: measure the blank now (it is in the beam); nm: read at that wavelength only (no scan)"},
+        {"sample_read", "nm=520 [seconds=3] [name=] [repeat=<row>]: Single wavelength: read for that long, add a row (mean A, SD, n)"},
+        {"samples", "the Single wavelength table; samples_delete index=, samples_new, samples_export path="},
         {"read", "nm=260,280 [name=] [save=true]: A at single wavelengths (and their ratio)"},
         {"continue", "[blank=<name>]: answer the current prompt (the operator pressed Enter): alias next, queue_next"},
         {"skip_blank", "scan without a blank (when measure asks for one; recorded as blank_skipped in the files)"},
         {"cancel", "drop the current prompt; stops a waiting queue"},
         {"sample", "name=<sample name> (the next file: <name>_NNN)"},
         {"series_start", "every=30s (for=2h | count=240) (wavelengths=273,350 | scan=true) [start=now|15:30] [name=]; "
-                         "continuous=true nm=520: readings one after another until series_stop (Single wavelength)"},
+                         "every=fast: each point as soon as the last is done; until_stop=true: until series_stop"},
         {"series_stop", "stop the time series (a point in progress finishes)"},
         {"series_status", "progress, next point, data"},
         {"queue_set", "names=[...] or text=\"a\\nb\\nc\" [fresh=true]: the samples to measure (unchanged ones keep their status)"},
@@ -408,13 +421,16 @@ QJsonObject Workflow::seriesJson() const {
     QJsonObject o{{"running", s.running}, {"waiting_to_start", s.waitingToStart}, {"name", s.number},
                   {"file", s.file}, {"every_s", s.schedule.everyS}, {"total", s.schedule.total},
                   {"done", s.next}, {"points", s.points}, {"missed", s.missed}, {"failures", s.failures},
-                  {"full_scan", s.fullScan}, {"continuous", s.continuous}, {"last_error", s.lastError}};
+                  {"full_scan", s.fullScan}, {"continuous", s.continuous}, {"until_stop", s.untilStop},
+                  {"last_error", s.lastError}};
+    const double rate = seriesRate();
+    if (std::isfinite(rate)) o["rate_per_s"] = rate;
     QJsonArray wl;
     for (double w : s.wavelengths) wl.append(w);
     o["wavelengths"] = wl;
     if (s.schedule.start.isValid()) {
         o["start"] = s.schedule.start.toString(Qt::ISODate);
-        o["ends"] = s.schedule.end().toString(Qt::ISODate);
+        if (!s.untilStop && !s.continuous) o["ends"] = s.schedule.end().toString(Qt::ISODate);
     }
     if (s.running && s.next < s.schedule.total) {
         const QDateTime d = s.retryAt.isValid() && s.retryAt > s.schedule.due(s.next) ? s.retryAt : s.schedule.due(s.next);
@@ -459,6 +475,7 @@ QJsonObject Workflow::state() const {
     o["last_measurement"] = m_lastMeasurement;
     if (!m_lastResultError.isEmpty()) o["last_error"] = m_lastResultError;
     o["series"] = seriesJson();
+    o["samples"] = samplesJson();
     o["calibration"] = calibJson();
     o["queue"] = queueJson();
     QJsonObject nick;
@@ -483,6 +500,8 @@ bool Workflow::handle(const QJsonObject& r, QJsonObject* out) {
         *out = ok({{"sample_name", m_sampleName}, {"next_name", state()["next_name"]}});
     } else if (cmd.startsWith("calib")) *out = cmdCalib(cmd, r);
     else if (cmd == "series_start") *out = cmdSeriesStart(r);
+    else if (cmd == "sample_read") *out = cmdSampleRead(r);
+    else if (cmd == "samples" || cmd.startsWith("samples_")) *out = cmdSamples(cmd, r);
     else if (cmd == "series_stop") *out = cmdSeriesStop();
     else if (cmd == "series_status" || cmd == "series") {
         QJsonObject s = seriesJson();
@@ -769,6 +788,64 @@ bool Workflow::startBlank(const QString& blankName0, EndFn end, QString* error) 
     return runProcedure("blank", steps, std::move(end), error);
 }
 
+bool Workflow::startReadBlank(const QVector<double>& nms, const QString& blankName0, EndFn end, QString* error) {
+    const QString why = checkReady();
+    if (!why.isEmpty()) {
+        if (error) *error = why;
+        return false;
+    }
+    QString blankName = blankName0.trimmed().isEmpty() ? m_settings.lastBlankName() : blankName0.trimmed();
+    if (!m_blankOverride.isEmpty()) blankName = m_blankOverride;
+    m_blankOverride.clear();
+    const Capabilities caps = makeDriver(m_session->kind())->capabilities();
+    // UV-2101PC: auto zero at the wavelength, with the blank in (as its New blank does after the baseline)
+    const bool zero = m_settings.autoZeroEach() && caps.autoZero && caps.autoZeroKind == "blank" && nms.size() == 1;
+    Session* s = m_session;
+    QJsonArray a;
+    for (double nm : nms) a.append(nm);
+    QList<Step> steps = simSample(false);
+    steps << Step{[s, a, zero] { return s->handle({{"cmd", "read_at"}, {"nm", a}, {"blank", true}, {"zero", zero}}); },
+                  [this, nms, blankName, zero](QString* e) {
+        const QJsonArray rd = m_session->readings();
+        BlankInfo b;
+        b.valid = true;
+        b.name = blankName;
+        b.time = now();
+        b.instrument = m_session->kind();
+        b.params = m_session->params();
+        b.autoZeroed = zero;
+        b.connection = connectionKey();
+        b.nms = nms;
+        m_blank = b;
+        m_settings.setLastBlankName(blankName);
+        Spectrum sp;
+        sp.instrument = m_session->kind();
+        sp.time = now();
+        QStringList vals;
+        for (const QJsonValue& v : rd) {
+            const QJsonObject o = v.toObject();
+            sp.x << o["nm"].toDouble();
+            sp.y << o["value"].toDouble(NAN);
+            sp.ordinate = o["ordinate"].toString(kRaw);
+            vals << QStringLiteral("%1 nm: %2").arg(nmText(o["nm"].toDouble())).arg(o["value"].toDouble(NAN), 0, 'g', 6);
+        }
+        QJsonObject side = sidecarBase("blank");
+        side["blank_name"] = blankName;
+        side["baseline_kind"] = "reading";
+        side["auto_zero_after"] = zero;
+        side["readings"] = rd;
+        DataStore::Saved saved;
+        if (!m_store.saveMeasurement(currentFolder(), "blank_" + sanitizeSampleName(blankName), sp, side, &saved, e))
+            return false;
+        m_blank.file = saved.name;
+        QJsonObject row = logRow("blank", saved.name, saved.name + ".csv");
+        row["values"] = vals.join("; ");
+        row["note"] = zero ? "blank read at the wavelength, auto zero" : "blank read at the wavelength";
+        return writeLog(row, e);
+    }};
+    return runProcedure("blank", steps, std::move(end), error);
+}
+
 bool Workflow::startRead(const QVector<double>& nms, const QString& name0, bool save, EndFn end, QString* error) {
     const QString why = checkReady();
     if (!why.isEmpty()) {
@@ -839,7 +916,8 @@ static QJsonObject started(const QString& job, QJsonObject o = {}) {
 }
 
 QJsonObject Workflow::withBlank(const QString& reason, const QString& sample, bool prompt, const QString& blankName0,
-                                ContinueFn then, const QString& thenText, bool skippable) {
+                                ContinueFn then, const QString& thenText, bool skippable,
+                                const QVector<double>& readNms) {
     m_blankSkipped.clear();
     m_onSkip = nullptr;
     if (reason.isEmpty()) return then();
@@ -847,9 +925,9 @@ QJsonObject Workflow::withBlank(const QString& reason, const QString& sample, bo
         return err("a blank is needed first (" + reason + "): insert the blank and run blank, or use prompt=true");
     const QString blankName = blankName0.isEmpty() ? m_settings.lastBlankName() : blankName0;
     const QString text = QStringLiteral("Blank needed (%1). Insert the blank (%2) and press Enter.").arg(reason, blankName);
-    setPrompt("blank", text, blankName, [this, blankName, sample, then, thenText] {
+    setPrompt("blank", text, blankName, [this, blankName, sample, then, thenText, readNms] {
         QString e;
-        const bool r = startBlank(blankName, [this, sample, then, thenText](bool good, const QString&) {
+        EndFn after = [this, sample, then, thenText](bool good, const QString&) {
             if (!good) return;
             if (m_idleAfterBlank) {   // the operator decides when to measure (Frankie/Banshee, 2026-12-02)
                 m_session->log()->note("Blank done. Insert the sample and press Measure.");
@@ -857,7 +935,8 @@ QJsonObject Workflow::withBlank(const QString& reason, const QString& sample, bo
                 return;
             }
             setPrompt("sample", thenText, sample, then);
-        }, &e);
+        };
+        const bool r = readNms.isEmpty() ? startBlank(blankName, after, &e) : startReadBlank(readNms, blankName, after, &e);
         return r ? started("blank") : err(e);
     });
     if (skippable)   // a blank is best practice, not a requirement: the operator may scan without one
@@ -1041,7 +1120,8 @@ QJsonObject Workflow::measureCalPoint(const QString& name, bool standard, double
     };
     const QString text = QStringLiteral("Blank done. Insert %1 and press Enter.").arg(name);
     m_idleAfterBlank = true;
-    return withBlank(m_cal.scan ? blankReason() : readBlankReason(nms), name, prompt, blankName, then, text);
+    return withBlank(m_cal.scan ? blankReason() : readBlankReason(nms), name, prompt, blankName, then, text, false,
+                     m_cal.scan ? QVector<double>{} : nms);
 }
 
 void Workflow::calPointDone(bool good, const QString& error, const QString& name, bool standard, double conc) {
@@ -1078,6 +1158,7 @@ void Workflow::refitAndSaveCal() {
             y << p.a;
         }
     c.fit = fitLine(x, y, c.throughZero);
+    for (SampleRow& q : m_samples) concentrationFor(&q);   // the Single wavelength table follows the line
     if (c.standards.isEmpty() && c.unknowns.isEmpty()) return;
     QString e;
     if (c.file.isEmpty()) {
@@ -1154,17 +1235,22 @@ QJsonObject Workflow::cmdBlank(const QJsonObject& r) {
     const QString why = checkReady();
     if (!why.isEmpty()) return err(why);
     const QString name = r["name"].toString(r["blank"].toString());
+    QVector<double> nms;   // nm=: the blank read at these wavelengths only (no scan)
+    if (r["nm"].isArray()) for (const QJsonValue& v : r["nm"].toArray()) nms << v.toDouble();
+    else if (r["nm"].isDouble()) nms << r["nm"].toDouble();
+    else if (r.contains("nm") && !parseWavelengths(r["nm"].toString(), &nms)) return err("nm=<wavelength>[, ...]");
+    auto go = [this, nms](const QString& b) {
+        QString e;
+        const bool ok2 = nms.isEmpty() ? startBlank(b, nullptr, &e) : startReadBlank(nms, b, nullptr, &e);
+        return ok2 ? started("blank") : err(e);
+    };
     if (r["prompt"].toBool(false)) {
         const QString b = name.isEmpty() ? m_settings.lastBlankName() : name;
         const QString text = QStringLiteral("New blank: insert the blank (%1) and press Enter.").arg(b);
-        setPrompt("blank", text, b, [this, b] {
-            QString e;
-            return startBlank(b, nullptr, &e) ? started("blank") : err(e);
-        });
+        setPrompt("blank", text, b, [go, b] { return go(b); });
         return ok({{"waiting", "blank"}, {"prompt", text}});
     }
-    QString e;
-    return startBlank(name, nullptr, &e) ? started("blank") : err(e);
+    return go(name);
 }
 
 QJsonObject Workflow::cmdRead(const QJsonObject& r) {
@@ -1188,7 +1274,7 @@ QJsonObject Workflow::cmdRead(const QJsonObject& r) {
     };
     m_idleAfterBlank = true;
     return withBlank(readBlankReason(nms), name, r["prompt"].toBool(true), r["blank"].toString(), then,
-                     QStringLiteral("Blank done. Insert %1 and press Enter.").arg(name));
+                     QStringLiteral("Blank done. Insert %1 and press Enter.").arg(name), false, nms);
 }
 
 QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
@@ -1197,14 +1283,18 @@ QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
     const QString why = checkReady();
     if (!why.isEmpty()) return err(why);
     Series s;
-    s.continuous = r["continuous"].toBool(false);
+    // every=fast (or continuous=true): each point starts as soon as the last is done
+    const QString ev = r["every"].toString().trimmed().toLower();
+    s.continuous = r["continuous"].toBool(false) || ev == "fast" || ev == "asap" || ev == "as fast as possible";
     double every = 0;
-    if (s.continuous && !r.contains("every")) every = 1;   // nominal: each reading starts when the last is done
+    if (s.continuous) every = 1;   // nominal (the schedule is not used)
     else if (r["every"].isDouble()) every = r["every"].toDouble();
-    else if (!parseDuration(r["every"].toString(), &every)) return err("every=<interval>, e.g. every=30s");
+    else if (!parseDuration(r["every"].toString(), &every)) return err("every=<interval>, e.g. every=30s, or every=fast");
     if (every <= 0) return err("every must be more than 0 s");
     s.schedule.everyS = every;
-    if (s.continuous && !r.contains("count") && !r.contains("for") && !r.contains("duration")) {
+    s.untilStop = r["until_stop"].toBool(false) ||
+                  (s.continuous && !r.contains("count") && !r.contains("for") && !r.contains("duration"));
+    if (s.untilStop) {
         s.schedule.total = 1000000;   // until Stop
     } else if (r.contains("count")) {
         s.schedule.total = r["count"].isDouble() ? r["count"].toInt() : r["count"].toString().toInt();
@@ -1225,13 +1315,13 @@ QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
         parseWavelengths(wv.toString(), &s.wavelengths);
     }
     s.fullScan = r["scan"].toBool(false) || s.wavelengths.isEmpty();
-    if (s.continuous && s.fullScan) return err("continuous readings need a wavelength (nm=)");
     const ScanParams p = m_session->params();
     const double lo = std::min(p.startNm, p.endNm), hi = std::max(p.startNm, p.endNm);
-    for (double w : s.wavelengths)
-        if (w < lo || w > hi)
-            return err(QStringLiteral("%1 nm is outside the range %2–%3 nm: pick a range that covers it")
-                           .arg(nmText(w), nmText(lo), nmText(hi)));
+    if (s.fullScan)   // the picked wavelengths come out of each spectrum
+        for (double w : s.wavelengths)
+            if (w < lo || w > hi)
+                return err(QStringLiteral("%1 nm is outside the range %2–%3 nm: pick a range that covers it")
+                               .arg(nmText(w), nmText(lo), nmText(hi)));
     QDateTime start;
     if (!parseStartTime(r["start"].toString(), now(), &start)) return err("start=now, start=15:30 or an ISO time");
     s.schedule.start = start;
@@ -1242,14 +1332,15 @@ QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
     emit changed();
     const QString name = s.name;
     m_idleAfterBlank = false;   // a series starts by itself once the blank is done
-    return withBlank(blankReason(), name, r["prompt"].toBool(true), r["blank"].toString(),
+    const QVector<double> readNms = s.fullScan ? QVector<double>{} : s.wavelengths;
+    return withBlank(s.fullScan ? blankReason() : readBlankReason(readNms), name, r["prompt"].toBool(true), r["blank"].toString(),
                      [this] {
                          if (!m_series.waitingToStart) return err("the series was cancelled");
                          beginSeries();
                          if (!m_series.running) return err(m_series.lastError);
                          return ok({{"series", seriesJson()}});
                      },
-                     QStringLiteral("Blank done. Insert %1 and press Enter to start the series.").arg(name));
+                     QStringLiteral("Blank done. Insert %1 and press Enter to start the series.").arg(name), false, readNms);
 }
 
 void Workflow::beginSeries() {
@@ -1274,9 +1365,10 @@ void Workflow::beginSeries() {
         QString head = "# LibreUVVis " LIBREUVVIS_VERSION " time series " + s.number + "\n";
         head += "# instrument: " + m_session->kind() + " (" + m_settings.nickname(m_session->kind()) + ")\n";
         head += "# operator: " + m_settings.currentOperator() + "\n";
-        head += s.continuous ? QStringLiteral("# continuous readings until stopped, start: %1\n").arg(s.schedule.start.toString(Qt::ISODate))
-                             : QStringLiteral("# every_s: %1, points: %2, start: %3\n")
-                                   .arg(s.schedule.everyS).arg(s.schedule.total).arg(s.schedule.start.toString(Qt::ISODate));
+        head += QStringLiteral("# every_s: %1, points: %2, start: %3\n")
+                    .arg(s.continuous ? QStringLiteral("as fast as possible") : QString::number(s.schedule.everyS))
+                    .arg(s.untilStop ? QStringLiteral("until stopped") : QString::number(s.schedule.total))
+                    .arg(s.schedule.start.toString(Qt::ISODate));
         head += QStringLiteral("# mode: %1, range: %2-%3 nm\n").arg(s.fullScan ? "full scans" : "single wavelengths")
                     .arg(p.startNm).arg(p.endNm);
         head += "# blank: " + m_blank.name + " " + m_blank.time.toString(Qt::ISODate) + "\n";
@@ -1292,19 +1384,22 @@ void Workflow::beginSeries() {
     side["wavelengths"] = wl;
     side["full_scan"] = s.fullScan;
     side["continuous"] = s.continuous;
+    side["until_stop"] = s.untilStop;
     QFile j(saved.base + ".json");
     if (j.open(QIODevice::WriteOnly | QIODevice::NewOnly)) j.write(QJsonDocument(side).toJson());
     QJsonObject row = logRow("series", s.number, QFileInfo(s.file).fileName());
     QStringList w;
     for (double x : s.wavelengths) w << nmText(x);
-    row["note"] = s.continuous ? "single wavelength, A at " + w.join(", ") + " nm, until stopped"
-                  : QStringLiteral("every %1 s, %2 points, %3").arg(s.schedule.everyS).arg(s.schedule.total)
+    row["note"] = QStringLiteral("%1, %2, %3")
+                      .arg(s.continuous ? QStringLiteral("as fast as possible") : QStringLiteral("every %1 s").arg(s.schedule.everyS))
+                      .arg(s.untilStop ? QStringLiteral("until stopped") : QStringLiteral("%1 points").arg(s.schedule.total))
                       .arg(s.fullScan ? (w.isEmpty() ? QStringLiteral("full scans") : "full scans, A at " + w.join(", ") + " nm")
                                       : "A at " + w.join(", ") + " nm");
     writeLog(row, &e);
     s.running = true;
     s.waitingToStart = false;
     s.started = now();
+    m_session->setPollPaused(true);
     if (isSimulated()) m_session->handle({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
     m_session->log()->note("time series " + s.number + " started: " + row["note"].toString());
     emit changed();
@@ -1342,6 +1437,19 @@ void Workflow::seriesPointDone(int slot, bool good, const QString& e, const QVec
     }
     if (s.running && s.next >= s.schedule.total) finishSeries("done");
     emit changed();
+    // as fast as possible: the next point now, not at the next tick; a fixed interval: at its time
+    if (s.running && m_timer->isActive()) {
+        const qint64 in = s.continuous || !s.retryAt.isNull() ? 0 : std::max<qint64>(0, now().msecsTo(s.schedule.due(s.next)));
+        if (in < m_timer->interval()) QTimer::singleShot(int(in), this, &Workflow::tick);
+    }
+}
+
+double Workflow::seriesRate() const {
+    const auto& d = m_series.data;
+    const int n = std::min<int>(d.size(), 20);
+    if (n < 2) return NAN;
+    const double dt = d.last().t - d[d.size() - n].t;
+    return dt > 0 ? (n - 1) / dt : NAN;
 }
 
 void Workflow::finishSeries(const QString& why) {
@@ -1351,6 +1459,7 @@ void Workflow::finishSeries(const QString& why) {
     s.running = false;
     s.waitingToStart = false;
     s.ended = now();
+    m_session->setPollPaused(false);
     if (wasRunning && !s.file.isEmpty()) {
         const QString side = s.file.left(s.file.size() - QStringLiteral("_series.csv").size()) + ".json";
         QFile j(side);
@@ -1361,6 +1470,8 @@ void Workflow::finishSeries(const QString& why) {
             o["points"] = s.points;
             o["missed"] = s.missed;
             o["end_reason"] = why;
+            const double rate = seriesRate();
+            if (std::isfinite(rate)) o["rate_per_s"] = rate;
             if (j.open(QIODevice::WriteOnly | QIODevice::Truncate)) j.write(QJsonDocument(o).toJson());
         }
     }
@@ -1440,6 +1551,179 @@ void Workflow::tick() {
         }, &e);
     }
     if (!r) seriesPointDone(slot, false, e, {});
+}
+
+// ---------------------------------------------------------------- single wavelength: samples
+
+QJsonObject Workflow::samplesJson() const {
+    QJsonArray rows;
+    for (int i = 0; i < m_samples.size(); ++i) {
+        const SampleRow& q = m_samples[i];
+        QJsonObject o{{"index", i + 1}, {"name", q.name}, {"A", num(q.a)}, {"sd", num(q.sd)}, {"n", q.n},
+                      {"seconds", num(q.seconds)}, {"nm", num(q.nm)}, {"time", q.time.toString(Qt::ISODate)},
+                      {"file", q.file}, {"blank", q.blank}};
+        if (std::isfinite(q.conc)) {
+            o["conc"] = q.conc;
+            o["conc_se"] = num(q.concSe);
+            o["unit"] = m_cal.unit;
+        }
+        rows.append(o);
+    }
+    return {{"rows", rows}, {"file", m_samplesFile}};
+}
+
+void Workflow::concentrationFor(SampleRow* q) const {
+    q->conc = q->concSe = NAN;
+    const LineFit& f = m_cal.fit;
+    if (!f.ok || !std::isfinite(q->a) || !std::isfinite(m_cal.nm) || std::abs(m_cal.nm - q->nm) > 0.05 || f.slope == 0) return;
+    q->conc = (q->a - (f.throughZero ? 0.0 : f.intercept)) / f.slope;
+    q->concSe = concentrationSd(f, q->a, 1);
+}
+
+bool Workflow::writeSamplesCsv(const QString& path, QString* error) const {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) *error = "cannot write " + path;
+        return false;
+    }
+    bool conc = false;
+    for (const SampleRow& q : m_samples) conc = conc || std::isfinite(q.conc);
+    QString t = "# LibreUVVis " LIBREUVVIS_VERSION " single wavelength samples\n";
+    t += "# instrument: " + m_session->kind() + "\n# operator: " + m_settings.currentOperator() + "\n";
+    if (m_session->isSimulated()) t += "# SIMULATED: not a measurement\n";
+    QStringList cols{"sample", "A", "SD", "n", "time", "wavelength_nm", "blank", "read_s"};
+    if (conc) cols << "conc_" + m_cal.unit << "conc_SE_" + m_cal.unit;
+    t += cols.join(',') + "\n";
+    auto n = [](double v, int d) { return std::isfinite(v) ? QString::number(v, 'f', d) : QString(); };
+    for (const SampleRow& q : m_samples) {
+        QStringList c{q.name, n(q.a, 5), n(q.sd, 5), QString::number(q.n), q.time.toString(Qt::ISODate), nmText(q.nm),
+                      q.blank, n(q.seconds, 1)};
+        if (conc) c << (std::isfinite(q.conc) ? QString::number(q.conc, 'g', 6) : QString())
+                    << (std::isfinite(q.concSe) ? QString::number(q.concSe, 'g', 3) : QString());
+        t += c.join(',') + "\n";
+    }
+    f.write(t.toUtf8());
+    return true;
+}
+
+bool Workflow::startSampleRead(double nm, double seconds, const QString& name0, int replace, EndFn end, QString* error) {
+    const QString why = checkReady();
+    if (!why.isEmpty()) {
+        if (error) *error = why;
+        return false;
+    }
+    Session* s = m_session;
+    QList<Step> steps = simSample(true);
+    // a repeat keeps the row's name; its file is <row name>_repeat_NNN
+    const QString name = replace >= 0 ? sanitizeSampleName(m_samples[replace].name + "_repeat") : sanitizeSampleName(name0);
+    steps << Step{[s, nm, seconds] { return s->handle({{"cmd", "read_at"}, {"nm", nm}, {"for_s", seconds}}); },
+                  [this, nm, seconds, name, replace](QString* e) {
+        const QJsonArray rd = m_session->readings();
+        QVector<double> a;
+        for (const QJsonValue& v : rd)
+            if (v.toObject().contains("A")) a << v.toObject()["A"].toDouble();
+        if (a.isEmpty()) {
+            *e = "no absorbance: no light, or no blank at this wavelength";
+            return false;
+        }
+        double mean = 0;
+        for (double x : a) mean += x;
+        mean /= a.size();
+        double ss = 0;
+        for (double x : a) ss += (x - mean) * (x - mean);
+        const double sd = a.size() > 1 ? std::sqrt(ss / (a.size() - 1)) : NAN;
+        Spectrum sp;
+        sp.ordinate = kAbs;
+        sp.instrument = m_session->kind();
+        sp.time = now();
+        sp.x << nm;
+        sp.y << mean;
+        QJsonObject side = sidecarBase("reading");
+        side["sample"] = name;
+        side["readings"] = rd;
+        side["mean_A"] = mean;
+        side["sd_A"] = num(sd);
+        side["n"] = a.size();
+        side["read_s"] = seconds;
+        DataStore::Saved saved;
+        if (!m_store.saveMeasurement(currentFolder(), name, sp, side, &saved, e)) return false;
+        SampleRow row;
+        row.name = replace >= 0 ? m_samples[replace].name : saved.name;
+        row.file = saved.name + ".csv";
+        row.blank = m_blank.valid && m_blankSkipped.isEmpty() ? m_blank.name : QString();
+        row.nm = nm;
+        row.a = mean;
+        row.sd = sd;
+        row.n = a.size();
+        row.seconds = seconds;
+        row.time = now();
+        concentrationFor(&row);
+        if (replace >= 0 && replace < m_samples.size()) m_samples[replace] = row;
+        else m_samples.append(row);
+        m_lastValues = {mean};
+        if (m_samplesFile.isEmpty()) {
+            DataStore::Saved run;
+            if (!m_store.reserve(currentFolder(), "samples", ".csv", &run, e)) return false;
+            m_samplesFile = run.files.first();
+        }
+        if (!writeSamplesCsv(m_samplesFile, e)) return false;
+        QJsonObject log = logRow("reading", saved.name, saved.name + ".csv");
+        log["values"] = QStringLiteral("A%1=%2").arg(nmText(nm), QString::number(mean, 'f', 4));
+        log["note"] = QStringLiteral("mean of %1 readings over %2 s, SD %3%4").arg(a.size()).arg(seconds)
+                          .arg(std::isfinite(sd) ? QString::number(sd, 'f', 4) : QStringLiteral("–"))
+                          .arg(replace >= 0 ? "; repeat of " + row.name : QString());
+        return writeLog(log, e);
+    }};
+    return runProcedure("read", steps, std::move(end), error);
+}
+
+QJsonObject Workflow::cmdSampleRead(const QJsonObject& r) {
+    if (m_series.running) return err("a time series is running (series_stop first)");
+    if (m_queueRunning) return err("the queue is running");
+    const QString why = checkReady();
+    if (!why.isEmpty()) return err(why);
+    const double nm = r["nm"].toDouble(NAN);
+    if (!std::isfinite(nm)) return err("nm=<wavelength>");
+    const double seconds = std::clamp(r["seconds"].toDouble(3), 1.0, 60.0);
+    const int replace = r.contains("repeat") ? r["repeat"].toInt() - 1 : -1;
+    if (r.contains("repeat") && (replace < 0 || replace >= m_samples.size())) return err("repeat=<row number>");
+    if (r.contains("name")) setSampleName(r["name"].toString());
+    const QString name = m_sampleName;
+    auto then = [this, nm, seconds, name, replace] {
+        QString e;
+        return startSampleRead(nm, seconds, name, replace, nullptr, &e) ? started("read", {{"name", name}}) : err(e);
+    };
+    m_idleAfterBlank = true;
+    return withBlank(readBlankReason({nm}), name, r["prompt"].toBool(true), r["blank"].toString(), then,
+                     QStringLiteral("Blank done. Insert %1 and press Enter.").arg(name), false, {nm});
+}
+
+QJsonObject Workflow::cmdSamples(const QString& cmd, const QJsonObject& r) {
+    if (cmd == "samples" || cmd == "samples_status") return ok({{"samples", samplesJson()}});
+    if (cmd == "samples_delete") {
+        const int i = r["index"].toInt() - 1;
+        if (i < 0 || i >= m_samples.size()) return err("index=<row number>");
+        if (m_procActive) return err("busy with " + m_procName);
+        m_samples.remove(i);
+        QString e;
+        if (!m_samplesFile.isEmpty() && !writeSamplesCsv(m_samplesFile, &e)) return err(e);
+        emit changed();
+        return ok({{"samples", samplesJson()}});
+    }
+    if (cmd == "samples_new" || cmd == "samples_clear") {   // a new table and file; the old file stays
+        if (m_procActive) return err("busy with " + m_procName);
+        m_samples.clear();
+        m_samplesFile.clear();
+        emit changed();
+        return ok({{"samples", samplesJson()}});
+    }
+    if (cmd == "samples_export") {
+        const QString path = r["path"].toString();
+        if (path.isEmpty()) return err("path=<file.csv>");
+        QString e;
+        return writeSamplesCsv(path, &e) ? ok({{"path", path}}) : err(e);
+    }
+    return err("samples, samples_delete index=, samples_new, samples_export path=");
 }
 
 // ---------------------------------------------------------------- queue

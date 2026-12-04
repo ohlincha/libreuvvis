@@ -47,11 +47,17 @@ logging by hand.
   baseline, and auto zero (which zeroes whatever is in the beam) runs right after it, with the blank in.
 - **Everything is saved and logged automatically** (below), and listed under **Today**; click an entry to show it
   again. "Export all as one sheet" writes one CSV with a wavelength column and one column per spectrum.
-- **Single wavelength**: set the wavelength and press Start reading: readings one after another, A against time
-  live with the latest value shown large, until Stop; saved like a time series (CSV time, A) with the day log.
-- **Time series** (spectra over time): every 30 s for 2 h (or N points), full scans, starting now or at a time;
-  progress, the next point's countdown, A(t) live; each point is saved as it comes in. A dropped connection is
-  reported, the program connects again and goes on; missed points are counted.
+- **Single wavelength** (samples): set the wavelength; the blank is read at that wavelength only (a few seconds, no
+  scan; Lambda 750: A = log10(E blank / E sample) at the wavelength; UV-2101PC: auto zero there). Measure (or Enter)
+  reads for a set time (3 s, 1–60 s) and adds a row: sample (dye_001, dye_002 …), mean A, SD, n readings, time; with a
+  calibration at the same wavelength also the concentration ± SE. Rows can be repeated or deleted; the table is saved
+  as one CSV (`samples_NNN.csv`) and each sample in the day log; Export CSV.
+- **Series** (anything over time): A at one or more wavelengths, or whole spectra; every n s/min/h (from 0.5 s) or
+  as fast as possible; for a time, N points, or until Stop ("One wavelength, fastest" sets up the usual kinetics
+  run). Progress with the achieved rate (points per s), A(t) live (time axis in s, min or h); each point is saved as
+  it comes in. A dropped connection is reported, the program connects again and goes on; missed points are counted.
+  As fast as possible, one wavelength: each reading is one `DIAG:IDLE:DATA?` (Lambda 750) or `R` (UV-2101PC) round
+  trip, the wavelength set once; about 7 and 9 readings/s on the simulators (not yet measured on the instruments).
 - **Queue**: a list of sample names (type or paste from a spreadsheet); the program asks for each cuvette in turn
   ("insert cuvette, press Enter") and saves each under its own name.
 - **Header**: the connect bar (choose the instrument, or the Lambda 750 simulator, and press Connect; then

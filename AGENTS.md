@@ -83,7 +83,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `log_file` | `path` | also append the log there (LibreTap session format) |
 | `plan` | `action` (connect, scan), `instrument` | what would be sent |
 | `sim` | `key` (`sample`, `time_scale`, `kinetics` (τ, s), `concentration`, `unplugged` (a pulled cable), `adapter_unplugged` (the USB adapter pulled out), UV-2101PC: `power_on`), `value` | simulator only |
-| `read_at` | `nm` (a number or a list) | a job: go to each wavelength, read; result in `readings` |
+| `read_at` | `nm` (a number or a list), `blank`, `zero`, `for_s` | a job: go to each wavelength (not again if already there), read; result in `readings`. `blank=true`: keep the readings as the blank for A (Lambda: energy; UV-2101PC: `zero=true` auto zeroes first at one wavelength). `for_s`: repeated readings at one wavelength for that long |
 | `poll` | `interval_ms` | idle status polling (default 1500; 0 = off) |
 
 ## Design rules (GUI)
@@ -122,13 +122,15 @@ LibreUVVisCLI --remote workflow                        # all of it: blank (age, 
 | command | arguments | notes |
 |---|---|---|
 | `measure` | `name`, `prompt` (true), `skip_blank` | No blank, or a stale one: answers `waiting: "blank"` with a `prompt`; the operator puts the blank in, then `continue` measures it and stops (idle); `measure` again measures the sample. `prompt=false`: an error instead. `skip_blank=true`: scan without a blank (only if the operator wants that) |
-| `blank` | `name` (water), `prompt` (false) | measures the blank now (Lambda: background scan; UV-2101PC: baseline, then auto zero with the blank in) |
+| `blank` | `name` (water), `prompt` (false), `nm` | measures the blank now (Lambda: background scan; UV-2101PC: baseline, then auto zero with the blank in). `nm=520` (or a list): read at those wavelengths only, no scan (UV-2101PC: auto zero at one wavelength) |
+| `sample_read` | `nm`, `seconds` (3; 1–60), `name`, `repeat` (row number), `prompt` (true) | Single wavelength: reads for that long, adds a row (mean A, SD, n) to the samples table; asks for a blank read at `nm` when there is none for it |
+| `samples` / `samples_delete` / `samples_new` / `samples_export` | `index` / – / `path` | the table (`rows`, `file`), delete a row, start a new table (the old file stays), write the CSV elsewhere |
 | `skip_blank` | | at the blank prompt before a scan: scan without a blank. The files record `blank_skipped` |
 | `continue` (`next`, `queue_next`) | `blank` (its name) | answers the current prompt: the operator pressed Enter. Only after the operator has done what the prompt says |
 | `cancel` | | drops the prompt; stops a waiting queue |
 | `read` | `nm` (260,280), `name`, `save` (true) | goes to each wavelength and reads (`read_at`); A (Lambda: from the blank) |
 | `sample` | `name` | the next file's name |
-| `series_start` | `every`, `for` or `count`, `wavelengths` or `scan=true`, `start`, `name`; or `continuous=true nm=` (Single wavelength: readings one after another until `series_stop`) | runs in the session; points at missed times are skipped and counted; a dropped connection is retried (reconnect) |
+| `series_start` | `every`, `for` or `count`, `wavelengths` or `scan=true`, `start`, `name`, `until_stop`; `every=fast` (or `continuous=true`): each point as soon as the last is done (until `series_stop` unless `for`/`count`); `state.series.rate_per_s` | runs in the session; a blank for wavelengths is read at them (no scan); points at missed times are skipped and counted; a dropped connection is retried (reconnect) |
 | `series_stop` / `series_status` | `data` (true) | |
 | `queue_set` / `queue_run` / `queue_skip` / `queue_status` | `names` or `text`, `fresh` | unchanged names keep their status |
 | `log_today` | `date`, `all`, `operator` | the day log, newest first |

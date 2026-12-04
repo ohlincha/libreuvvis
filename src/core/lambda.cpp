@@ -546,6 +546,20 @@ bool LambdaDriver::status(InstrumentStatus* st, QString* error) {
     return true;
 }
 
+bool LambdaDriver::readValue(InstrumentStatus* st, QString* error) {   // the last query of the idle polling
+    pump();
+    QByteArray a;
+    if (!ask("DIAG:IDLE:DATA?", &a, 3000, error)) return false;
+    bool ok = false;
+    const double v = a.toDouble(&ok);
+    st->reading = NAN;
+    if (ok && std::abs(v) < 100000) {
+        st->reading = v;
+        st->readingOrdinate = kRaw;
+    }
+    return true;
+}
+
 double LambdaDriver::estimateScanSeconds(const ScanParams& p) const {
     // Recorded (protocol section 6): about one point per 0.2-0.25 s at a response time of 0.2 s, so the averaging
     // time plus ~0.03 s per point, and a few seconds to start. Other averaging times: the same model, not yet seen.

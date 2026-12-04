@@ -120,6 +120,15 @@ void SeriesPlot::setData(const QVector<double>& t, const QVector<QVector<double>
     m_v = v;
     m_labels = labels;
     m_planned = plannedS;
+    m_samples = false;
+    update();
+}
+
+void SeriesPlot::setSamples(const QStringList& names, const QVector<double>& a, const QVector<double>& sd) {
+    m_samples = true;
+    m_names = names;
+    m_a = a;
+    m_sd = sd;
     update();
 }
 
@@ -131,15 +140,76 @@ static double nice(double range, int target) {
     return 10 * mag;
 }
 
+void SeriesPlot::paintSamples(QPainter& p) {
+    const Theme& th = Theme::current();
+    const QRectF r(60, 12, width() - 76, height() - 12 - 46);
+    const int n = m_a.size();
+    double y0 = INFINITY, y1 = -INFINITY;
+    for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(m_a[i])) continue;
+        const double e = std::isfinite(m_sd.value(i)) ? m_sd[i] : 0;
+        y0 = std::min(y0, m_a[i] - e);
+        y1 = std::max(y1, m_a[i] + e);
+    }
+    if (!std::isfinite(y0)) { y0 = 0; y1 = 1; }
+    y0 = std::min(y0, 0.0);
+    if (y1 - y0 < 1e-3) y1 = y0 + 0.1;
+    y1 += (y1 - y0) * 0.1;
+    auto X = [&](int i) { return r.left() + (i + 0.5) / std::max(1, n) * r.width(); };
+    auto Y = [&](double y) { return r.bottom() - (y - y0) / (y1 - y0) * r.height(); };
+    p.setFont(Theme::mono(12));
+    const double ys = nice(y1 - y0, 4);
+    for (double y = std::ceil(y0 / ys) * ys; y <= y1 + 1e-12; y += ys) {
+        p.setPen(QPen(th.border, 1));
+        p.drawLine(QPointF(r.left(), Y(y)), QPointF(r.right(), Y(y)));
+        p.setPen(th.muted);
+        p.drawText(QRectF(0, Y(y) - 9, r.left() - 10, 18), Qt::AlignRight | Qt::AlignVCenter,
+                   QString::number(std::abs(y) < ys * 1e-6 ? 0.0 : y, 'g', 3));
+    }
+    const int every = std::max(1, int(std::ceil(n / std::max(1.0, r.width() / 40))));
+    for (int i = 0; i < n; i += every) {
+        p.setPen(th.muted);
+        p.drawText(QRectF(X(i) - 30, r.bottom() + 6, 60, 18), Qt::AlignHCenter | Qt::AlignTop, QString::number(i + 1));
+    }
+    p.setPen(th.muted);
+    p.drawText(QRectF(r.left(), r.bottom() + 24, r.width(), 18), Qt::AlignHCenter | Qt::AlignTop, "Sample");
+    p.save();
+    p.translate(14, r.center().y());
+    p.rotate(-90);
+    p.drawText(QRectF(-40, -9, 80, 18), Qt::AlignCenter, "A");
+    p.restore();
+    const QColor c = th.series(0);
+    for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(m_a[i])) continue;
+        const double e = std::isfinite(m_sd.value(i)) ? m_sd[i] : 0;
+        p.setPen(QPen(c, 1.5));
+        if (e > 0) {
+            p.drawLine(QPointF(X(i), Y(m_a[i] - e)), QPointF(X(i), Y(m_a[i] + e)));
+            p.drawLine(QPointF(X(i) - 5, Y(m_a[i] - e)), QPointF(X(i) + 5, Y(m_a[i] - e)));
+            p.drawLine(QPointF(X(i) - 5, Y(m_a[i] + e)), QPointF(X(i) + 5, Y(m_a[i] + e)));
+        }
+        p.setBrush(c);
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(X(i), Y(m_a[i])), 4.5, 4.5);
+        p.setBrush(Qt::NoBrush);
+    }
+    if (n == 0) {
+        p.setPen(th.faint);
+        p.setFont(Theme::ui(15));
+        p.drawText(r, Qt::AlignCenter, "A per sample");
+    }
+}
+
 void SeriesPlot::paintEvent(QPaintEvent*) {
     const Theme& th = Theme::current();
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    const QRectF r(52, 12, width() - 64, height() - 12 - 30);
+    if (m_samples) return paintSamples(p);
+    const QRectF r(60, 12, width() - 72, height() - 12 - 46);
     double tmax = std::max(m_planned, m_t.isEmpty() ? 1.0 : m_t.last());
     if (tmax <= 0) tmax = 1;
-    const bool minutes = tmax > 180;
-    const double scale = minutes ? 60 : 1;
+    const bool hours = tmax > 3 * 3600, minutes = !hours && tmax > 180;
+    const double scale = hours ? 3600 : minutes ? 60 : 1;
     double y0 = INFINITY, y1 = -INFINITY;
     for (const auto& row : m_v)
         for (double v : row)
@@ -161,17 +231,22 @@ void SeriesPlot::paintEvent(QPaintEvent*) {
                    QString::number(std::abs(y) < ys * 1e-6 ? 0.0 : y, 'g', 3));
     }
     const double xs = nice(tmax / scale, 6);
-    double last = 0;
-    for (double x = 0; x <= tmax / scale + 1e-9; x += xs) last = x;
     for (double x = 0; x <= tmax / scale + 1e-9; x += xs) {
         p.setPen(th.muted);
-        QString t = QString::number(x, 'g', 4);
-        if (x == last) t += minutes ? " min" : " s";
+        const QString t = QString::number(x, 'g', 4);
         QRectF tr(X(x * scale) - 40, r.bottom() + 8, 80, 18);
         Qt::Alignment al = Qt::AlignHCenter | Qt::AlignTop;
         if (tr.right() > width()) { tr.moveRight(width() - 2); al = Qt::AlignRight | Qt::AlignTop; }
         p.drawText(tr, al, t);
     }
+    p.setPen(th.muted);
+    p.drawText(QRectF(r.left(), r.bottom() + 24, r.width(), 18), Qt::AlignHCenter | Qt::AlignTop,
+               hours ? QStringLiteral("Time (h)") : minutes ? QStringLiteral("Time (min)") : QStringLiteral("Time (s)"));
+    p.save();
+    p.translate(14, r.center().y());
+    p.rotate(-90);
+    p.drawText(QRectF(-40, -9, 80, 18), Qt::AlignCenter, "A");
+    p.restore();
     const int ns = m_labels.size();
     for (int k = 0; k < ns; ++k) {
         QPainterPath path;
