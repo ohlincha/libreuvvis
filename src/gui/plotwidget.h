@@ -6,7 +6,9 @@
 // kept in place; a double-click (or a new measurement) shows everything again.
 #include "core/spectrum.h"
 
+#include <QImage>
 #include <QWidget>
+#include <cmath>
 
 class PlotWidget : public QWidget {
     Q_OBJECT
@@ -26,6 +28,14 @@ public:
     void setMarkers(const QVector<double>& nm, const QVector<QColor>& colours);
     void setPicking(bool on);                  // a single click emits wavelengthClicked
     static QColor timeColour(double f);        // 0 = first (red) … 1 = last (blue), through magenta
+    // Plot styles (as LibreRaman's data view): every spectrum on one axis; stacked, each a step higher and, with an
+    // angle, shifted sideways (a waterfall; 0° = a plain stack); a heat map, spectra (in measurement order, the
+    // first at the bottom) against wavelength with a colour scale. The spectra are the overlay, then the main one.
+    enum Style { Overlay = 0, Stacked = 1, HeatMap = 2 };
+    void setStyle(int style);
+    int style() const { return m_style; }
+    void setStack(double offset, int angleDeg);   // offset in the plot's unit; NaN = automatic
+    double autoStackOffset() const;               // 40 % of the largest spectrum's range
 
     QSize sizeHint() const override { return {900, 400}; }
     static QColor wavelengthColor(double nm);   // the colour of light at nm (black outside 380–750)
@@ -48,6 +58,17 @@ protected:
 
 private:
     QRectF plotRect() const;
+    QVector<const uvvis::Spectrum*> layers() const;   // the overlay, then the main spectrum (non-empty ones)
+    QVector<QColor> layerColours() const;
+    int m_style = Overlay, m_angle = 0;
+    double m_stackOffset = NAN;
+    QVector<uvvis::Spectrum> m_drawn;   // Stacked: the spectra as drawn (shifted)
+    double m_stackStep = 0;
+    QImage m_heat;                      // HeatMap: rows = spectra, columns over [m_heatX0, m_heatX1]
+    double m_heatX0 = 0, m_heatX1 = 0, m_heatLo = 0, m_heatHi = 1;
+    QString m_heatKey;
+    void updateHeat();
+    static QColor heatColour(double f);
     double toPx(double x) const;
     double fromPx(double px) const;
     void rescale();

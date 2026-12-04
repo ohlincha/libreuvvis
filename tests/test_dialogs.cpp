@@ -1,11 +1,14 @@
 // The instrument settings dialog: "Default settings" puts every setting back to its default.
 #include "core/lambda.h"
+#include "core/workflow.h"
 #include "gui/dialogs.h"
+#include "gui/plotstylebar.h"
 
 #include <QApplication>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QPushButton>
+#include <QTemporaryDir>
 #include <QtTest>
 
 using namespace uvvis;
@@ -35,6 +38,37 @@ private slots:
             if (s["type"].toString() == "choice") QCOMPARE(v[k].toString(), s["default"].toString());
             else QCOMPARE(v[k].toDouble(), s["default"].toDouble());
         }
+    }
+    // The plot style and the Stacked settings are kept in the settings and come back with them.
+    void plotStyleSaved() {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("settings.ini");
+        {
+            WorkflowSettings ws(file);
+            PlotStyleBar bar(&ws);
+            QCOMPARE(bar.style(), 0);   // Overlay
+            QVERIFY(bar.autoOffset());
+            QVERIFY(std::isnan(bar.offset()));
+            bar.setStyle(1);
+            bar.setOffset(0.35);
+            bar.setAngle(30);
+            QCOMPARE(ws.value("gui/plot_style").toString(), QStringLiteral("stacked"));
+        }
+        {
+            WorkflowSettings ws(file);
+            PlotStyleBar bar(&ws);
+            QCOMPARE(bar.style(), 1);
+            QVERIFY(!bar.autoOffset());
+            QCOMPARE(bar.offset(), 0.35);
+            QCOMPARE(bar.angle(), 30);
+            bar.setAutoOffset(true);
+            bar.setStyle(2);
+        }
+        WorkflowSettings ws(file);
+        PlotStyleBar bar(&ws);
+        QCOMPARE(bar.style(), 2);   // Heat map
+        QVERIFY(bar.autoOffset());
+        QCOMPARE(bar.angle(), 30);
     }
 };
 

@@ -235,6 +235,11 @@ private:
     QWidget* buildSamplesBox();
     void refreshSamples(bool force = false);
     void setSamplesOpen(bool open);
+    void showSingles(const uvvis::Spectrum* live = nullptr);
+    void applyPlotStyle();
+    class PlotStyleBar* m_styleBar = nullptr;
+    QVector<uvvis::Spectrum> m_singles;   // Spectrum mode: shown until Clear
+    static constexpr int kMaxSingles = 100;
     void updateSamplesToggle();
     QJsonObject blankRequest() const;   // New blank: read at the wavelength(s) in Single wavelength and Series readings
     QDoubleSpinBox *m_swNm = nullptr, *m_swSeconds = nullptr;

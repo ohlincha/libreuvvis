@@ -183,11 +183,33 @@ void PlotWidget::rescale() {
             y1 = std::max(y1, s.y[i]);
         }
     };
-    take(m_main, true);
     // the previous spectrum is shown only if it has the same ordinate
     if (m_prev.ordinate != m_main.ordinate) m_prev = {};
-    take(m_prev, m_main.isEmpty());
-    for (const Spectrum& o : m_overlay) take(o, m_main.isEmpty());
+    m_drawn.clear();
+    m_stackStep = 0;
+    const QVector<const Spectrum*> ls = layers();
+    if (m_style == Stacked && ls.size() > 1) {
+        // Waterfall: spectrum k is shifted up by k·offset and sideways by k·dx; the last one moves sideways by
+        // tan(angle)/tan(60°)·¼ of the wavelength range (LibreRaman's data view).
+        m_stackStep = std::isfinite(m_stackOffset) ? m_stackOffset : autoStackOffset();
+        double a = INFINITY, b = -INFINITY;
+        for (const Spectrum* q : ls)
+            for (double x : q->x) { a = std::min(a, x); b = std::max(b, x); }
+        const double range = std::isfinite(a) && b > a ? b - a : 1.0;
+        const double dx = std::tan(m_angle * M_PI / 180.0) / std::tan(60.0 * M_PI / 180.0) * 0.25 * range / (ls.size() - 1);
+        for (int k = 0; k < ls.size(); ++k) {
+            Spectrum d = *ls[k];
+            for (double& y : d.y) y += k * m_stackStep;
+            for (double& x : d.x) x += k * dx;
+            m_drawn << d;
+            take(d, true);
+        }
+        y0 = std::min(y0, 0.0);
+    } else {
+        take(m_main, true);
+        take(m_prev, m_main.isEmpty());
+        for (const Spectrum& o : m_overlay) take(o, m_main.isEmpty());
+    }
     if (std::isfinite(x0) && x1 > x0) {
         // keep the whole scan range on the axis while a scan fills in
         const double a = m_main.meta.value("start_nm").toDouble(x1), b = m_main.meta.value("end_nm").toDouble(x0);
@@ -205,12 +227,111 @@ void PlotWidget::rescale() {
         m_fy0 = m_main.ordinate == kAbs && y0 >= 0 && y0 < (y1 - y0) * 0.2 ? std::min(0.0, y0) : y0 - pad;
         m_fy1 = y1 + pad;
     }
+    if (m_style == HeatMap && !ls.isEmpty()) { m_fy0 = 0; m_fy1 = ls.size(); }
     if (!m_zoomX) { m_x0 = m_fx0; m_x1 = m_fx1; }
     if (!m_zoomY) { m_y0 = m_fy0; m_y1 = m_fy1; }
+    m_heatKey.clear();
     update();
 }
 
-QRectF PlotWidget::plotRect() const { return QRectF(52, 30, width() - 64, height() - 30 - 46); }
+QVector<const Spectrum*> PlotWidget::layers() const {
+    QVector<const Spectrum*> out;
+    for (const Spectrum& o : m_overlay)
+        if (!o.isEmpty()) out << &o;
+    if (!m_main.isEmpty()) out << &m_main;
+    return out;
+}
+
+QVector<QColor> PlotWidget::layerColours() const {
+    QVector<QColor> out;
+    for (int i = 0; i < m_overlay.size(); ++i)
+        if (!m_overlay[i].isEmpty()) out << (i < m_overlayColours.size() ? m_overlayColours[i] : Theme::current().faint);
+    if (!m_main.isEmpty()) out << (m_mainColour.isValid() ? m_mainColour : Theme::current().accent);
+    return out;
+}
+
+void PlotWidget::setStyle(int style) {
+    if (style == m_style) return;
+    m_style = style;
+    m_zoomY = false;
+    rescale();
+}
+
+void PlotWidget::setStack(double offset, int angleDeg) {
+    m_stackOffset = offset;
+    m_angle = angleDeg;
+    rescale();
+}
+
+double PlotWidget::autoStackOffset() const {
+    double span = 0;
+    for (const Spectrum* q : layers()) {
+        double a = INFINITY, b = -INFINITY;
+        for (double y : q->y)
+            if (std::isfinite(y)) { a = std::min(a, y); b = std::max(b, y); }
+        if (b > a) span = std::max(span, b - a);
+    }
+    return span > 0 ? 0.4 * span : 0.1;
+}
+
+// Viridis, five stops.
+QColor PlotWidget::heatColour(double f) {
+    static const QColor stops[] = {QColor(68, 1, 84), QColor(59, 82, 139), QColor(33, 145, 140), QColor(94, 201, 98),
+                                   QColor(253, 231, 37)};
+    f = std::clamp(std::isfinite(f) ? f : 0.0, 0.0, 1.0) * 4;
+    const int i = std::min(3, int(f));
+    const double t = f - i;
+    const QColor& a = stops[i];
+    const QColor& b = stops[i + 1];
+    return QColor(int(a.red() + t * (b.red() - a.red())), int(a.green() + t * (b.green() - a.green())),
+                  int(a.blue() + t * (b.blue() - a.blue())));
+}
+
+// The heat map image over the shown wavelengths (600 columns), the colour scale over all values shown.
+void PlotWidget::updateHeat() {
+    const QVector<const Spectrum*> ls = layers();
+    const QString key = QStringLiteral("%1 %2 %3 %4").arg(m_x0).arg(m_x1).arg(ls.size()).arg(ls.isEmpty() ? 0 : ls.last()->size());
+    if (key == m_heatKey) return;
+    m_heatKey = key;
+    m_heat = {};
+    if (ls.isEmpty()) return;
+    constexpr int cols = 600;
+    QVector<double> v(ls.size() * cols, NAN);
+    double lo = INFINITY, hi = -INFINITY;
+    for (int k = 0; k < ls.size(); ++k) {
+        // sorted copy, so each row is one pass
+        QVector<QPair<double, double>> pts;
+        for (int i = 0; i < ls[k]->size(); ++i)
+            if (std::isfinite(ls[k]->y[i])) pts << qMakePair(ls[k]->x[i], ls[k]->y[i]);
+        std::sort(pts.begin(), pts.end());
+        int j = 0;
+        for (int c = 0; c < cols && pts.size() > 1; ++c) {
+            const double x = m_x0 + (c + 0.5) / cols * (m_x1 - m_x0);
+            if (x < pts.first().first || x > pts.last().first) continue;
+            while (j + 2 < pts.size() && pts[j + 1].first < x) ++j;
+            const auto& a = pts[j];
+            const auto& b = pts[j + 1];
+            const double y = b.first > a.first ? a.second + (x - a.first) / (b.first - a.first) * (b.second - a.second) : a.second;
+            v[k * cols + c] = y;
+            lo = std::min(lo, y);
+            hi = std::max(hi, y);
+        }
+    }
+    if (!std::isfinite(lo)) return;
+    if (hi - lo < 1e-9) hi = lo + 1e-9;
+    m_heatLo = lo;
+    m_heatHi = hi;
+    m_heat = QImage(cols, ls.size(), QImage::Format_ARGB32);
+    m_heat.fill(Qt::transparent);
+    for (int k = 0; k < ls.size(); ++k)
+        for (int c = 0; c < cols; ++c)
+            if (std::isfinite(v[k * cols + c]))
+                m_heat.setPixelColor(c, ls.size() - 1 - k, heatColour((v[k * cols + c] - lo) / (hi - lo)));   // first at the bottom
+}
+
+QRectF PlotWidget::plotRect() const {
+    return QRectF(52, 30, width() - 64 - (m_style == HeatMap ? 70 : 0), height() - 30 - 46);   // heat map: its colour scale on the right
+}
 
 double PlotWidget::toPx(double x) const {
     const QRectF r = plotRect();
@@ -232,19 +353,30 @@ void PlotWidget::paintEvent(QPaintEvent*) {
     p.setFont(mono);
 
     // horizontal grid and y labels
-    const double ys = niceStep(m_y1 - m_y0, 5);
-    for (double y = std::ceil(m_y0 / ys) * ys; y <= m_y1 + 1e-12; y += ys) {
-        p.setPen(QPen(th.border, 1));
-        p.drawLine(QPointF(r.left(), Y(y)), QPointF(r.right(), Y(y)));
+    const bool heat = m_style == HeatMap && !m_main.isEmpty();
+    if (heat) {   // spectrum numbers at the rows' centres
+        const int n = int(std::round(m_fy1)), every = std::max(1, int(std::ceil(n / 8.0)));
         p.setPen(th.muted);
-        p.drawText(QRectF(0, Y(y) - 9, r.left() - 10, 18), Qt::AlignRight | Qt::AlignVCenter,
-                   QString::number(std::abs(y) < ys * 1e-6 ? 0.0 : y, 'g', 3));
+        for (int k = 0; k < n; k += every) {
+            const double y = k + 0.5;
+            if (y < m_y0 || y > m_y1) continue;
+            p.drawText(QRectF(0, Y(y) - 9, r.left() - 10, 18), Qt::AlignRight | Qt::AlignVCenter, QString::number(k + 1));
+        }
+    } else {
+        const double ys = niceStep(m_y1 - m_y0, 5);
+        for (double y = std::ceil(m_y0 / ys) * ys; y <= m_y1 + 1e-12; y += ys) {
+            p.setPen(QPen(th.border, 1));
+            p.drawLine(QPointF(r.left(), Y(y)), QPointF(r.right(), Y(y)));
+            p.setPen(th.muted);
+            p.drawText(QRectF(0, Y(y) - 9, r.left() - 10, 18), Qt::AlignRight | Qt::AlignVCenter,
+                       QString::number(std::abs(y) < ys * 1e-6 ? 0.0 : y, 'g', 3));
+        }
     }
     // y axis label
     p.save();
     p.setPen(th.faint);
     p.setFont(Theme::ui(12));
-    const QString yl = m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? m_percentLabel : m_main.isEmpty() ? "A"
+    const QString yl = heat ? "#" : m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? m_percentLabel : m_main.isEmpty() ? "A"
                        : m_main.meta.contains("energy") ? m_main.meta["energy"].toString() + " (energy)" : "raw signal";
     p.drawText(QRectF(0, 4, r.left() - 10, 20), Qt::AlignRight | Qt::AlignVCenter, yl);
     p.restore();
@@ -297,11 +429,61 @@ void PlotWidget::paintEvent(QPaintEvent*) {
         p.setPen(QPen(c, w, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.drawPath(path);
     };
-    curve(m_prev, th.faint, 1.5);
-    for (int i = 0; i < m_overlay.size(); ++i)
-        curve(m_overlay[i], i < m_overlayColours.size() ? m_overlayColours[i] : th.faint, 1.4);
-    curve(m_main, m_mainColour.isValid() ? m_mainColour : th.accent, m_overlay.isEmpty() ? 2.5 : 2.2);
+    if (heat) {
+        updateHeat();
+        if (!m_heat.isNull()) {
+            const int n = m_heat.height();
+            p.drawImage(QRectF(r.left(), Y(n), r.width(), Y(0) - Y(n)), m_heat);
+        }
+    } else if (!m_drawn.isEmpty()) {   // Stacked: back to front, each hiding what is behind it
+        const QVector<QColor> cols = layerColours();
+        const bool hide = m_stackStep != 0 || m_angle != 0;
+        double base = INFINITY;
+        for (const Spectrum* q : layers())
+            for (double y : q->y) if (std::isfinite(y)) base = std::min(base, y);
+        if (!std::isfinite(base)) base = 0;
+        for (int k = m_drawn.size() - 1; k >= 0; --k) {
+            const Spectrum& d = m_drawn[k];
+            if (hide) {
+                QPainterPath fill;
+                bool open = false;
+                double first = 0, lastX = 0;
+                for (int i = 0; i < d.size(); ++i) {
+                    if (!std::isfinite(d.y[i])) continue;
+                    const QPointF q(X(d.x[i]), Y(d.y[i]));
+                    if (open) fill.lineTo(q); else { fill.moveTo(q); first = q.x(); open = true; }
+                    lastX = q.x();
+                }
+                if (open) {
+                    const double yb = Y(base + k * m_stackStep);
+                    fill.lineTo(lastX, yb);
+                    fill.lineTo(first, yb);
+                    fill.closeSubpath();
+                    p.fillPath(fill, th.panel);
+                }
+            }
+            curve(d, k < cols.size() ? cols[k] : th.faint, m_drawn.size() > 6 ? 1.2 : 1.6);
+        }
+    } else {
+        curve(m_prev, th.faint, 1.5);
+        for (int i = 0; i < m_overlay.size(); ++i)
+            curve(m_overlay[i], i < m_overlayColours.size() ? m_overlayColours[i] : th.faint, 1.4);
+        curve(m_main, m_mainColour.isValid() ? m_mainColour : th.accent, m_overlay.isEmpty() ? 2.5 : 2.2);
+    }
     p.restore();
+    if (heat && !m_heat.isNull()) {   // the colour scale
+        const QRectF bar(r.right() + 14, r.top(), 12, r.height());
+        QLinearGradient g(bar.bottomLeft(), bar.topLeft());
+        for (int i = 0; i <= 8; ++i) g.setColorAt(i / 8.0, heatColour(i / 8.0));
+        p.fillRect(bar, g);
+        p.setPen(th.muted);
+        const int dec = m_heatHi - m_heatLo < 0.1 ? 4 : 3;
+        p.drawText(QRectF(bar.right() + 4, bar.top() - 2, 60, 18), Qt::AlignLeft | Qt::AlignTop, QString::number(m_heatHi, 'f', dec));
+        p.drawText(QRectF(bar.right() + 4, bar.bottom() - 16, 60, 18), Qt::AlignLeft | Qt::AlignBottom, QString::number(m_heatLo, 'f', dec));
+        p.setPen(th.faint);
+        p.drawText(QRectF(bar.left() - 4, bar.top() - 26, 60, 20), Qt::AlignLeft | Qt::AlignVCenter,
+                   m_main.ordinate == kPercentT ? m_percentLabel : QStringLiteral("A"));
+    }
     for (int i = 0; i < m_markers.size(); ++i) {   // picked wavelengths
         if (m_markers[i] < m_x0 || m_markers[i] > m_x1) continue;
         const QColor c = i < m_markerColours.size() ? m_markerColours[i] : th.blue;
@@ -314,7 +496,7 @@ void PlotWidget::paintEvent(QPaintEvent*) {
 
     // λmax
     double lm, am;
-    if (m_lambdaMax && !m_main.isEmpty() && m_main.ordinate == kAbs && lambdaMax(m_main, &lm, &am)) {
+    if (m_style == Overlay && m_lambdaMax && !m_main.isEmpty() && m_main.ordinate == kAbs && lambdaMax(m_main, &lm, &am)) {
         QPen dash(th.accent, 1, Qt::CustomDashLine);
         dash.setDashPattern({4, 4});
         p.setPen(dash);
@@ -368,8 +550,22 @@ void PlotWidget::paintEvent(QPaintEvent*) {
                               : m_placeholder);
         return;
     }
-    // value under the mouse
-    if (r.contains(m_mouse)) {
+    // value under the mouse (heat map: the spectrum's number and its value)
+    if (heat && r.contains(m_mouse)) {
+        const QVector<const Spectrum*> ls = layers();
+        const int k = int(std::floor(fromPy(m_mouse.y())));
+        const double x = fromPx(m_mouse.x());
+        if (k >= 0 && k < ls.size()) {
+            const double v = valueAt(*ls[k], x);
+            p.setFont(Theme::mono(12));
+            p.setPen(th.text);
+            p.drawText(QRectF(r.left(), r.top() - 26, r.width(), 22), Qt::AlignRight | Qt::AlignVCenter,
+                       QStringLiteral("#%1   %2 nm   %3").arg(k + 1).arg(x, 0, 'f', 1)
+                           .arg(std::isfinite(v) ? QString::number(v, 'f', 3) + " " + m_main.ordinate : QStringLiteral("–")));
+        }
+        return;
+    }
+    if (m_style == Overlay && r.contains(m_mouse)) {
         const double x = fromPx(m_mouse.x());
         int best = -1;
         double bd = INFINITY;

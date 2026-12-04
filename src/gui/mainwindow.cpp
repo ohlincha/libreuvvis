@@ -4,6 +4,7 @@
 #include "gui/loginpage.h"
 #include "gui/usagewindow.h"
 #include "gui/plotwidget.h"
+#include "gui/plotstylebar.h"
 #include "gui/colourwheel.h"
 #include "gui/theme.h"
 #include "gui/widgets.h"
@@ -683,6 +684,8 @@ QWidget* MainWindow::buildRun() {
         m_current = {};
         m_previous = {};
         m_currentRow = {};
+        m_singles.clear();
+        m_plot->setOverlay({}, {});
         m_plot->setSpectra({}, {});
         m_lastName->setText("No measurement shown");
         m_readout->clear();
@@ -820,6 +823,9 @@ QWidget* MainWindow::buildMain() {
     connect(m_splitBtn, &QPushButton::toggled, this, [this] { updateView(); refreshSeries(true); });
     tr->addWidget(m_splitBtn);
     cv->addWidget(m_tabRow);
+    m_styleBar = new PlotStyleBar(&m_wf->settings());
+    connect(m_styleBar, &PlotStyleBar::changed, this, &MainWindow::applyPlotStyle);
+    cv->addWidget(m_styleBar);
     m_split = new QSplitter(Qt::Vertical);
     m_split->setChildrenCollapsible(false);
     m_plot = new PlotWidget;
@@ -829,6 +835,7 @@ QWidget* MainWindow::buildMain() {
         m_unitT->setChecked(t);
         m_plot->setPercentT(t);
     }
+    m_plot->setStack(m_styleBar->offset(), m_styleBar->angle());
     connect(m_plot, &PlotWidget::wavelengthClicked, this, &MainWindow::addPick);
     m_split->addWidget(m_plot);
     m_timeBox = new QWidget;
@@ -1929,6 +1936,7 @@ void MainWindow::setMode(int mode) {
         m_plot->setMainColour({});
         m_plot->setMarkers({}, {});
         m_plot->setSpectra(m_current, m_previous);
+        if (mode == 0) showSingles();
         m_wheel->setSpectrum(m_current);
     }
     updateView();
@@ -1952,6 +1960,11 @@ void MainWindow::updateView() {
     m_samplesBox->setVisible(samples);
     m_unitA->setVisible(!samples);
     m_unitT->setVisible(!samples);
+    if (m_styleBar) {   // the plot style: Spectrum and Series spectra; the other views draw one spectrum over another
+        const bool styled = m_mode == 0 || scan;
+        m_styleBar->setVisible(styled);
+        m_plot->setStyle(styled ? m_styleBar->style() : PlotWidget::Overlay);
+    }
     if (samples) {
         m_tabRow->setVisible(false);
         m_plot->setVisible(false);
@@ -2853,6 +2866,7 @@ void MainWindow::onSpectrum() {
     if (!s.meta.contains("start_nm")) s.meta["start_nm"] = sp.startNm;
     if (!s.meta.contains("end_nm")) s.meta["end_nm"] = sp.endNm;
     if (m_mode == 1 && seriesIsScan()) m_plot->setSpectra(s, {});
+    else if (m_mode == 0) showSingles(&s);
     else m_plot->setSpectra(s, m_current);
     m_wheel->setSpectrum(s);
     m_lastName->setText(s.title.isEmpty() ? QStringLiteral("Measuring…") : s.title + "…");
@@ -2878,7 +2892,10 @@ void MainWindow::showFile(const QString& path, const QString& kind) {
     if (s.title.isEmpty()) s.title = QFileInfo(path).completeBaseName();
     if (!m_current.isEmpty()) m_previous = m_current;
     m_current = s;
+    m_singles << s;   // Spectrum mode: every spectrum stays on the plot until Clear
+    if (m_singles.size() > kMaxSingles) m_singles.removeFirst();
     m_plot->setSpectra(m_current, m_previous);
+    if (m_mode == 0) showSingles();
     m_wheel->setSpectrum(m_current);
     m_lastName->setText(QFileInfo(path).completeBaseName());
     m_lastName->setProperty("shown", m_lastName->text());   // back to this title after the calibration view
@@ -2886,6 +2903,31 @@ void MainWindow::showFile(const QString& path, const QString& kind) {
     updateReadout();
     updateRatio();
     if (kind != "spectrum") setMode(0);
+}
+
+// Spectrum mode: the spectra measured or opened since Clear (those in the latest one's unit), in measurement order;
+// a scan in progress is drawn last.
+void MainWindow::showSingles(const Spectrum* live) {
+    const QString ord = live ? live->ordinate : m_singles.isEmpty() ? QString() : m_singles.last().ordinate;
+    QVector<Spectrum> list;
+    for (const Spectrum& q : m_singles)
+        if (q.ordinate == ord) list << q;
+    Spectrum main;
+    if (live) main = *live;
+    else if (!list.isEmpty()) main = list.takeLast();
+    QVector<QColor> cols;
+    const Theme& th = Theme::current();
+    for (int i = 0; i < list.size(); ++i) cols << th.series(i);
+    m_plot->setOverlay(list, cols);
+    m_plot->setMainColour(th.series(int(list.size())));
+    m_plot->setSpectra(main, {});
+    m_styleBar->showAutoValue(m_plot->autoStackOffset());
+}
+
+void MainWindow::applyPlotStyle() {
+    m_plot->setStack(m_styleBar->offset(), m_styleBar->angle());
+    updateView();
+    m_styleBar->showAutoValue(m_plot->autoStackOffset());
 }
 
 void MainWindow::updateReadout() {
@@ -3134,9 +3176,18 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
     m_session.handle({{"cmd", "sample"}, {"name", "dye_A"}});
     m_session.handle({{"cmd", "blank"}, {"name", "water"}});
     m_session.waitIdle(60000);
-    for (int i = 0; i < 3; ++i) {
+    const bool styles = mode == "stacked" || mode == "heatmap";   // six spectra of rising concentration
+    for (int i = 0; i < (styles ? 6 : 3); ++i) {
+        if (styles) m_session.handle({{"cmd", "sim"}, {"key", "concentration"}, {"value", 0.3 + 0.15 * i}});
         m_session.handle({{"cmd", "measure"}});
         m_session.waitIdle(60000);
+    }
+    if (mode == "stacked") {
+        m_styleBar->setStyle(PlotWidget::Stacked);
+        m_styleBar->setAutoOffset(true);
+        m_styleBar->setAngle(30);
+    } else if (mode == "heatmap") {
+        m_styleBar->setStyle(PlotWidget::HeatMap);
     }
     if (mode == "blank-prompt") {   // the range changes, so the next scan asks for a blank (skippable)
         m_session.handle({{"cmd", "preset_set"}, {"name", "uvvis"}});
