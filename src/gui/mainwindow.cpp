@@ -53,6 +53,8 @@
 #include <QScreen>
 #include <QSysInfo>
 #include <QSplitter>
+#include <thread>
+#include <chrono>
 #include <QTabBar>
 #include <QShortcut>
 #include <QStackedWidget>
@@ -1152,14 +1154,28 @@ QWidget* MainWindow::buildSingleWlPage() {
     return page;
 }
 
+// Single wavelength: the plot on top, the samples table below (a splitter between them; the table part folds away).
 QWidget* MainWindow::buildSamplesBox() {
     auto* box = new QWidget;
     auto* v = new QVBoxLayout(box);
     v->setContentsMargins(0, 6, 0, 0);
     v->setSpacing(6);
-    auto* top = new QHBoxLayout;
     m_samplesTitle = label("", "title");
-    top->addWidget(m_samplesTitle);
+    v->addWidget(m_samplesTitle);
+    m_samplesSplit = new QSplitter(Qt::Vertical);
+    m_samplesSplit->setChildrenCollapsible(false);
+    m_samplesPlot = new SeriesPlot;
+    m_samplesPlot->setSamples({}, {}, {});
+    m_samplesSplit->addWidget(m_samplesPlot);
+    m_samplesTableBox = new QWidget;
+    auto* tv = new QVBoxLayout(m_samplesTableBox);
+    tv->setContentsMargins(0, 6, 0, 0);
+    tv->setSpacing(6);
+    auto* top = new QHBoxLayout;
+    m_samplesToggle = ghost("");
+    m_samplesToggle->setCheckable(true);
+    m_samplesToggle->setToolTip("Show or hide the samples table");
+    top->addWidget(m_samplesToggle);
     top->addStretch(1);
     m_samplesRepeat = ghost("Repeat");
     m_samplesRepeat->setToolTip("Measure the selected sample again");
@@ -1186,12 +1202,7 @@ QWidget* MainWindow::buildSamplesBox() {
         if (r["ok"].toBool()) message("Saved " + QFileInfo(f).fileName());
     });
     for (QPushButton* b : {m_samplesRepeat, m_samplesDelete, fresh, exp}) top->addWidget(b);
-    v->addLayout(top);
-    auto* h = new QHBoxLayout;
-    h->setSpacing(10);
-    m_samplesPlot = new SeriesPlot;
-    m_samplesPlot->setSamples({}, {}, {});
-    h->addWidget(m_samplesPlot, 5);
+    tv->addLayout(top);
     m_samplesTable = new QTableWidget(0, 6);
     m_samplesTable->setHorizontalHeaderLabels({"#", "Sample", "A", "SD", "n", "Time"});
     m_samplesTable->verticalHeader()->setVisible(false);
@@ -1200,11 +1211,43 @@ QWidget* MainWindow::buildSamplesBox() {
     m_samplesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_samplesTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_samplesTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    m_samplesTable->setMinimumWidth(380);
     connect(m_samplesTable, &QTableWidget::itemSelectionChanged, this, [this] { refresh(); });
-    h->addWidget(m_samplesTable, 6);
-    v->addLayout(h, 1);
+    tv->addWidget(m_samplesTable, 1);
+    m_samplesSplit->addWidget(m_samplesTableBox);
+    m_samplesSplit->setStretchFactor(0, 1);
+    m_samplesSplit->setStretchFactor(1, 0);
+    connect(m_samplesSplit, &QSplitter::splitterMoved, this, [this] {
+        if (m_samplesTable->isVisible()) m_wf->settings().setValue("gui/samples_split", m_samplesSplit->saveState());
+    });
+    connect(m_samplesToggle, &QPushButton::toggled, this, [this](bool open) {
+        m_wf->settings().setValue("gui/samples_open", open);
+        setSamplesOpen(open);
+    });
+    v->addWidget(m_samplesSplit, 1);
+    const bool open = m_wf->settings().value("gui/samples_open", true).toBool();
+    m_samplesToggle->setChecked(open);
+    setSamplesOpen(open);
     return box;
+}
+
+// Folded: only the table's header row stays, under a plot that takes the rest of the panel.
+void MainWindow::setSamplesOpen(bool open) {
+    m_samplesTable->setVisible(open);
+    if (open) {
+        m_samplesTableBox->setMaximumHeight(QWIDGETSIZE_MAX);
+        m_samplesSplit->handle(1)->setEnabled(true);
+        if (!m_samplesSplit->restoreState(m_wf->settings().value("gui/samples_split").toByteArray()))
+            m_samplesSplit->setSizes({420, 300});
+    } else {
+        m_samplesTableBox->setMaximumHeight(m_samplesTableBox->layout()->minimumSize().height());
+        m_samplesSplit->handle(1)->setEnabled(false);
+    }
+    updateSamplesToggle();
+}
+
+void MainWindow::updateSamplesToggle() {
+    m_samplesToggle->setText(QStringLiteral("%1 Samples (%2)").arg(m_samplesToggle->isChecked() ? QStringLiteral("▾") : QStringLiteral("▸"))
+                                 .arg(m_wf->samples().size()));
 }
 
 void MainWindow::refreshSamples(bool force) {
@@ -1214,6 +1257,7 @@ void MainWindow::refreshSamples(bool force) {
     QString key = QString::number(rows.size()) + (conc ? "c" : "") + m_wf->samplesFile();
     for (const auto& q : rows) key += q.file + QString::number(q.conc);
     m_samplesTitle->setText(QStringLiteral("A at %1 nm").arg(m_swNm->value(), 0, 'g', 6));
+    updateSamplesToggle();
     if (m_mode == kModeSingleWl) {
         m_lastName->setText(m_wf->samplesFile().isEmpty() ? QStringLiteral("Samples") : QFileInfo(m_wf->samplesFile()).completeBaseName());
         m_readout->setText(QStringLiteral("%1 samples").arg(rows.size()));
@@ -3107,16 +3151,17 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         m_whatScan->setChecked(true);
         setMode(1);
         onBigButton();
-    } else if (mode == "wavelength") {   // Single wavelength: a blank at 520 nm, then five samples
+    } else if (mode == "wavelength") {   // Single wavelength: a blank at 520 nm, then seven samples
         m_session.handle({{"cmd", "sample"}, {"name", "dye"}});
         m_swNm->setValue(520);
         setMode(kModeSingleWl);
         m_session.handle({{"cmd", "blank"}, {"nm", 520}, {"name", "water"}});
         m_session.waitIdle(60000);
-        for (double c : {0.2, 0.4, 0.6, 0.8, 1.0}) {
+        for (double c : {0.1, 0.2, 0.3, 0.4, 0.6, 0.8, 1.0}) {
             m_session.handle({{"cmd", "sim"}, {"key", "concentration"}, {"value", c}});
             m_session.handle({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 2}});
             m_session.waitIdle(60000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));   // rows a second apart on the clock
         }
         refreshSamples(true);
     } else if (mode == "kinetics") {   // Series: one wavelength, as fast as possible, until Stop
