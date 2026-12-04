@@ -60,12 +60,123 @@ private slots:
         for (const char* no : {"REG:UVLA:EN", "REG:VISLA:EN", "REG:LAMP:MOD manual", "REG:UVLA:STAT? STA",
                                "SERV:UVLA:LIFET?", "SERV:IICB:DATA 36", "SYST:TIME:HOUR 9", "REG:LAMP:DEP:WAV[2]  500.000000",
                                "REG:LAMP:DEP:WAV[2] 319.200000",
-                               "REG:MPLIER:GAIN 111", "REG:BEAM:MOD SBR", "REG:MONO:IN",   // other values
+                               "REG:MPLIER:GAIN 111", "REG:BEAM:MOD SB", "REG:MONO:IN",   // other values
                                // out of range or not the seen form
                                "REG:SCAN:STA 4000.000000", "REG:SCAN:STA 800", "REG:SCAN:STA  800.000000",
                                "REG:SLIT:DEP:POS[2] 1.900000", "REG:SLIT:DEP:POS[2]  9.000000",
-                               "REG:SLIT:DEP:POS[1]  1.000000", "REG:SCAN:INT 0.001000", "SYST:STAT?\n", ""})
+                               "REG:SLIT:DEP:POS[1]  25.000000", "REG:SCAN:INT 0.001000", "SYST:STAT?\n", ""})
             QVERIFY2(!checkLine(no, nullptr), no);
+    }
+
+    void allowlistSettings() {   // every instrument setting, at its defaults and at other values, sends allowed lines
+        const QJsonObject other{{"sample_beam", "rear"}, {"sample_attenuator", "1"}, {"reference_attenuator", "10"},
+                                {"beam_mask_pct", 50}, {"nir_slit", "fixed"}, {"nir_slit_nm", 5.0},
+                                {"nir_response_s", 0.48}, {"pmt_gain", 50}, {"nir_gain", 3}, {"grating_change_nm", 850.0},
+                                {"detector_change_nm", 840.0}, {"lamp_change_nm", 340.0}, {"filters", "table"}};
+        for (const QString& ord : {"", "%T", "%R", "E1", "E2"})
+            for (const QJsonObject& c : {QJsonObject{}, other}) {
+                ScanParams p;
+                p.ordinate = ord;
+                p.slitNm = 0.5;
+                p.integrationS = 1.0;
+                for (const QString& sub : subsystems())
+                    for (const QString& l : subsystemLines(sub, p, c)) QVERIFY2(checkLine(l.toLatin1(), nullptr), qPrintable(l));
+            }
+        // the forms seen from the vendor program, one per setting (2026-12-04)
+        ScanParams e1;
+        e1.ordinate = "E1";
+        QCOMPARE(subsystemLines("BEAM", e1, {}), (QStringList{"REG:BEAM:MOD SBS", "REG:BEAM:EN"}));
+        e1.ordinate = "E2";
+        QCOMPARE(subsystemLines("BEAM", e1, {}), (QStringList{"REG:BEAM:MOD SBR", "REG:BEAM:EN"}));
+        QCOMPARE(subsystemLines("MPLIER", e1, other), (QStringList{"REG:MPLIER:GAIN 50", "REG:MPLIER:EN"}));
+        QCOMPARE(subsystemLines("MPLIER", {}, other), (QStringList{"REG:MPLIER:GAIN 30", "REG:MPLIER:EN"}));   // A: 30
+        QCOMPARE(subsystemLines("PBS", {}, other), (QStringList{"REG:PBS:MOD fix", "REG:PBS:GAIN 3", "REG:PBS:EN"}));
+        QCOMPARE(subsystemLines("CBM", {}, other), (QStringList{"REG:CBM:MOD fix", "REG:CBM:POS 50", "REG:CBM:EN"}));
+        QCOMPARE(subsystemLines("RBATT", {}, other), (QStringList{"REG:RBATT:MOD fix", "REG:RBATT:POS 10", "REG:RBATT:EN"}));
+        QCOMPARE(subsystemLines("SBATT", {}, other), (QStringList{"REG:SBATT:MOD fix", "REG:SBATT:POS 1", "REG:SBATT:EN"}));
+        QCOMPARE(subsystemLines("SAMP", {}, other), (QStringList{"REG:SAMP:POS rear", "REG:SAMP:EN"}));
+        QCOMPARE(subsystemLines("SLIT", {}, other).at(3), QStringLiteral("REG:SLIT:DEP:POS[1]  5.000000"));
+        QCOMPARE(subsystemLines("SLIT", {}, other).at(4), QStringLiteral("REG:SLIT:DEP:WAV[2]  850.000000"));
+        QCOMPARE(subsystemLines("GRAT", {}, other).at(4), QStringLiteral("REG:GRAT:DEP:WAV[2]  850.000000"));
+        QCOMPARE(subsystemLines("AVER", {}, other).at(3), QStringLiteral("REG:AVER:DEP:TIME[1]  0.480000"));
+        QCOMPARE(subsystemLines("AVER", {}, other).at(4), QStringLiteral("REG:AVER:DEP:WAV[2]  840.000000"));
+        QCOMPARE(subsystemLines("DET", {}, other).at(4), QStringLiteral("REG:DET:DEP:WAV[2]  840.000000"));
+        QCOMPARE(subsystemLines("LAMP", {}, other).at(4), QStringLiteral("REG:LAMP:DEP:WAV[2]  340.000000"));
+        const QStringList filt = subsystemLines("FILT", {}, other);
+        QCOMPARE(filt.size(), 46);
+        QCOMPARE(filt.at(4), QStringLiteral("REG:FILT:DEP:WAV[2]  2620.800000"));
+        QCOMPARE(filt.at(27), QStringLiteral("REG:FILT:DEP:WAV[2]  2680.800000"));
+        QCOMPARE(subsystemLines("FILT", {}, {}).first(), QStringLiteral("REG:FILT:MOD DEF"));
+        // out of the vendor program's ranges and choices
+        for (const char* no : {"REG:LAMP:DEP:WAV[2]  360.000000", "REG:GRAT:DEP:WAV[2]  950.000000",
+                               "REG:DET:DEP:WAV[2]  650.000000", "REG:MPLIER:GAIN 100", "REG:MPLIER:GAIN 0",
+                               "REG:PBS:GAIN 11", "REG:PBS:GAIN 1.5", "REG:CBM:POS 101", "REG:SBATT:POS 50",
+                               "REG:RBATT:POS 5", "REG:SAMP:POS back", "REG:AVER:DEP:TIME[1]  11.000000",
+                               "REG:SLIT:DEP:POS[1]  0.100000", "REG:UVLA:STAT off", "REG:SBATT:MOD auto"})
+            QVERIFY2(!checkLine(no, nullptr), no);
+        // and the driver refuses them before anything is sent
+        LambdaDriver d;
+        QString e;
+        QVERIFY(!d.applySettings({{"lamp_change_nm", 360.0}}, nullptr, &e));
+        QVERIFY(d.applySettings(other, nullptr, &e));
+    }
+
+    void onlyChangedSubsystemsSent() {   // as the vendor program at Start: only what changed, a changed table whole
+        TrafficLog log;
+        auto simu = std::make_unique<LambdaSimulator>();
+        simu->setTimeScale(0.01);
+        LambdaSimulator* sim = simu.get();
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        LambdaDriver d;
+        d.setTransport(&io);
+        QJsonObject id;
+        QString e;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        ScanParams p;
+        p.startNm = 800;
+        p.endNm = 795;
+        p.stepNm = 1;
+        p.slitNm = 2;
+        p.integrationS = 0.2;
+        Spectrum s;
+        std::atomic_bool go{false};
+        // the lines between REG:SCAN:EN and REG:SCAN:RUN of the last scan
+        auto between = [&] {
+            const QByteArray r = sim->received();
+            const int run = r.lastIndexOf("REG:SCAN:RUN");
+            const int en = r.lastIndexOf("REG:SCAN:EN\n", run);
+            QStringList l = QString::fromLatin1(r.mid(en + 12, run - en - 12)).split('\n', Qt::SkipEmptyParts);
+            l.removeAll("SYST:STAT?");
+            return l;
+        };
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));
+        QStringList first = between();   // after connect: slit, response and filters (not sent at connect)
+        QVERIFY(first.contains("REG:SLIT:EN") && first.contains("REG:AVER:EN") && first.contains("REG:FILT:MOD DEF"));
+        QVERIFY(!first.contains("REG:BEAM:EN") && !first.contains("REG:PBS:EN") && !first.contains("REG:LAMP:EN"));
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));
+        QVERIFY2(between().isEmpty(), qPrintable(between().join(" | ")));   // nothing changed: nothing sent
+        QVERIFY(d.applySettings({{"nir_gain", 3}}, nullptr, &e));
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));
+        QCOMPARE(between(), (QStringList{"REG:PBS:MOD fix", "REG:PBS:GAIN 3", "REG:PBS:EN"}));
+        QVERIFY(d.applySettings({{"detector_change_nm", 840.0}}, nullptr, &e));
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));
+        const QStringList det = between();   // the response and detector tables, whole
+        QCOMPARE(det.size(), 14);
+        QCOMPARE(det.first(), QStringLiteral("REG:AVER:MOD auto"));
+        QCOMPARE(det.last(), QStringLiteral("REG:DET:EN"));
+        p.ordinate = "E1";
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));
+        QCOMPARE(between(), (QStringList{"REG:BEAM:MOD SBS", "REG:BEAM:EN"}));   // gain 30, as in A: not resent
+        QVERIFY(d.applySettings({{"pmt_gain", 50}}, nullptr, &e));
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));
+        QCOMPARE(between(), (QStringList{"REG:MPLIER:GAIN 50", "REG:MPLIER:EN"}));
+        QCOMPARE(s.meta["ordinate_mode"].toString(), QStringLiteral("E1"));
+        p.ordinate.clear();
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));
+        QCOMPARE(between(), (QStringList{"REG:BEAM:MOD DB", "REG:BEAM:EN", "REG:MPLIER:GAIN 30", "REG:MPLIER:EN"}));
+        QCOMPARE(s.size(), 6);
     }
 
     void stopAfterSetupSendsSystStop() {   // Banshee, 2026-12-02: a stop between REG:SCAN:EN and RUN

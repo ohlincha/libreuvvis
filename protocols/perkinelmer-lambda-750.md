@@ -273,15 +273,20 @@ Other reports: `DIAG:0TCAL?` → `Date: …;0T sample 1979,1978,…;0T reference
 
 Only these forms, checked line by line before writing (`lambda::checkLine`):
 `SYST:STAT?`, `SYST:ID?`, `SYST:VERS?`, `SYST:STOP`, `SERV:INST:SERN?`, the `DIAG:` queries of sections 4 and 9,
-`REG:SCAN:MODE MONO|STA|INT|END|EN|RUN|DATA?`, `REG:MONO:POS|EN`, `REG:0TCAL:MOD MEASURE|EN|SAVE`, and the slit and
-response-time tables exactly as in section 6 with only `SLIT:DEP:POS[2]` (0.05–5 nm) and `AVER:DEP:TIME[1|2]`
-(0.04–5 s) varied. Wavelengths 175–3300 nm, data interval 0.01–5 nm. Not: lamp on/off (`UVLA`/`VISLA`), I²C, the clock, the
-filter table and any value other than the start-up setup of section 9 (detector, gain, beam, attenuators, sample position).
+`REG:SCAN:MODE MONO|STA|INT|END|EN|RUN|DATA?`, `REG:MONO:POS|EN`, `REG:0TCAL:MOD MEASURE|EN|SAVE`, the start-up
+setup of section 8 at connect, and at Start the settings of section 14 in the forms the vendor program sent, within
+its ranges and choices: UV/Vis slit 0.05–5 nm, NIR slit servo or 0.2–20 nm, response 0.04–10 s, grating and
+detector change 700–900 nm, lamp change 300–350 nm, PMT gain 1–99 (E1/E2 only; otherwise 30), PbS gain 0–10,
+beam mask 0–100 %, attenuators 0/1/10/100 %, sample beam front/rear, beam mode DB/SBS/SBR, filters default or the
+table. Wavelengths 175–3300 nm, data interval 0.01–5 nm. As the vendor program (0.6.27): only the subsystems whose
+lines differ from what was last sent go out, a changed table whole, after `REG:SCAN:EN`. Not: lamp on/off
+(`UVLA`/`VISLA`), the automatic attenuator, Programmed / Sample Table modes, I²C, the clock.
 
 ## 12. Not known yet
 
 - A saved vendor result file from a recorded scan, to tie the wire values to the file's ordinates directly.
-- Deliberate changes of the other settings one at a time (gains, attenuators, beam mode).
+- The real answers to `DIAG:TEMP:OPT?` and `REG:DET:NAM? STA`; the choice logic of the automatic sample-beam
+  attenuator; what the instrument does with each setting (section 14 is the PC's side only).
 - What `REG:FILT:…DEF` selects, `REG:MONO:IN`, and the meaning of `-241` beyond "nothing there".
 - Whether the instrument keeps the tables over a power cycle (if not, a scan after power-on without the vendor
   software may run with defaults).
@@ -313,6 +318,37 @@ there are the simulator's, so only the PC's side counts as evidence.
 - **Filter positions** (from the vendor's documentation, for `REG:FILT:DEP`): positions 1 to 10 are the
   order-sorting filters in the order of the table in section 6 (1 below 319.2 nm is a glass filter, 2 is open);
   a further position blocks the beam (0 %T).
+
+## 14. Each setting of UV WinLab 6.0.4, one at a time (emulated, 2026-12-04)
+
+Method "Scan – Lambda 750", Data Collection page; each setting changed, then Start, then Cancel at the autozero
+prompt. Editing sends nothing; at Start UV WinLab sends `REG:0TCAL:MOD MEASURE`, `:EN`, `:SAVE`, the scan parameters
+that changed (`REG:SCAN:STA|INT|END x.xxxxxx`), `REG:SCAN:EN`, and then **only the subsystems whose settings changed**,
+a table whole (two spaces before indexed values). Order seen: SLIT, GRAT, AVER, DET, LAMP, BEAM, MPLIER, SBATT, RBATT,
+SAMP, FILT.
+
+| Setting (UI) | Choices / range | Lines |
+|---|---|---|
+| From, To, Data interval | nm | `REG:SCAN:STA`, `REG:SCAN:END`, `REG:SCAN:INT` |
+| Ordinate | A, %T, E1, E2, %R | `REG:BEAM:MOD DB` (A, %T, %R) / `SBS` (E1) / `SBR` (E2), `REG:BEAM:EN`; resent on every ordinate change |
+| PMT slit | Fixed (0.05–5), Programmed, Sample Table | `REG:SLIT:DEP:POS[2]  x` in the SLIT table |
+| PbS slit | Fixed (0.2–20), Servo, Programmed, Sample Table | `REG:SLIT:DEP:POS[1]  servo` or `  x` |
+| PMT / PbS response | 0.04–10 s | `REG:AVER:DEP:TIME[2]` / `TIME[1]` in the AVER table |
+| PMT gain | "Auto" for A/%T/%R; a number for E1/E2 | `REG:MPLIER:GAIN n`, `REG:MPLIER:EN` (A: 30) |
+| PbS gain | number | `REG:PBS:MOD fix`, `REG:PBS:GAIN n`, `REG:PBS:EN` |
+| Monochromator (grating) change | nm (700–900 documented) | `WAV[2]` of the SLIT, GRAT, AVER and DET tables (the detector change follows) |
+| Detector change | nm | `WAV[2]` of the AVER and DET tables |
+| Lamp change | nm (300–350 advised) | `REG:LAMP:DEP:WAV[2]` in the LAMP table |
+| D2 lamp box | on/off | `REG:UVLA:STAT off|on`, `REG:UVLA:EN` (LibreUVVis: never) |
+| Filter box | on/off | on: `REG:FILT:MOD auto`, `NUM 10`, `WAV[i]  …`, `POS[i]  10…1`, `EN`, twice (the first copy has 2620.8 nm for entry 2, the second 2680.8); off: the `DEF` block |
+| CBM | % (Fixed, Sample Table) | `REG:CBM:MOD fix`, `REG:CBM:POS n`, `REG:CBM:EN` |
+| Attenuators | rear (reference) and front (sample): 0, 1, 10, 100 %, Sample Table; front also Automatic | `REG:RBATT:…` / `REG:SBATT:MOD fix`, `POS n`, `EN` |
+| Beam Selection | front / rear | `REG:SAMP:POS front|rear`, `REG:SAMP:EN` |
+| 0 %T / blocked-beam baseline | box | uses `REG:SBATT:POS 0` during the corrections |
+| Cycles, scan speed (read-only), CBD | | nothing sent |
+
+**Seen on Banshee (30 Nov, 4 scans):** after `REG:SCAN:RUN` → `OK: REG`, the first `REG:SCAN:DATA?` is not
+answered until the first point exists (about 4.8 s); the simulator does the same since 0.6.27.
 
 ## Recording notes
 

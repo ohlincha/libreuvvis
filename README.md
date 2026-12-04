@@ -5,7 +5,7 @@ software over their RS-232 ports:
 
 | Instrument | Protocol | Driver |
 |---|---|---|
-| PerkinElmer **Lambda 750** UV/Vis/NIR (very likely also the Lambda 900, whose firmware it shares) | [protocols/perkinelmer-lambda-750.md](protocols/perkinelmer-lambda-750.md) | status, scan (start, end, data interval, UV/Vis slit, response time), background and absorbance, auto zero (0 %T), go to wavelength, stop |
+| PerkinElmer **Lambda 750** UV/Vis/NIR (very likely also the Lambda 900, whose firmware it shares) | [protocols/perkinelmer-lambda-750.md](protocols/perkinelmer-lambda-750.md) | status, scan (start, end, data interval, UV/Vis slit, response time, ordinate A / %T / %R / E1 / E2), background and absorbance, auto zero (0 %T), go to wavelength, stop; Advanced settings: sample beam (holder A/B), attenuators, beam mask, NIR slit (servo or fixed), NIR response, detector gains, grating, detector and lamp change, filter table (0.6.27, emulated against the vendor software, untested on the instrument) |
 | Shimadzu **UV-2101PC** | [protocols/shimadzu-uv-2101pc.md](protocols/shimadzu-uv-2101pc.md) | status, Photometer On if needed, scan (start, end, data interval, slit, speed), stop, the instrument's baseline, auto zero, go to wavelength, lamp state (read only); reads the vendor's `.SPC` files (Abs, %T, %R, Energy) |
 
 > **Shimadzu UV-2101PC: tested 2026-12-02: cold connect, self-test, one scan** (with 0.6.1). **Lambda 750: tested 2026-12-02: connect, 0 %T, scans** (0.6.5 left a finished scan open on the instrument; fixed in 0.6.7, untested). The protocols were worked out by listening to the vendor software (a passive

@@ -3,6 +3,8 @@
 #include "core/trafficlog.h"
 
 #include <QDeadlineTimer>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
 #include <QThread>
@@ -90,17 +92,38 @@ bool checkLine(const QByteArray& line, QString* why) {
         "REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000", "REG:LAMP:DEP:POS[1]  vis",
         "REG:LAMP:DEP:POS[2]  uv", "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN",
         "REG:GRAT:MOD auto", "REG:GRAT:DEP:NUM 2", "REG:GRAT:DEP:WAV[1]  3350.000000", "REG:GRAT:DEP:POS[1]  NIR",
-        "REG:GRAT:DEP:WAV[2]  860.800000", "REG:GRAT:DEP:POS[2]  UVVIS", "REG:GRAT:EN"};
+        "REG:GRAT:DEP:WAV[2]  860.800000", "REG:GRAT:DEP:POS[2]  UVVIS", "REG:GRAT:EN",
+        // the vendor program's settings, one at a time against the emulator (2026-12-04): ordinate E1/E2 (single
+        // beam), rear sample beam, and the filters (default, or the table; the first copy of the table has 2620.8)
+        "REG:BEAM:MOD SBS", "REG:BEAM:MOD SBR", "REG:SAMP:POS rear",
+        "REG:FILT:MOD DEF", "REG:FILT:DEP:NUM DEF", "REG:FILT:DEP:WAV DEF", "REG:FILT:DEP:POS DEF", "REG:FILT:EN",
+        "REG:FILT:MOD auto", "REG:FILT:DEP:NUM 10", "REG:FILT:DEP:WAV[1]  3350.000000",
+        "REG:FILT:DEP:WAV[2]  2620.800000", "REG:FILT:DEP:WAV[2]  2680.800000", "REG:FILT:DEP:WAV[3]  1670.400000",
+        "REG:FILT:DEP:WAV[4]  1190.400000", "REG:FILT:DEP:WAV[5]  810.400000", "REG:FILT:DEP:WAV[6]  690.400000",
+        "REG:FILT:DEP:WAV[7]  562.400000", "REG:FILT:DEP:WAV[8]  379.200000", "REG:FILT:DEP:WAV[9]  319.200000",
+        "REG:FILT:DEP:WAV[10]  150.000000", "REG:FILT:DEP:POS[1]  10", "REG:FILT:DEP:POS[2]  9",
+        "REG:FILT:DEP:POS[3]  8", "REG:FILT:DEP:POS[4]  7", "REG:FILT:DEP:POS[5]  6", "REG:FILT:DEP:POS[6]  5",
+        "REG:FILT:DEP:POS[7]  4", "REG:FILT:DEP:POS[8]  3", "REG:FILT:DEP:POS[9]  2", "REG:FILT:DEP:POS[10]  1",
+        // attenuators: the vendor program's choices 0, 1, 10, 100 %
+        "REG:SBATT:POS 0", "REG:SBATT:POS 1", "REG:SBATT:POS 10", "REG:RBATT:POS 0", "REG:RBATT:POS 1",
+        "REG:RBATT:POS 10"};
     if (exact.contains(line)) return true;
     struct Form { QRegularExpression re; double lo, hi; const char* what; };
     static const Form forms[] = {
         {QRegularExpression(R"(^REG:SCAN:(?:STA|END) (\d+\.\d{6})$)"), kMinNm, kMaxNm, "wavelength 175 to 3300 nm"},
         {QRegularExpression(R"(^REG:MONO:POS (\d+\.\d{6})$)"), kMinNm, kMaxNm, "wavelength 175 to 3300 nm"},
         {QRegularExpression(R"(^REG:SCAN:INT (\d+\.\d{6})$)"), 0.01, 5, "data interval 0.01 to 5 nm"},
-        // lamp change wavelength (vendor default 319.2; adjustable in the vendor program, range inferred)
-        {QRegularExpression(R"(^REG:LAMP:DEP:WAV\[2\]  (\d+\.\d{6})$)"), 250, 400, "lamp change 250 to 400 nm"},
+        // lamp change (default 319.2; the vendor's documentation advises 300 to 350 nm)
+        {QRegularExpression(R"(^REG:LAMP:DEP:WAV\[2\]  (\d+\.\d{6})$)"), 300, 350, "lamp change 300 to 350 nm"},
         {QRegularExpression(R"(^REG:SLIT:DEP:POS\[2\]  (\d+\.\d{6})$)"), 0.05, 5, "UV/Vis slit 0.05 to 5 nm"},
-        {QRegularExpression(R"(^REG:AVER:DEP:TIME\[[12]\]  (\d+\.\d{6})$)"), 0.04, 5, "response time 0.04 to 5 s"},
+        {QRegularExpression(R"(^REG:SLIT:DEP:POS\[1\]  (\d+\.\d{6})$)"), 0.2, 20, "NIR slit 0.2 to 20 nm"},
+        {QRegularExpression(R"(^REG:AVER:DEP:TIME\[[12]\]  (\d+\.\d{6})$)"), 0.04, 10, "response time 0.04 to 10 s"},
+        // grating (SLIT, GRAT) and detector (AVER, DET) change points (default 860.8; documented range 700 to 900 nm)
+        {QRegularExpression(R"(^REG:(?:SLIT|GRAT|AVER|DET):DEP:WAV\[2\]  (\d+\.\d{6})$)"), 700, 900,
+         "change point 700 to 900 nm"},
+        {QRegularExpression(R"(^REG:MPLIER:GAIN (\d{1,2})$)"), 1, 99, "PMT gain 1 to 99"},
+        {QRegularExpression(R"(^REG:PBS:GAIN (\d{1,2})$)"), 0, 10, "PbS gain 0 to 10"},
+        {QRegularExpression(R"(^REG:CBM:POS (\d{1,3})$)"), 0, 100, "beam mask 0 to 100 %"},
     };
     const QString s = QString::fromLatin1(line);
     for (const Form& f : forms) {
@@ -113,6 +136,108 @@ bool checkLine(const QByteArray& line, QString* why) {
     }
     if (why) *why = QStringLiteral("not on the list of allowed commands");
     return false;
+}
+
+QJsonArray settingsSchema() {
+    auto num = [](const char* key, const char* label, double lo, double hi, int dec, double def, const char* note) {
+        return QJsonObject{{"key", key}, {"label", label}, {"type", "number"}, {"min", lo}, {"max", hi},
+                           {"decimals", dec}, {"default", def}, {"advanced", true}, {"note", note}};
+    };
+    auto choice = [](const char* key, const char* label, const QStringList& ch, const QStringList& labels,
+                     const char* def, const char* note) {
+        return QJsonObject{{"key", key}, {"label", label}, {"type", "choice"},
+                           {"choices", QJsonArray::fromStringList(ch)}, {"choice_labels", QJsonArray::fromStringList(labels)},
+                           {"default", def}, {"advanced", true}, {"note", note}};
+    };
+    const QStringList pct{"100", "10", "1", "0"}, pctLabels{"100 %", "10 %", "1 %", "0 % (closed)"};
+    return {
+        choice("sample_beam", "Sample beam", {"front", "rear"}, {"Front holder (A)", "Rear holder (B)"}, "front",
+               "The holder whose beam is measured as the sample; the other holder is the reference."),
+        choice("sample_attenuator", "Sample beam attenuator", pct, pctLabels, "100",
+               "Light let through in the sample beam."),
+        choice("reference_attenuator", "Reference beam attenuator", pct, pctLabels, "100",
+               "Light let through in the reference beam. Less light here reduces noise for strongly absorbing samples."),
+        num("beam_mask_pct", "Beam mask (%)", 0, 100, 0, 100, "Height of both beams: 100 % fully open."),
+        choice("nir_slit", "NIR slit", {"servo", "fixed"}, {"Servo", "Fixed"}, "servo",
+               "Servo opens and closes the NIR slit to keep the energy constant."),
+        num("nir_slit_nm", "NIR slit width, fixed (nm)", 0.2, 20, 2, 2.0, "Used when the NIR slit is Fixed."),
+        num("nir_response_s", "NIR response (s)", 0.04, 10, 2, 0.2,
+            "Averaging time per data point above the detector change. Below it, the response set for the scan."),
+        num("pmt_gain", "UV/Vis detector gain (E1, E2)", 1, 99, 0, 30,
+            "Photomultiplier gain for E1 and E2 scans. Other ordinates use the standard gain."),
+        num("nir_gain", "NIR detector gain", 0, 10, 0, 1, "Gain of the NIR (PbS) detector."),
+        num("grating_change_nm", "Grating change (nm)", 700, 900, 1, 860.8,
+            "Where the NIR grating and the NIR slit take over."),
+        num("detector_change_nm", "Detector change (nm)", 700, 900, 1, 860.8,
+            "Where the NIR detector and the NIR response take over."),
+        num("lamp_change_nm", "Lamp change (nm)", 300, 350, 1, 319.2,
+            "Below this wavelength the deuterium (UV) lamp lights the sample, above it the tungsten (visible) lamp."),
+        choice("filters", "Order-sorting filters", {"default", "table"}, {"Instrument default", "Filter table"},
+               "default", "Filter table: the filters change at fixed wavelengths from 3350 down to 150 nm."),
+    };
+}
+
+const QStringList& subsystems() {
+    static const QStringList s{"SLIT", "GRAT", "AVER", "DET", "LAMP", "BEAM", "MPLIER", "PBS",
+                               "CBM",  "SBATT", "RBATT", "SAMP", "FILT"};
+    return s;
+}
+
+QStringList subsystemLines(const QString& sub, const ScanParams& p, const QJsonObject& c0) {
+    QJsonObject c;
+    for (const QJsonValue& v : settingsSchema()) c[v.toObject()["key"].toString()] = v.toObject()["default"];
+    for (auto it = c0.begin(); it != c0.end(); ++it) c[it.key()] = it.value();
+    auto f6 = [](double v) { return QString::fromLatin1(fmt6(v)); };
+    auto n = [&c](const char* k) { return c[k].isString() ? c[k].toString().toDouble() : c[k].toDouble(); };
+    auto i = [&n](const char* k) { return QString::number(int(std::lround(n(k)))); };
+    const bool single = p.ordinate == "E1" || p.ordinate == "E2";
+    if (sub == "SLIT")
+        return {"REG:SLIT:MOD auto", "REG:SLIT:DEP:NUM 2", "REG:SLIT:DEP:WAV[1]  3350.000000",
+                "REG:SLIT:DEP:POS[1]  " + (c["nir_slit"].toString() == "fixed" ? f6(n("nir_slit_nm")) : QStringLiteral("servo")),
+                "REG:SLIT:DEP:WAV[2]  " + f6(n("grating_change_nm")),
+                "REG:SLIT:DEP:POS[2]  " + f6(std::isfinite(p.slitNm) ? p.slitNm : 2.0), "REG:SLIT:EN"};
+    if (sub == "GRAT")
+        return {"REG:GRAT:MOD auto", "REG:GRAT:DEP:NUM 2", "REG:GRAT:DEP:WAV[1]  3350.000000", "REG:GRAT:DEP:POS[1]  NIR",
+                "REG:GRAT:DEP:WAV[2]  " + f6(n("grating_change_nm")), "REG:GRAT:DEP:POS[2]  UVVIS", "REG:GRAT:EN"};
+    if (sub == "AVER")
+        return {"REG:AVER:MOD auto", "REG:AVER:DEP:NUM 2", "REG:AVER:DEP:WAV[1]  3350.000000",
+                "REG:AVER:DEP:TIME[1]  " + f6(n("nir_response_s")), "REG:AVER:DEP:WAV[2]  " + f6(n("detector_change_nm")),
+                "REG:AVER:DEP:TIME[2]  " + f6(std::isfinite(p.integrationS) ? p.integrationS : 0.2), "REG:AVER:EN"};
+    if (sub == "DET")
+        return {"REG:DET:MOD auto", "REG:DET:DEP:NUM 2", "REG:DET:DEP:WAV[1]  3350.000000", "REG:DET:DEP:POS[1]  PBS",
+                "REG:DET:DEP:WAV[2]  " + f6(n("detector_change_nm")), "REG:DET:DEP:POS[2]  PMT", "REG:DET:EN"};
+    if (sub == "LAMP")   // where each lamp lights the sample; never whether a lamp is on
+        return {"REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000", "REG:LAMP:DEP:POS[1]  vis",
+                "REG:LAMP:DEP:WAV[2]  " + f6(n("lamp_change_nm")), "REG:LAMP:DEP:POS[2]  uv",
+                "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN"};
+    if (sub == "BEAM")
+        return {QStringLiteral("REG:BEAM:MOD ") + (p.ordinate == "E1" ? "SBS" : p.ordinate == "E2" ? "SBR" : "DB"),
+                "REG:BEAM:EN"};
+    if (sub == "MPLIER") return {"REG:MPLIER:GAIN " + (single ? i("pmt_gain") : QStringLiteral("30")), "REG:MPLIER:EN"};
+    if (sub == "PBS") return {"REG:PBS:MOD fix", "REG:PBS:GAIN " + i("nir_gain"), "REG:PBS:EN"};
+    if (sub == "CBM") return {"REG:CBM:MOD fix", "REG:CBM:POS " + i("beam_mask_pct"), "REG:CBM:EN"};
+    if (sub == "SBATT") return {"REG:SBATT:MOD fix", "REG:SBATT:POS " + i("sample_attenuator"), "REG:SBATT:EN"};
+    if (sub == "RBATT") return {"REG:RBATT:MOD fix", "REG:RBATT:POS " + i("reference_attenuator"), "REG:RBATT:EN"};
+    if (sub == "SAMP") return {"REG:SAMP:POS " + (c["sample_beam"].toString() == "rear" ? QStringLiteral("rear") : QStringLiteral("front")),
+                               "REG:SAMP:EN"};
+    if (sub == "FILT") {
+        if (c["filters"].toString() != "table")
+            return {"REG:FILT:MOD DEF", "REG:FILT:DEP:NUM DEF", "REG:FILT:DEP:WAV DEF", "REG:FILT:DEP:POS DEF", "REG:FILT:EN"};
+        // the table goes out twice; the first copy has 2620.8 nm for the second filter (as the vendor program sent it)
+        static const double wav[] = {3350, 2680.8, 1670.4, 1190.4, 810.4, 690.4, 562.4, 379.2, 319.2, 150};
+        QStringList l;
+        for (int copy = 0; copy < 2; ++copy) {
+            l << "REG:FILT:MOD auto" << "REG:FILT:DEP:NUM 10";
+            for (int k = 0; k < 10; ++k) {
+                const double w = (copy == 0 && k == 1) ? 2620.8 : wav[k];
+                l << QStringLiteral("REG:FILT:DEP:WAV[%1]  %2").arg(k + 1).arg(f6(w))
+                  << QStringLiteral("REG:FILT:DEP:POS[%1]  %2").arg(k + 1).arg(10 - k);
+            }
+            l << "REG:FILT:EN";
+        }
+        return l;
+    }
+    return {};
 }
 
 }  // namespace lambda
@@ -150,19 +275,16 @@ Capabilities LambdaDriver::capabilities() const {
     c.defaultStep = 1.0;
     c.defaultSlit = 2.0;
     c.defaultIntegration = 0.2;
-    c.settings = QJsonArray{
-        QJsonObject{{"key", "lamp_change_nm"}, {"label", "Lamp change wavelength (nm)"}, {"type", "number"},
-                    {"min", 250.0}, {"max", 400.0}, {"decimals", 1}, {"default", 319.2}, {"advanced", true},
-                    {"note", "Below this wavelength the deuterium (UV) lamp lights the sample, above it the "
-                             "tungsten (visible) lamp."}}};
+    c.ordinates = {"A", "%T", "%R", "E1", "E2"};
+    c.settings = settingsSchema();
     c.notes = {
         "A scan measures the instrument's energy signal; measure the blank first, then samples are shown as "
-        "A = log10(E_blank/E_sample).",
-        "Slit: the UV/Vis (PMT) slit below 860.8 nm; the NIR slit stays on servo control.",
-        "Averaging time: the same value on both sides of 860.8 nm.",
-        "Scan speed follows from the data interval and the averaging time.",
-        "At connect the standard measuring setup is sent: double beam, detector and grating change at 860.8 nm, "
-        "lamp change at the set wavelength (319.2 nm unless changed). Lamps are never switched on or off.",
+        "A = log10(E_blank/E_sample) (or %T, %R = 100·E_sample/E_blank).",
+        "E1 and E2 measure the sample beam or the reference beam alone (single beam): the energy itself, no blank.",
+        "Slit and response on the scan settings are the UV/Vis ones; the NIR slit, NIR response, gains, change "
+        "points, attenuators, beam mask and sample beam are under Advanced settings.",
+        "Settings go to the instrument when a measurement starts; only those that changed are sent.",
+        "Lamps are never switched on or off.",
         "The instrument does not report detector saturation: values fall to about 0 or below, and the result is "
         "flagged.",
     };
@@ -177,53 +299,52 @@ QStringList LambdaDriver::connectPlan() const {
             "then idle polling: SYST:STAT?, DIAG:MONO:POS?, DIAG:SLIT:POS?, DIAG:IDLE:DATA?"};
 }
 
-QStringList LambdaDriver::slitLines(double slit) const {
-    return {"REG:SLIT:MOD auto", "REG:SLIT:DEP:NUM 2", "REG:SLIT:DEP:WAV[1]  3350.000000",
-            "REG:SLIT:DEP:POS[1]  servo", "REG:SLIT:DEP:WAV[2]  860.800000",
-            "REG:SLIT:DEP:POS[2]  " + QString::fromLatin1(fmt6(slit)), "REG:SLIT:EN"};
-}
-
-QStringList LambdaDriver::changeoverLines() const {
-    return {"REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000", "REG:LAMP:DEP:POS[1]  vis",
-            "REG:LAMP:DEP:WAV[2]  " + QString::fromLatin1(fmt6(m_lampChange)), "REG:LAMP:DEP:POS[2]  uv",
-            "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN",
-            "REG:GRAT:MOD auto", "REG:GRAT:DEP:NUM 2", "REG:GRAT:DEP:WAV[1]  3350.000000", "REG:GRAT:DEP:POS[1]  NIR",
-            "REG:GRAT:DEP:WAV[2]  860.800000", "REG:GRAT:DEP:POS[2]  UVVIS", "REG:GRAT:EN"};
-}
-
 bool LambdaDriver::applySettings(const QJsonObject& values, QJsonObject* now, QString* error) {
-    const double old = m_lampChange;
-    if (values.contains("lamp_change_nm")) m_lampChange = values["lamp_change_nm"].toDouble(m_lampChange);
-    const QStringList lines = changeoverLines();
-    for (const QString& l : lines) {   // checked first, so nothing is sent if the value is out of range
-        QString why;
-        if (!checkLine(l.toLatin1(), &why)) {
-            m_lampChange = old;
-            if (error) *error = QStringLiteral("instrument setting refused (%1): %2").arg(l, why);
-            return false;
+    QJsonObject c = m_cfg;
+    for (auto it = values.begin(); it != values.end(); ++it) c[it.key()] = it.value();
+    for (const QString& sub : subsystems()) {   // checked here, so a value out of range is refused at once
+        for (const ScanParams& p : {ScanParams{}, [] { ScanParams q; q.ordinate = "E1"; return q; }()})
+            for (const QString& l : subsystemLines(sub, p, c)) {
+                QString why;
+                if (!checkLine(l.toLatin1(), &why)) {
+                    if (error) *error = QStringLiteral("instrument setting refused (%1): %2").arg(l, why);
+                    return false;
+                }
+            }
+    }
+    m_cfg = c;
+    if (now) {   // stored; they go to the instrument when the next measurement starts
+        *now = {};
+        for (const QJsonValue& v : settingsSchema()) {
+            const QString k = v.toObject()["key"].toString();
+            (*now)[k] = m_cfg.contains(k) ? m_cfg[k] : v.toObject()["default"];
         }
     }
-    for (const QString& l : lines)
-        if (!set(l.toLatin1(), l.endsWith(":EN") ? 30000 : 5000, error)) return false;
-    if (now) *now = QJsonObject{{"lamp_change_nm", m_lampChange}, {"sent", true}};
     return true;
 }
 
-QStringList LambdaDriver::averLines(double t) const {
-    const QString v = QString::fromLatin1(fmt6(t));
-    return {"REG:AVER:MOD auto", "REG:AVER:DEP:NUM 2", "REG:AVER:DEP:WAV[1]  3350.000000",
-            "REG:AVER:DEP:TIME[1]  " + v, "REG:AVER:DEP:WAV[2]  860.800000", "REG:AVER:DEP:TIME[2]  " + v,
-            "REG:AVER:EN"};
+bool LambdaDriver::sendChanged(const ScanParams& p, int enTimeoutMs, QString* error) {
+    for (const QString& sub : subsystems()) {
+        const QStringList lines = subsystemLines(sub, p, m_cfg);
+        if (m_sent.value(sub) == lines) continue;
+        m_sent.remove(sub);   // half sent: sent again next time
+        for (const QString& l : lines)
+            if (!set(l.toLatin1(), l.endsWith(":EN") ? enTimeoutMs : 5000, error)) return false;
+        m_sent[sub] = lines;
+    }
+    return true;
 }
 
 QStringList LambdaDriver::scanPlan(const ScanParams& p) const {
-    QStringList l{"SYST:STAT? (must be Ready)"};
-    if (std::isfinite(p.slitNm)) l += slitLines(p.slitNm);
-    if (std::isfinite(p.integrationS)) l += averLines(p.integrationS);
-    l += {"REG:SCAN:MODE MONO", "REG:SCAN:STA " + QString::fromLatin1(fmt6(p.startNm)),
-          "REG:SCAN:INT " + QString::fromLatin1(fmt6(p.stepNm)), "REG:SCAN:END " + QString::fromLatin1(fmt6(p.endNm)),
-          "REG:SCAN:EN (drives to the start)", "REG:SCAN:RUN",
-          QStringLiteral("REG:SCAN:DATA? polled until %1 values").arg(pointCount(p.startNm, p.endNm, p.stepNm)),
+    QStringList l{"SYST:STAT? (must be Ready)", "REG:0TCAL:MOD MEASURE, REG:0TCAL:EN, REG:0TCAL:SAVE (0 %T)",
+                  "REG:SCAN:MODE MONO", "REG:SCAN:STA " + QString::fromLatin1(fmt6(p.startNm)),
+                  "REG:SCAN:INT " + QString::fromLatin1(fmt6(p.stepNm)), "REG:SCAN:END " + QString::fromLatin1(fmt6(p.endNm)),
+                  "REG:SCAN:EN (drives to the start)"};
+    for (const QString& sub : subsystems()) {
+        const QStringList lines = subsystemLines(sub, p, m_cfg);
+        if (m_sent.value(sub) != lines) l += lines;
+    }
+    l += {"REG:SCAN:RUN", QStringLiteral("REG:SCAN:DATA? polled until %1 values").arg(pointCount(p.startNm, p.endNm, p.stepNm)),
           "REG:MONO:POS " + QString::fromLatin1(fmt6(p.startNm)) + ", REG:MONO:EN (park at the start)"};
     return l;
 }
@@ -350,8 +471,14 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
         "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN", "REG:SAMP:POS front", "REG:SAMP:EN"};
     for (const QByteArray& c : setup)
         if (!set(c, c.endsWith(":EN") ? 30000 : 5000, error)) return false;
-    for (const QString& l : changeoverLines())
-        if (!set(l.toLatin1(), l.endsWith(":EN") ? 30000 : 5000, error)) return false;
+    for (const QString& sub : {QStringLiteral("LAMP"), QStringLiteral("GRAT")})   // the changeover tables
+        for (const QString& l : subsystemLines(sub, {}, m_cfg))
+            if (!set(l.toLatin1(), l.endsWith(":EN") ? 30000 : 5000, error)) return false;
+    // what the instrument now has; the first measurement sends whatever differs (the slit, response and filters too)
+    m_sent.clear();
+    for (const QString& sub : {"DET", "BEAM", "MPLIER", "CBM", "RBATT", "SBATT", "PBS", "SAMP"})
+        m_sent[sub] = subsystemLines(sub, {}, {});
+    for (const QString& sub : {QStringLiteral("LAMP"), QStringLiteral("GRAT")}) m_sent[sub] = subsystemLines(sub, {}, m_cfg);
     (*id)["setup"] = "start-up: double beam, PMT gain 30, attenuators 100 %, beam mask 100 %, front";
     return true;
 }
@@ -398,8 +525,8 @@ bool LambdaDriver::validate(const ScanParams& p, QString* error) const {
     if (p.stepNm < 0.01 || p.stepNm > 5) return fail("data interval 0.01 to 5 nm");
     if (pointCount(p.startNm, p.endNm, p.stepNm) < 0) return fail("(start − end) must be a whole number of steps");
     if (std::isfinite(p.slitNm) && (p.slitNm < 0.05 || p.slitNm > 5)) return fail("slit 0.05 to 5 nm");
-    if (std::isfinite(p.integrationS) && (p.integrationS < 0.04 || p.integrationS > 5))
-        return fail("response time 0.04 to 5 s");
+    if (std::isfinite(p.integrationS) && (p.integrationS < 0.04 || p.integrationS > 10))
+        return fail("response time 0.04 to 10 s");
     return true;
 }
 
@@ -490,12 +617,6 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     if (!set("REG:0TCAL:MOD MEASURE", 5000, error) || !set("REG:0TCAL:EN", kEn, error) ||
         !set("REG:0TCAL:SAVE", 30000, error))
         return false;
-    if (std::isfinite(p.slitNm))
-        for (const QString& l : slitLines(p.slitNm))
-            if (!set(l.toLatin1(), l.endsWith(":EN") ? kEn : 5000, error)) return false;
-    if (std::isfinite(p.integrationS))
-        for (const QString& l : averLines(p.integrationS))
-            if (!set(l.toLatin1(), l.endsWith(":EN") ? kEn : 5000, error)) return false;
     const int n = pointCount(p.startNm, p.endNm, p.stepNm);
     if (!set("REG:SCAN:MODE MONO", 5000, error) || !set("REG:SCAN:STA " + fmt6(p.startNm), 5000, error) ||
         !set("REG:SCAN:INT " + fmt6(p.stepNm), 5000, error) || !set("REG:SCAN:END " + fmt6(p.endNm), 5000, error) ||
@@ -508,6 +629,8 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         if (error) *error = "stopped before the scan started";
         return false;
     }
+    // then the settings that changed since they were last sent, as the vendor program at Start (2026-12-04)
+    if (!sendChanged(p, kEn, error)) return false;
     if (!ask("REG:SCAN:RUN", &a, 10000, error)) return false;
     ErrorLine runErr;
     if (!a.startsWith("OK:") && parseError(a, &runErr) && runErr.code == 140) {
@@ -599,6 +722,8 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     if (std::isfinite(p.slitNm)) s.meta["slit_nm"] = p.slitNm;
     s.meta["zeroed"] = true;   // 0 %T calibration at the start of the scan
     if (std::isfinite(p.integrationS)) s.meta["response_s"] = p.integrationS;
+    if (!p.ordinate.isEmpty()) s.meta["ordinate_mode"] = p.ordinate;
+    for (auto it = m_cfg.begin(); it != m_cfg.end(); ++it) s.meta[it.key()] = it.value();   // instrument settings
     if (low) s.meta["warning"] = QStringLiteral("%1 points at or below zero: no light or a saturated detector").arg(low);
     if (stopped) s.meta["stopped"] = true;
     *out = s;
@@ -730,6 +855,18 @@ void LambdaSimulator::handle(const QByteArray& l) {
     }
     if (l != "SYST:STOP") m_stops = 0;
     if (l == "REG:SCAN:DATA?") {
+        if (m_running && m_holdFirst) {
+            // Banshee holds the first DATA? after RUN until the first point exists (~4.8 s, 30 Nov, 4 scans)
+            m_holdFirst = false;
+            const double wait = std::max(0.0, m_runT0 - now()) + 0.05;
+            m_delivered = 1;
+            m_mono = m_sta;
+            if (m_delivered >= m_n) {
+                m_running = false;
+                m_undrained = true;
+            }
+            return answer(fmt6(energyAt(m_sta, m_sample) + noise(m_rng)), wait);
+        }
         if (m_running) {
             const int avail = std::min(m_n, int(std::floor((now() - m_runT0) / m_dt)) + (now() >= m_runT0 ? 1 : 0));
             if (avail > m_delivered) {
@@ -758,6 +895,7 @@ void LambdaSimulator::handle(const QByteArray& l) {
         if (m_stale || m_undrained) return answer("ERROR: 140, \"Scan already running\"", 0.1);
         m_armed = false;
         m_running = true;
+        m_holdFirst = true;
         m_delivered = 0;
         m_dt = 0.01 + m_aver;
         m_runT0 = now() + 0.32 + 4.7;

@@ -25,6 +25,11 @@ bool parseData(const QByteArray& line, QVector<double>* out, bool* endOfData);
 QByteArray fmt6(double v);   // 800.000000
 int pointCount(double start, double end, double step);   // (STA - END)/INT + 1, or -1 if not a whole number
 bool checkLine(const QByteArray& line, QString* why);   // the allowlist
+QJsonArray settingsSchema();   // the instrument settings (advanced), with the vendor program's defaults
+// The order in which the subsystems go out at Start, after REG:SCAN:EN (as the vendor program, 2026-12-04)
+const QStringList& subsystems();
+// One subsystem's lines for these scan parameters and instrument settings (missing keys: the defaults)
+QStringList subsystemLines(const QString& subsystem, const ScanParams& p, const QJsonObject& settings);
 
 }  // namespace lambda
 
@@ -65,10 +70,10 @@ private:
         explicit StopPause(LambdaDriver* x) : d(x) { ++d->m_stopPaused; }
         ~StopPause() { --d->m_stopPaused; }
     };
-    QStringList slitLines(double slit) const;
-    QStringList changeoverLines() const;   // lamp and grating changeover tables, as the vendor program sends them
-    double m_lampChange = 319.2;
-    QStringList averLines(double t) const;
+    // Sends the subsystems whose lines differ from what was last sent (a changed table goes out whole).
+    bool sendChanged(const ScanParams& p, int enTimeoutMs, QString* error);
+    QJsonObject m_cfg;                    // instrument settings (advanced)
+    QHash<QString, QStringList> m_sent;   // per subsystem: the lines last sent and acknowledged
     bool sendStop(QString* error);
     bool drainScan();   // REG:SCAN:DATA? until ERROR 110 (false: silence or no 110)
     bool clearScan(QString* error) override { return sendStop(error); }
@@ -98,6 +103,7 @@ private:
     bool m_armed = false, m_stale = false, m_stuck = false, m_undrained = false, m_silent = false;   // REG:SCAN:EN without RUN/STOP; armed twice -> ERROR 140 at RUN
     double m_runT0 = 0, m_dt = 0.21;
     int m_n = 0, m_delivered = 0;
+    bool m_holdFirst = false;   // the first REG:SCAN:DATA? after RUN waits for the first point (Banshee: ~4.8 s)
     std::mt19937 m_rng{750};
     QHash<QByteArray, QByteArray> m_staged;   // emulation: "REG:X:Y" -> last staged value
 };

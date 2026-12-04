@@ -100,12 +100,19 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
     auto* v = new QVBoxLayout(this);
     v->setContentsMargins(24, 22, 24, 20);   // as the other dialogs
     v->setSpacing(12);
-    v->addWidget(muted(sent.isEmpty()
-                           ? "The values shown are the usual ones. OK sets them on the instrument."
-                           : "As last set. OK sets them on the instrument."));
-    auto* f = new QFormLayout;
-    f->setSpacing(12);
+    v->addWidget(muted(sent.isEmpty() ? "The values shown are the usual ones." : "As last set."));
+    // two columns when there are many, so the dialog fits a small screen
+    auto* cols = new QHBoxLayout;
+    cols->setSpacing(28);
+    QFormLayout* f = nullptr;
+    const int perCol = schema.size() > 8 ? (schema.size() + 1) / 2 : int(schema.size());
+    int row = 0;
     for (const QJsonValue& sv : schema) {
+        if (row++ % std::max(1, perCol) == 0) {
+            f = new QFormLayout;
+            f->setSpacing(12);
+            cols->addLayout(f, 1);
+        }
         const QJsonObject d = sv.toObject();
         const QJsonValue cur = sent.contains(d["key"].toString()) ? sent[d["key"].toString()] : d["default"];
         QWidget* w;
@@ -129,7 +136,7 @@ InstrumentSettingsDialog::InstrumentSettingsDialog(const QJsonArray& schema, con
         m_edits << w;
         f->addRow(d["label"].toString(), w);
     }
-    v->addLayout(f);
+    v->addLayout(cols);
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     bb->button(QDialogButtonBox::Ok)->setProperty("primary", true);
     connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);

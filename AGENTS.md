@@ -64,7 +64,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `reset` | | clear a scan left on the instrument (Lambda: SYST:STOP until ERROR 110, as the vendor's Stop). `stop` while idle does the same when `state.scan_armed` |
 | `initialise` | | UV-2101PC only, and only when the operator asks: a connect that found the photometer not initialised fails with `not initialised: …` and `state.initialise.needed`; this connects again and runs the vendor's Photometer On (12-step self-test, about 4.5 min). Progress: `state.initialise` (`steps`, `left_s`). `sim_cold=true` on connect simulates it |
 | `disconnect` | | |
-| `set` | `start`, `end`, `step`, `slit`, `integration` | nm, nm, nm, nm, s; `null` = leave as it is. Scans run downward (start > end) |
+| `set` | `start`, `end`, `step`, `slit`, `integration`, `ordinate` | nm, nm, nm, nm, s, A/%T/%R/E1/E2 (Lambda 750; E1/E2: energy, no blank); `null` = leave as it is. Scans run downward (start > end) |
 | `scan` | the same, optional | a job. UV-2101PC: absorbance. Lambda: raw energy, or A if a matching background exists |
 | `baseline` | | UV-2101PC: the instrument's own baseline. Lambda: a background scan (blank in the beam), kept for A |
 | `autozero` | | a job |
@@ -73,7 +73,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `calib_standard` | `conc` [`name`] | measure a standard (asks for the blank like `measure`) |
 | `calib_unknown` | [`name`] | measure an unknown; concentration from the line |
 | `calib_use` / `calib_remove` / `calib_new` / `calib_status` | `index`, `use` / `kind`, `index` | edit, start again, read the fit (slope, intercept, R², absorptivity, `s_yx`, `s_slope`, `s_intercept`; per unknown `conc_sd`, `replicates`, `mean_conc`, `mean_conc_sd`) |
-| `instrument` | settings from `state.capabilities.settings` (UV-2101PC: `detector` pm/aux/auto, `detector_change_nm`, `source_change_nm`, `sr_exchange` normal/inverse) | without values: the list and `sent`; with values: a job. Advanced: change only when the operator asks |
+| `instrument` | settings from `state.capabilities.settings` (UV-2101PC: `detector` pm/aux/auto, `detector_change_nm`, `source_change_nm`, `sr_exchange` normal/inverse; Lambda 750: `sample_beam` front/rear, `sample_attenuator`/`reference_attenuator` 100/10/1/0, `beam_mask_pct`, `nir_slit` servo/fixed, `nir_slit_nm`, `nir_response_s`, `pmt_gain`, `nir_gain`, `grating_change_nm`, `detector_change_nm`, `lamp_change_nm`, `filters` default/table — stored, sent at the next Start) | without values: the list and `sent`; with values: a job. Advanced: change only when the operator asks |
 | `stop` | | Lambda: SYST:STOP as the vendor's Stop button. UV-2101PC: ESC ENQ in place of the next ACK, as UVPC's Stop. A stopped scan keeps the points so far: saved (marked `stopped`) like a finished one |
 | `wait` | `timeout` (s) | until the job is done; its result |
 | `spectrum` | `which` (current, background), `ordinate` (A, %T, raw), `points` | |

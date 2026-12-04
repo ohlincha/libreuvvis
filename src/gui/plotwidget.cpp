@@ -35,12 +35,18 @@ QColor PlotWidget::timeColour(double f) {
 
 Spectrum PlotWidget::shown(const Spectrum& s) const {
     // the lamp is never shown as if it were the sample: raw signal only when asked (diagnostics)
-    if (s.ordinate == kRaw && !m_showRaw) return {};
+    if (s.ordinate == kRaw && !m_showRaw && !s.meta.contains("energy")) return {};   // E1/E2: the energy is the result
     if (!m_percentT || s.ordinate != kAbs) return s;
     Spectrum t = s;
     t.ordinate = kPercentT;
     for (double& y : t.y) y = std::isfinite(y) ? 100.0 * std::pow(10.0, -y) : y;
     return t;
+}
+
+void PlotWidget::setPercentLabel(const QString& l) {
+    if (l == m_percentLabel) return;
+    m_percentLabel = l;
+    update();
 }
 
 void PlotWidget::setShowRaw(bool on) {
@@ -52,7 +58,9 @@ void PlotWidget::setShowRaw(bool on) {
     rescale();
 }
 
-bool PlotWidget::hidesRaw() const { return !m_showRaw && m_rawMain.ordinate == kRaw && !m_rawMain.isEmpty(); }
+bool PlotWidget::hidesRaw() const {
+    return !m_showRaw && m_rawMain.ordinate == kRaw && !m_rawMain.isEmpty() && !m_rawMain.meta.contains("energy");
+}
 
 void PlotWidget::setPercentT(bool on) {
     if (on == m_percentT) return;
@@ -236,7 +244,8 @@ void PlotWidget::paintEvent(QPaintEvent*) {
     p.save();
     p.setPen(th.faint);
     p.setFont(Theme::ui(12));
-    const QString yl = m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? "%T" : m_main.isEmpty() ? "A" : "raw signal";
+    const QString yl = m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? m_percentLabel : m_main.isEmpty() ? "A"
+                       : m_main.meta.contains("energy") ? m_main.meta["energy"].toString() + " (energy)" : "raw signal";
     p.drawText(QRectF(0, 4, r.left() - 10, 20), Qt::AlignRight | Qt::AlignVCenter, yl);
     p.restore();
 

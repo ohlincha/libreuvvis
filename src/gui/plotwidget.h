@@ -15,6 +15,7 @@ public:
     void setSpectra(const uvvis::Spectrum& main, const uvvis::Spectrum& previous = {});
     void setPlaceholder(const QString& text);
     void setPercentT(bool on);
+    void setPercentLabel(const QString& l);   // "%T" or "%R"
     void setShowRaw(bool on);    // diagnostics: plot raw signal (otherwise only a message)
     bool hidesRaw() const;       // the main spectrum is raw and not shown   // show absorbance as %T (100·10^-A); other ordinates as they are
     void setShowLambdaMax(bool on);
@@ -65,6 +66,7 @@ private:
     uvvis::Spectrum m_rawMain, m_rawPrev;   // as given; m_main/m_prev/m_overlay are what is drawn
     QVector<uvvis::Spectrum> m_rawOverlay;
     bool m_percentT = false, m_showRaw = false;
+    QString m_percentLabel = QStringLiteral("%T");
     uvvis::Spectrum shown(const uvvis::Spectrum& s) const;
     double m_x0 = 200, m_x1 = 800, m_y0 = 0, m_y1 = 1;      // shown
     double m_fx0 = 200, m_fx1 = 800, m_fy0 = 0, m_fy1 = 1;  // everything
