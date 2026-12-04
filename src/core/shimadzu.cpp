@@ -217,7 +217,7 @@ Capabilities ShimadzuDriver::capabilities() const {
                     {"choice_labels", QJsonArray{"Photomultiplier (normal)", "Auxiliary detector",
                                                  "Automatic (switch at the detector change wavelength)"}},
                     {"default", "pm"}, {"advanced", true},
-                    {"note", "Photomultiplier is the usual detector; Automatic switches to the auxiliary detector "
+                    {"note", "Photomultiplier is the default detector; Automatic switches to the auxiliary detector "
                              "above the detector change wavelength."}},
         QJsonObject{{"key", "detector_change_nm"}, {"label", "Detector change wavelength (nm)"}, {"type", "number"},
                     {"min", 750.0}, {"max", 895.0}, {"decimals", 1}, {"default", 830.0}, {"advanced", true},

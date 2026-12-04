@@ -262,8 +262,9 @@ Other reports: `DIAG:0TCAL?` → `Date: …;0T sample 1979,1978,…;0T reference
 
 - **The lamps can be switched over the link.** The vendor software sends `REG:UVLA:EN`, `REG:VISLA:EN` and
   `REG:LAMP:MOD …` + `REG:LAMP:EN` at connect, although its user interface has no lamp button. The deuterium lamp is a
-  UV source (eye injury through an open sample compartment; ozone). LibreUVVis never sends any `LAMP`, `UVLA` or
-  `VISLA` command, not even the status queries.
+  UV source (eye injury through an open sample compartment; ozone). LibreUVVis sends the lamp table and, only on
+  the operator's command (approved by the user 2026-12-04), the UV lamp off/on below; never `VISLA` and no lamp
+  status queries.
 - **`SERV:IICB:…` writes raw bytes to an internal I²C bus** (`SERV:IICB:TERM DEFAULT`, `BASEADDR 3`, `SUBADDR 0`,
   `DATA 36` → `ERROR: -241, "Hardware missing"`: the vendor's accessory probe). Off limits.
 - Moving parts (monochromator, slits, filter wheel, detector and grating changeover, attenuators, beam mask, sample
@@ -279,8 +280,8 @@ its ranges and choices: UV/Vis slit 0.05–5 nm, NIR slit servo or 0.2–20 nm, 
 detector change 700–900 nm, lamp change 300–350 nm, PMT gain 1–99 (E1/E2 only; otherwise 30), PbS gain 0–10,
 beam mask 0–100 %, attenuators 0/1/10/100 %, sample beam front/rear, beam mode DB/SBS/SBR, filters default or the
 table. Wavelengths 175–3300 nm, data interval 0.01–5 nm. As the vendor program (0.6.27): only the subsystems whose
-lines differ from what was last sent go out, a changed table whole, after `REG:SCAN:EN`. Not: lamp on/off
-(`UVLA`/`VISLA`), the automatic attenuator, Programmed / Sample Table modes, I²C, the clock.
+lines differ from what was last sent go out, a changed table whole, after `REG:SCAN:EN`. The UV lamp off/on of
+section 14 (0.6.28), only on the operator's command. Not: the tungsten lamp (`VISLA`), lamp status queries, the automatic attenuator, Programmed / Sample Table modes, I²C, the clock.
 
 ## 12. Not known yet
 
@@ -339,7 +340,7 @@ SAMP, FILT.
 | Monochromator (grating) change | nm (700–900 documented) | `WAV[2]` of the SLIT, GRAT, AVER and DET tables (the detector change follows) |
 | Detector change | nm | `WAV[2]` of the AVER and DET tables |
 | Lamp change | nm (300–350 advised) | `REG:LAMP:DEP:WAV[2]` in the LAMP table |
-| D2 lamp box | on/off | `REG:UVLA:STAT off|on`, `REG:UVLA:EN` (LibreUVVis: never) |
+| D2 lamp box | on/off | off: `REG:UVLA:STAT off`, `REG:UVLA:EN`, then the LAMP table with the change at 150: `REG:LAMP:MOD auto`, `NUM 3`, `WAV[1]  3350.000000`, `POS[1]  vis`, `WAV[2]  150.000000`, `POS[2]  uv`, `WAV[3]  150.000000`, `POS[3]  vis`, `REG:LAMP:EN` (seen, 2026-12-04). On: `REG:UVLA:STAT on`, `REG:UVLA:EN`; LibreUVVis then resends the LAMP table with the set lamp change (0.6.28, inferred: the UV lamp lights the sample below it again). Lines end in LF only. LibreUVVis: only on the operator's command; the state shown is the one last set (no `STAT?` query) |
 | Filter box | on/off | on: `REG:FILT:MOD auto`, `NUM 10`, `WAV[i]  …`, `POS[i]  10…1`, `EN`, twice (the first copy has 2620.8 nm for entry 2, the second 2680.8); off: the `DEF` block |
 | CBM | % (Fixed, Sample Table) | `REG:CBM:MOD fix`, `REG:CBM:POS n`, `REG:CBM:EN` |
 | Attenuators | rear (reference) and front (sample): 0, 1, 10, 100 %, Sample Table; front also Automatic | `REG:RBATT:…` / `REG:SBATT:MOD fix`, `POS n`, `EN` |

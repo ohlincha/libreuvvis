@@ -43,6 +43,7 @@ public:
     bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error) override;
     QStringList scanPlan(const ScanParams& p) const override;
     bool checkCommand(const QByteArray& command, QString* why) const override;
+    bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error) override;
 
     bool connectInstrument(QJsonObject* identity, QString* error) override;
     bool status(InstrumentStatus* st, QString* error) override;
