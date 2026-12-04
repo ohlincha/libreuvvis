@@ -305,7 +305,10 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
             message(job + " failed: " + err, true);
     });
     connect(m_wf.get(), &Workflow::changed, this, &MainWindow::refresh);
-    connect(m_wf.get(), &Workflow::changed, this, [this] { if (m_mode == 3) refreshCalib(); });
+    connect(m_wf.get(), &Workflow::changed, this, [this] {
+        if (m_mode == 3) refreshCalib();
+        if (m_mode == kModeSingleWl) refreshSamples();
+    });
     connect(m_wf.get(), &Workflow::logged, this, &MainWindow::onLogged);
     connect(m_wf.get(), &Workflow::seriesPoint, this, [this] { refreshSeries(); });
     auto* t = new QTimer(this);   // traffic log, "N min ago", countdowns
@@ -474,7 +477,7 @@ QWidget* MainWindow::buildPanel() {
     bz->setSpacing(8);
     m_newBlank = ghost("New blank");
     m_newBlank->setToolTip("Measure a new blank (solvent only).");
-    connect(m_newBlank, &QPushButton::clicked, this, [this] { run({{"cmd", "blank"}, {"prompt", true}}); });
+    connect(m_newBlank, &QPushButton::clicked, this, [this] { run(blankRequest()); });
     m_autoZero = ghost("Auto zero");
     connect(m_autoZero, &QPushButton::clicked, this, [this] { run({{"cmd", "autozero"}}); });
     bz->addWidget(m_newBlank, 1);
@@ -848,6 +851,8 @@ QWidget* MainWindow::buildMain() {
     m_split->addWidget(m_timeBox);
     m_calPlot = new CalibrationPlot;
     m_split->insertWidget(0, m_calPlot);
+    m_samplesBox = buildSamplesBox();
+    m_split->addWidget(m_samplesBox);
     m_split->setSizes({600, 400});
     cv->addWidget(m_split, 1);
     v->addWidget(c, 1);
@@ -1126,6 +1131,13 @@ QWidget* MainWindow::buildSingleWlPage() {
     m_swNm->setValue(m_wf->settings().value("gui/single_nm", 520.0).toDouble());
     connect(m_swNm, &QDoubleSpinBox::editingFinished, this, [this] { m_wf->settings().setValue("gui/single_nm", m_swNm->value()); });
     f->addRow(label("Wavelength", "muted"), m_swNm);
+    m_swSeconds = new QDoubleSpinBox;
+    m_swSeconds->setRange(1, 60);
+    m_swSeconds->setDecimals(0);
+    m_swSeconds->setSuffix(" s");
+    m_swSeconds->setValue(m_wf->settings().value("gui/single_s", 3.0).toDouble());
+    connect(m_swSeconds, &QDoubleSpinBox::editingFinished, this, [this] { m_wf->settings().setValue("gui/single_s", m_swSeconds->value()); });
+    f->addRow(label("Read for", "muted"), m_swSeconds);
     v->addLayout(f);
     v->addSpacing(6);
     m_swValue = new QLabel("–");
@@ -1138,6 +1150,118 @@ QWidget* MainWindow::buildSingleWlPage() {
     v->addWidget(m_swInfo);
     v->addStretch(1);
     return page;
+}
+
+QWidget* MainWindow::buildSamplesBox() {
+    auto* box = new QWidget;
+    auto* v = new QVBoxLayout(box);
+    v->setContentsMargins(0, 6, 0, 0);
+    v->setSpacing(6);
+    auto* top = new QHBoxLayout;
+    m_samplesTitle = label("", "title");
+    top->addWidget(m_samplesTitle);
+    top->addStretch(1);
+    m_samplesRepeat = ghost("Repeat");
+    m_samplesRepeat->setToolTip("Measure the selected sample again");
+    connect(m_samplesRepeat, &QPushButton::clicked, this, [this] {
+        const int row = m_samplesTable->currentRow();
+        if (row < 0) return;
+        m_wf->settings().setValue("gui/single_s", m_swSeconds->value());
+        run({{"cmd", "sample_read"}, {"nm", m_swNm->value()}, {"seconds", m_swSeconds->value()}, {"repeat", row + 1}, {"prompt", true}});
+    });
+    m_samplesDelete = ghost("Delete");
+    m_samplesDelete->setToolTip("Remove the selected sample from the table");
+    connect(m_samplesDelete, &QPushButton::clicked, this, [this] {
+        const int row = m_samplesTable->currentRow();
+        if (row >= 0) run({{"cmd", "samples_delete"}, {"index", row + 1}});
+    });
+    auto* fresh = ghost("New table");
+    fresh->setToolTip("Start a new table and file; the current file is kept");
+    connect(fresh, &QPushButton::clicked, this, [this] { run({{"cmd", "samples_new"}}); });
+    auto* exp = ghost("Export CSV");
+    connect(exp, &QPushButton::clicked, this, [this] {
+        const QString f = QFileDialog::getSaveFileName(this, "Export CSV", m_wf->currentFolder() + "/samples.csv", "CSV (*.csv)");
+        if (f.isEmpty()) return;
+        const QJsonObject r = run({{"cmd", "samples_export"}, {"path", f}});
+        if (r["ok"].toBool()) message("Saved " + QFileInfo(f).fileName());
+    });
+    for (QPushButton* b : {m_samplesRepeat, m_samplesDelete, fresh, exp}) top->addWidget(b);
+    v->addLayout(top);
+    auto* h = new QHBoxLayout;
+    h->setSpacing(10);
+    m_samplesPlot = new SeriesPlot;
+    m_samplesPlot->setSamples({}, {}, {});
+    h->addWidget(m_samplesPlot, 5);
+    m_samplesTable = new QTableWidget(0, 6);
+    m_samplesTable->setHorizontalHeaderLabels({"#", "Sample", "A", "SD", "n", "Time"});
+    m_samplesTable->verticalHeader()->setVisible(false);
+    m_samplesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_samplesTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_samplesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_samplesTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_samplesTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_samplesTable->setMinimumWidth(380);
+    connect(m_samplesTable, &QTableWidget::itemSelectionChanged, this, [this] { refresh(); });
+    h->addWidget(m_samplesTable, 6);
+    v->addLayout(h, 1);
+    return box;
+}
+
+void MainWindow::refreshSamples(bool force) {
+    if (!m_samplesTable) return;
+    const auto& rows = m_wf->samples();
+    const bool conc = [&] { for (const auto& q : rows) if (std::isfinite(q.conc)) return true; return false; }();
+    QString key = QString::number(rows.size()) + (conc ? "c" : "") + m_wf->samplesFile();
+    for (const auto& q : rows) key += q.file + QString::number(q.conc);
+    m_samplesTitle->setText(QStringLiteral("A at %1 nm").arg(m_swNm->value(), 0, 'g', 6));
+    if (m_mode == kModeSingleWl) {
+        m_lastName->setText(m_wf->samplesFile().isEmpty() ? QStringLiteral("Samples") : QFileInfo(m_wf->samplesFile()).completeBaseName());
+        m_readout->setText(QStringLiteral("%1 samples").arg(rows.size()));
+    }
+    if (!force && key == m_samplesKey) return;
+    m_samplesKey = key;
+    const int sel = m_samplesTable->currentRow();
+    QStringList head{"#", "Sample", "A", "SD", "n", "Time"};
+    if (conc) head << "c (" + m_wf->concUnit() + ")" << "± SE";
+    m_samplesTable->setColumnCount(head.size());
+    m_samplesTable->setHorizontalHeaderLabels(head);
+    m_samplesTable->setRowCount(rows.size());
+    QStringList names;
+    QVector<double> a, sd;
+    auto fx = [](double v, int d) { return std::isfinite(v) ? QString::number(v, 'f', d) : QStringLiteral("–"); };
+    for (int i = 0; i < rows.size(); ++i) {
+        const auto& q = rows[i];
+        QStringList c{QString::number(i + 1), q.name, fx(q.a, 4), fx(q.sd, 4), QString::number(q.n), q.time.toString("HH:mm:ss")};
+        if (conc) c << (std::isfinite(q.conc) ? QString::number(q.conc, 'g', 4) : QStringLiteral("–"))
+                    << (std::isfinite(q.concSe) ? QString::number(q.concSe, 'g', 2) : QStringLiteral("–"));
+        for (int k = 0; k < c.size(); ++k) {
+            auto* it = new QTableWidgetItem(c[k]);
+            if (k != 1) it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            if (k == 2 || k == 3 || k >= 6) it->setFont(Theme::mono(13));
+            it->setToolTip(q.file);
+            m_samplesTable->setItem(i, k, it);
+        }
+        names << q.name;
+        a << q.a;
+        sd << q.sd;
+    }
+    if (rows.size() > 0) {
+        m_samplesTable->selectRow(sel >= 0 && sel < rows.size() ? sel : int(rows.size()) - 1);
+        m_samplesTable->scrollToItem(m_samplesTable->item(m_samplesTable->currentRow(), 0));
+    }
+    m_samplesPlot->setSamples(names, a, sd);
+    const bool has = !rows.isEmpty();
+    m_swValue->setText(has && std::isfinite(rows.last().a) ? QStringLiteral("A %1").arg(rows.last().a, 0, 'f', 4) : QStringLiteral("–"));
+    m_swInfo->setText(has ? QStringLiteral("%1 · SD %2 · n %3").arg(rows.last().name, fx(rows.last().sd, 4)).arg(rows.last().n)
+                          : QString());
+}
+
+QJsonObject MainWindow::blankRequest() const {
+    QJsonObject r{{"cmd", "blank"}, {"prompt", true}};
+    if (m_mode == kModeSingleWl) r["nm"] = m_swNm->value();
+    else if (m_mode == 1 && m_whatWl->isChecked() && !m_wf->series().running) r["nm"] = m_wavelengths->text();
+    else if (m_mode == 3 && !m_wf->calibration().scan && std::isfinite(m_wf->calibration().nm)) r["nm"] = m_wf->calibration().nm;
+    return r;
 }
 
 QWidget* MainWindow::buildSeriesPage() {
@@ -1167,15 +1291,16 @@ QWidget* MainWindow::buildSeriesPage() {
         l->addWidget(b, 1);
         return w;
     };
-    m_everyN = new QSpinBox;
-    m_everyN->setRange(1, 9999);
-    m_everyN->setValue(s.value("gui/series_every_n", 30).toInt());
-    m_everyUnit = unitBox({"seconds", "minutes", "hours"}, s.value("gui/series_every_unit", "seconds").toString());
-    f->addRow(label("Every", "muted"), pair(m_everyN, m_everyUnit));
+    m_everyN = new QDoubleSpinBox;
+    m_everyN->setRange(0.5, 3600);
+    m_everyN->setDecimals(1);
+    m_everyN->setValue(s.value("gui/series_every_n", 30).toDouble());
+    m_everyUnit = unitBox({"seconds", "minutes", "hours", "as fast as possible"}, s.value("gui/series_every_unit", "seconds").toString());
+    f->addRow(label("Interval", "muted"), pair(m_everyN, m_everyUnit));
     m_forN = new QSpinBox;
     m_forN->setRange(1, 99999);
     m_forN->setValue(s.value("gui/series_for_n", 2).toInt());
-    m_forUnit = unitBox({"minutes", "hours", "points"}, s.value("gui/series_for_unit", "hours").toString());
+    m_forUnit = unitBox({"minutes", "hours", "points", "until Stop"}, s.value("gui/series_for_unit", "hours").toString());
     if (s.value("gui/series_for_unit").toString() == "measurements") m_forUnit->setCurrentIndex(2);
     f->addRow(label("Stop after", "muted"), pair(m_forN, m_forUnit));
     m_whatWl = new QRadioButton("Absorbance at");
@@ -1195,8 +1320,6 @@ QWidget* MainWindow::buildSeriesPage() {
     wl->addWidget(m_wavelengths);
     wl->addWidget(m_whatScan);
     f->addRow(label("Each time", "muted"), what);
-    f->setRowVisible(what, false);   // a series is spectra over time; one wavelength is Single wavelength
-    m_whatScan->setChecked(true);
     m_whenNow = new QRadioButton("Now");
     m_whenAt = new QRadioButton("At");
     m_atTime = new QTimeEdit(QTime::currentTime().addSecs(3600));
@@ -1228,8 +1351,23 @@ QWidget* MainWindow::buildSeriesPage() {
     v->addWidget(m_seriesSummary);
     m_seriesSetup = ghost("Set up series…");
     connect(m_seriesSetup, &QPushButton::clicked, this, [this] { m_seriesDlg->show(); m_seriesDlg->raise(); });
+    m_kineticsBtn = ghost("One wavelength, fastest");
+    m_kineticsBtn->setToolTip("Absorbance at one wavelength, as fast as possible, until Stop");
+    connect(m_kineticsBtn, &QPushButton::clicked, this, [this] {
+        QVector<double> w;
+        parseWavelengths(m_wavelengths->text(), &w);
+        m_wavelengths->setText(QString::number(w.isEmpty() ? 520.0 : w.first(), 'g', 6));
+        m_whatWl->setChecked(true);
+        m_everyUnit->setCurrentIndex(3);
+        m_forUnit->setCurrentIndex(3);
+        m_whenNow->setChecked(true);
+        updateSeriesSummary();
+        updateView();
+    });
     v->addWidget(m_seriesSetup);
-    for (QSpinBox* b : {m_everyN, m_forN})
+    v->addWidget(m_kineticsBtn);
+    connect(m_everyN, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this] { updateSeriesSummary(); });
+    for (QSpinBox* b : {m_forN})
         connect(b, qOverload<int>(&QSpinBox::valueChanged), this, [this] { updateSeriesSummary(); });
     for (QComboBox* b : {m_everyUnit, m_forUnit})
         connect(b, &QComboBox::currentIndexChanged, this, [this] { updateSeriesSummary(); });
@@ -1595,7 +1733,7 @@ void MainWindow::buildMenus() {
     // no Escape shortcut: Escape closing a dialog must never stop a measurement (Banshee, 2026-12-02)
     meas->addAction("&Stop", m_stop, &QPushButton::click);
     meas->addSeparator();
-    meas->addAction("New &blank", this, [this] { run({{"cmd", "blank"}, {"prompt", true}}); });
+    meas->addAction("New &blank", this, [this] { run(blankRequest()); });
     m_autoZeroAct = meas->addAction("&Auto zero", this, [this] { run({{"cmd", "autozero"}}); });
     meas->addSeparator();
     const QStringList modeNames{"S&pectrum", "S&eries", "&Queue", "&Calibrate", "Single &wavelength"};
@@ -1742,7 +1880,7 @@ void MainWindow::setMode(int mode) {
     for (int i = 0; i < m_modeButtons.size(); ++i) m_modeButtons[i]->setChecked(i == mode);
     for (int i = 0; i < m_stripButtons.size(); ++i) m_stripButtons[i]->setChecked(i == mode);
     for (int i = 0; i < m_modeActions.size(); ++i) m_modeActions[i]->setChecked(i == mode);
-    if (mode != 1 && mode != kModeSingleWl) {   // back to single spectra
+    if (mode != 1) {   // back to single spectra
         m_plot->setOverlay({}, {});
         m_plot->setMainColour({});
         m_plot->setMarkers({}, {});
@@ -1766,6 +1904,18 @@ bool MainWindow::seriesIsScan() const {
 void MainWindow::updateView() {
     if (!m_viewTabs) return;
     const bool series = isSeriesMode(), scan = series && seriesIsScan(), calib = m_mode == 3;
+    const bool samples = m_mode == kModeSingleWl;
+    m_samplesBox->setVisible(samples);
+    m_unitA->setVisible(!samples);
+    m_unitT->setVisible(!samples);
+    if (samples) {
+        m_tabRow->setVisible(false);
+        m_plot->setVisible(false);
+        m_timeBox->setVisible(false);
+        m_calPlot->setVisible(false);
+        refreshSamples(true);
+        return;
+    }
     m_tabRow->setVisible(scan || calib);
     m_viewTabs->setVisible(scan);
     m_calTabs->setVisible(calib);
@@ -2059,15 +2209,10 @@ void MainWindow::onBigButton() {
         m_wf->setSampleName(m_sample->text());
         run({{"cmd", "calib_unknown"}, {"prompt", true}});
     } else if (m_mode == kModeSingleWl) {
-        if (s.running || s.waitingToStart) {
-            run({{"cmd", "series_stop"}});
-            return;
-        }
         m_wf->settings().setValue("gui/single_nm", m_swNm->value());
+        m_wf->settings().setValue("gui/single_s", m_swSeconds->value());
         m_wf->setSampleName(m_sample->text());
-        m_seriesShownPoints = -1;
-        run({{"cmd", "series_start"}, {"continuous", true}, {"nm", m_swNm->value()}, {"start", "now"}, {"prompt", true}});
-        refreshSeries();
+        run({{"cmd", "sample_read"}, {"nm", m_swNm->value()}, {"seconds", m_swSeconds->value()}, {"prompt", true}});
     } else if (m_mode == 1) {
         if (s.running || s.waitingToStart) {
             run({{"cmd", "series_stop"}});
@@ -2082,12 +2227,16 @@ void MainWindow::onBigButton() {
         st.setValue("gui/series_wavelengths", m_wavelengths->text());
         m_wf->setSampleName(m_sample->text());
         static const char* eu[] = {"s", "min", "h"};
-        const QString every = QStringLiteral("%1 %2").arg(m_everyN->value()).arg(eu[m_everyUnit->currentIndex()]);
+        const bool fast = m_everyUnit->currentIndex() == 3;
+        const QString every = fast ? QStringLiteral("fast")
+                                   : QStringLiteral("%1 %2").arg(m_everyN->value()).arg(eu[m_everyUnit->currentIndex()]);
         const QString start = m_whenNow->isChecked() ? QStringLiteral("now") : m_atTime->time().toString("HH:mm");
         QJsonObject r{{"cmd", "series_start"}, {"every", every}, {"start", start}, {"prompt", true}};
-        if (m_forUnit->currentIndex() == 2) r["count"] = m_forN->value();
+        if (m_forUnit->currentIndex() == 3) r["until_stop"] = true;
+        else if (m_forUnit->currentIndex() == 2) r["count"] = m_forN->value();
         else r["for"] = QStringLiteral("%1 %2").arg(m_forN->value()).arg(m_forUnit->currentIndex() == 0 ? "min" : "h");
-        r["scan"] = true;   // spectra over time; one wavelength over time is Single wavelength
+        r["scan"] = m_whatScan->isChecked();
+        if (!m_whatScan->isChecked()) r["wavelengths"] = m_wavelengths->text();
         m_seriesShownPoints = -1;
         run(r);
         refreshSeries();
@@ -2109,6 +2258,7 @@ void MainWindow::onEnter() {
         return;
     }
     if (m_sample->hasFocus() && m_mode == 0) onBigButton();
+    else if (m_mode == kModeSingleWl && m_measure->isEnabled()) onBigButton();   // Enter measures the next sample
 }
 
 void MainWindow::applyCustomParams() {
@@ -2154,7 +2304,7 @@ void MainWindow::refresh() {
         const bool started = (series && !property("seriesOn").toBool()) || (queue && !property("queueOn").toBool());
         setProperty("seriesOn", series);
         setProperty("queueOn", queue);
-        const int want = !series ? 2 : m_wf->series().continuous ? kModeSingleWl : 1;
+        const int want = !series ? 2 : 1;
         if (started && m_mode != want) return setMode(want);
     }
     const Theme& th = Theme::current();
@@ -2231,7 +2381,20 @@ void MainWindow::refresh() {
     QString bt;
     if (b["valid"].toBool()) {
         bt = esc(b["name"].toString()) + ", " + ago(QDateTime::fromString(b["time"].toString(), Qt::ISODate), now);
-        if (b["needed"].toBool()) bt += QStringLiteral(" <span style='color:%1'>· new one needed</span>").arg(th.accentHover.name());
+        bool needed = b["needed"].toBool();
+        const QJsonArray at = b["at_nm"].toArray();
+        if (!at.isEmpty()) {   // read at its wavelength(s) only
+            QStringList w;
+            bool here = false;
+            for (const QJsonValue& x : at) {
+                w << QString::number(x.toDouble(), 'g', 6);
+                here = here || std::abs(x.toDouble() - m_swNm->value()) < 0.01;
+            }
+            bt += ", at " + w.join(", ") + " nm";
+            if (m_mode == kModeSingleWl) needed = !here;
+            else if (m_mode == 1 && m_whatWl->isChecked()) needed = false;
+        }
+        if (needed) bt += QStringLiteral(" <span style='color:%1'>· new one needed</span>").arg(th.accentHover.name());
     } else {
         bt = "none yet";
     }
@@ -2280,9 +2443,6 @@ void MainWindow::refresh() {
     if (m_mode == 1) {
         if (s.running || s.waitingToStart) { big = "Stop series"; enable = true; stop = true; }
         else big = "Start series";
-    } else if (m_mode == kModeSingleWl) {
-        if (s.running || s.waitingToStart) { big = "Stop reading"; enable = true; stop = true; }
-        else big = "Start reading";
     } else if (m_mode == 2) {
         big = m_wf->queueRunning() ? "Next  (Enter)" : "Run queue";
         if (m_wf->queueRunning()) enable = prompt && !busy;
@@ -2290,13 +2450,12 @@ void MainWindow::refresh() {
         m_measure->setToolTip("Measure an unknown: its concentration comes from the calibration line.");
     }
     if (prompt && !(isSeriesMode() && stop)) { big = "Continue"; enable = !busy; }
-    if (busy && !stop) big = !connected ? QStringLiteral("Connecting…") : (m_mode == 0 || m_mode == 3 ? QStringLiteral("Measuring…") : big);
-    if (m_mode == 0 && s.running) { enable = false; m_measure->setToolTip("A time series is running"); }
+    if (busy && !stop) big = !connected ? QStringLiteral("Connecting…") : (m_mode == 0 || m_mode == 3 || m_mode == kModeSingleWl ? QStringLiteral("Measuring…") : big);
+    if ((m_mode == 0 || m_mode == kModeSingleWl) && s.running) { enable = false; m_measure->setToolTip("A time series is running"); }
     else if (!connected) m_measure->setToolTip("Connect to an instrument first.");
     else if (m_mode != 3) m_measure->setToolTip("");
-    {   // Single wavelength: one Stop (the big button); no range, step or scan time
+    {   // Single wavelength: no range, step or scan time
         const bool sw = m_mode == kModeSingleWl;
-        m_stop->setVisible(!sw);
         m_form->setRowVisible(m_rangeRow, !sw);
         m_form->setRowVisible(m_presetRow, !sw);
         m_form->setRowVisible(m_stepBox->parentWidget(), !sw);
@@ -2304,6 +2463,11 @@ void MainWindow::refresh() {
     }
     m_measure->setText("  " + big);
     m_measure->setEnabled(enable);
+    if (m_samplesRepeat) {
+        const bool row = m_samplesTable->currentRow() >= 0 && !m_wf->samples().isEmpty();
+        m_samplesRepeat->setEnabled(row && connected && !busy);
+        m_samplesDelete->setEnabled(row && !busy);
+    }
     m_stop->setEnabled(connected && (busy || s.running || s.waitingToStart || st["scan_armed"].toBool()));
     m_stop->setToolTip(st["scan_armed"].toBool() ? "Clear the scan left on the instrument."
                                                  : "Stop the scan, reading or series that is running now.");
@@ -2522,10 +2686,14 @@ void MainWindow::refreshSeries(bool force) {
     QString status, timing;
     if (s.waitingToStart) status = "Waiting: blank and sample first";
     else if (s.running) {
-        status = s.continuous ? QStringLiteral("Running · %1 points").arg(s.points)
+        status = s.continuous || s.untilStop ? QStringLiteral("Running · %1 points").arg(s.points)
                               : QStringLiteral("Running · %1 of %2 points").arg(s.next).arg(s.schedule.total);
         if (s.missed) status += QStringLiteral(" · %1 missed").arg(s.missed);
-        if (s.next < s.schedule.total && !s.continuous) {
+        const double rate = m_wf->seriesRate();
+        if (std::isfinite(rate))
+            status += rate >= 0.2 ? QStringLiteral(" · %1 per s").arg(rate, 0, 'f', rate >= 10 ? 0 : 1)
+                                  : QStringLiteral(" · %1 per min").arg(rate * 60, 0, 'f', 1);
+        if (s.next < s.schedule.total && !s.continuous && !s.untilStop) {
             const QDateTime due = s.schedule.due(s.next);
             const qint64 in = std::max<qint64>(0, now.secsTo(due));
             timing = QStringLiteral("next in %1:%2 · ends %3").arg(in / 60).arg(in % 60, 2, 10, QChar('0'))
@@ -2607,21 +2775,9 @@ void MainWindow::refreshSeries(bool force) {
             m_readout->setText(QStringLiteral("%1 points").arg(t.size()));
         }
     }
-    const bool open = m_loadedSeries || t.isEmpty() || s.continuous;
+    const bool open = m_loadedSeries || t.isEmpty() || s.continuous || s.untilStop;
     m_seriesPlot->setData(t, v, labels, open ? (t.isEmpty() ? 0 : t.last())
                                              : s.schedule.everyS * std::max(0, s.schedule.total - 1), cols);
-    if (m_swValue) {   // Single wavelength: the latest reading, large
-        const bool mine = s.continuous && !m_loadedSeries && !data.isEmpty() && !data.last().values.isEmpty();
-        const double a = mine ? data.last().values.first() : NAN;
-        m_swValue->setText(std::isfinite(a) ? QStringLiteral("A %1").arg(a, 0, 'f', 4) : QStringLiteral("–"));
-        const int secs = mine ? int(data.last().t) : 0;
-        m_swInfo->setText(!s.continuous ? QString()
-                          : s.running ? QStringLiteral("%1 nm · %2 readings · %3:%4").arg(QString::number(s.wavelengths.value(0), 'g', 6))
-                                            .arg(data.size()).arg(secs / 60).arg(secs % 60, 2, 10, QChar('0'))
-                          : s.ended.isValid() ? QStringLiteral("%1 readings · %2").arg(s.points).arg(QFileInfo(s.file).fileName())
-                                              : QString());
-        m_swNm->setEnabled(!s.running && !s.waitingToStart);
-    }
     QStringList leg;
     for (int i = 0; i < labels.size(); ++i)
         leg << QStringLiteral("<b style='color:%1'>—</b> %2").arg(cols.value(i, th.accent).name(), labels[i]);
@@ -2951,11 +3107,24 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         m_whatScan->setChecked(true);
         setMode(1);
         onBigButton();
-    } else if (mode == "wavelength") {   // Single wavelength: readings at 520 nm while the dye fades
-        m_session.handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", 900}});
-        m_session.handle({{"cmd", "sample"}, {"name", "dye_kinetics"}});
+    } else if (mode == "wavelength") {   // Single wavelength: a blank at 520 nm, then five samples
+        m_session.handle({{"cmd", "sample"}, {"name", "dye"}});
         m_swNm->setValue(520);
         setMode(kModeSingleWl);
+        m_session.handle({{"cmd", "blank"}, {"nm", 520}, {"name", "water"}});
+        m_session.waitIdle(60000);
+        for (double c : {0.2, 0.4, 0.6, 0.8, 1.0}) {
+            m_session.handle({{"cmd", "sim"}, {"key", "concentration"}, {"value", c}});
+            m_session.handle({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 2}});
+            m_session.waitIdle(60000);
+        }
+        refreshSamples(true);
+    } else if (mode == "kinetics") {   // Series: one wavelength, as fast as possible, until Stop
+        m_session.handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", 60}});
+        m_session.handle({{"cmd", "sample"}, {"name", "dye_kinetics"}});
+        m_wavelengths->setText("520");
+        setMode(1);
+        m_kineticsBtn->click();
         onBigButton();
     } else if (mode.startsWith("spectra")) {   // a series of whole spectra; "spectra-split" also splits the view
         m_session.handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", 900}});
@@ -3003,17 +3172,28 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
 void MainWindow::updateSeriesSummary() {
     if (!m_seriesSummary) return;
     static const int mul[] = {1, 60, 3600};
-    const qint64 every = qint64(m_everyN->value()) * mul[m_everyUnit->currentIndex()];
+    const bool fast = m_everyUnit->currentIndex() == 3, untilStop = m_forUnit->currentIndex() == 3;
+    m_everyN->setVisible(!fast);
+    m_forN->setVisible(!untilStop);
+    const QString what = m_whatScan->isChecked() ? QStringLiteral("spectra") : "A at " + m_wavelengths->text().trimmed() + " nm";
+    if (fast || untilStop) {
+        const QString e = fast ? QStringLiteral("As fast as possible") : QStringLiteral("Every %1 %2").arg(m_everyN->value()).arg(m_everyUnit->currentText());
+        const QString t = untilStop ? QStringLiteral("until Stop") : QStringLiteral("stop after %1 %2").arg(m_forN->value()).arg(m_forUnit->currentText());
+        const QString plan = QStringLiteral("→ %1, each saved as it comes in").arg(what);
+        if (m_seriesDlgSummary) m_seriesDlgSummary->setText(plan);
+        m_seriesSummary->setText(e + ", " + t + "\n" + plan);
+        return;
+    }
+    const double every = std::max(0.5, m_everyN->value() * mul[m_everyUnit->currentIndex()]);
     qint64 count, total;
-    if (m_forUnit->currentIndex() == 2) { count = m_forN->value(); total = every * (count - 1); }
-    else { total = qint64(m_forN->value()) * (m_forUnit->currentIndex() == 0 ? 60 : 3600); count = total / every + 1; }
+    if (m_forUnit->currentIndex() == 2) { count = m_forN->value(); total = qint64(every * (count - 1)); }
+    else { total = qint64(m_forN->value()) * (m_forUnit->currentIndex() == 0 ? 60 : 3600); count = qint64(total / every) + 1; }
     QDateTime begin = QDateTime::currentDateTime();
     if (m_whenAt->isChecked()) {
         begin.setTime(m_atTime->time());
         if (begin < QDateTime::currentDateTime()) begin = begin.addDays(1);
     }
-    const QString what = m_whatScan->isChecked() ? QStringLiteral("spectra") : QStringLiteral("readings");
-    const QString plan = QStringLiteral("→ %1 %2, from %3 to about %4, each saved as it comes in")
+    const QString plan = QStringLiteral("→ %1 × %2, from %3 to about %4, each saved as it comes in")
                              .arg(count).arg(what, begin.toString("HH:mm"), begin.addSecs(total).toString("HH:mm"));
     if (m_seriesDlgSummary) m_seriesDlgSummary->setText(plan);
     m_seriesSummary->setText(QStringLiteral("Every %1 %2, stop after %3 %4\n%5")
@@ -3348,7 +3528,7 @@ void MainWindow::reloadModeWidgets() {
         const QSignalBlocker b(m_swNm);
         m_swNm->setValue(s.value("gui/single_nm", 520.0).toDouble());
     }
-    m_everyN->setValue(s.value("gui/series_every_n", 30).toInt());
+    m_everyN->setValue(s.value("gui/series_every_n", 30).toDouble());
     m_everyUnit->setCurrentText(s.value("gui/series_every_unit", "seconds").toString());
     m_forN->setValue(s.value("gui/series_for_n", 2).toInt());
     m_forUnit->setCurrentText(s.value("gui/series_for_unit", "hours").toString());

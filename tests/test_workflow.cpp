@@ -579,6 +579,146 @@ private slots:
         QVERIFY(!rig.session.handle({{"cmd", "series_stop"}})["ok"].toBool());
     }
 
+    // ---------------------------------------------------------------- single wavelength: the blank is one reading
+    void singleWavelengthBlankIsAReading() {
+        for (const QString kind : {QStringLiteral("lambda750"), QStringLiteral("uv2101pc")}) {
+            Rig rig(kind);
+            rig.h({{"cmd", "sample"}, {"name", "dye"}});
+            QJsonObject r = rig.h({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 2}});
+            QCOMPARE(r["waiting"].toString(), QStringLiteral("blank"));   // no blank yet: asked for
+            const qint64 seqBefore = rig.session.log()->lastSeq();
+            r = rig.h({{"cmd", "continue"}});
+            QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+            QCOMPARE(rig.wf->blank().nms, QVector<double>{520});
+            QVERIFY(rig.session.background().isEmpty());   // no background scan
+            // no scan: a handful of commands (the wavelength, UV-2101PC auto zero, the reading), not hundreds of points
+            int out = 0;
+            for (const TrafficEntry& e : rig.session.log()->since(seqBefore, 100000)) out += e.kind == "out";
+            QVERIFY2(out > 0 && out < 25, qPrintable(QString::number(out)));
+            // the same wavelength: no new blank; another one: asked again (only that reading)
+            QVERIFY(rig.wf->state()["blank"].toObject().contains("at_nm"));
+            r = rig.h({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 1}});
+            QVERIFY2(r["started"].toBool(), qPrintable(QJsonDocument(r).toJson()));
+            r = rig.h({{"cmd", "sample_read"}, {"nm", 600}, {"prompt", false}});
+            QVERIFY(!r["ok"].toBool());
+            QVERIFY(r["error"].toString().contains("wavelength changed"));
+            QVERIFY(std::abs(rig.wf->samples().last().a - (kind == "lambda750" ? 0.62 : 0.85)) < 0.06);
+            // a full scan still needs a full blank
+            r = rig.h({{"cmd", "measure"}, {"prompt", false}});
+            QVERIFY(!r["ok"].toBool());
+        }
+    }
+
+    void samplesTable() {
+        Rig rig("lambda750");
+        rig.h({{"cmd", "sample"}, {"name", "dye"}});
+        rig.h({{"cmd", "blank"}, {"nm", 520}});
+        QCOMPARE(rig.wf->blank().nms.size(), 1);
+        for (int i = 0; i < 3; ++i) {
+            const QJsonObject r = rig.h({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 3}});
+            QVERIFY2(r["started"].toBool(), qPrintable(r["error"].toString()));
+        }
+        const auto& rows = rig.wf->samples();
+        QCOMPARE(rows.size(), 3);
+        QCOMPARE(rows[0].name, QStringLiteral("dye_001"));
+        QCOMPARE(rows[2].name, QStringLiteral("dye_003"));   // auto-increment
+        QVERIFY(rows[0].n > 1);
+        QVERIFY(std::isfinite(rows[0].sd) && rows[0].sd < 0.05);
+        QVERIFY(std::abs(rows[1].a - 0.62) < 0.05);
+        QCOMPARE(rows[0].seconds, 3.0);
+        const QString file = rig.wf->samplesFile();
+        QVERIFY(file.endsWith("/samples_001.csv"));
+        QCOMPARE(dataRows(file), 3);
+        // delete the second row
+        QJsonObject r = rig.h({{"cmd", "samples_delete"}, {"index", 2}});
+        QVERIFY(r["ok"].toBool());
+        QCOMPARE(rig.wf->samples().size(), 2);
+        QCOMPARE(rig.wf->samples()[1].name, QStringLiteral("dye_003"));
+        QCOMPARE(dataRows(file), 2);
+        // repeat the first row: same name, new values, its own file
+        rig.h({{"cmd", "sim"}, {"key", "concentration"}, {"value", 0.5}});
+        r = rig.h({{"cmd", "sample_read"}, {"nm", 520}, {"repeat", 1}});
+        QVERIFY2(r["started"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(rig.wf->samples().size(), 2);
+        QCOMPARE(rig.wf->samples()[0].name, QStringLiteral("dye_001"));
+        QVERIFY(rig.wf->samples()[0].a < 0.45);
+        QVERIFY(rig.wf->samples()[0].file.startsWith("dye_001_repeat_001"));
+        // the next new sample continues the counter
+        rig.h({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 1}});
+        QCOMPARE(rig.wf->samples().last().name, QStringLiteral("dye_004"));
+        // the CSV: sample, A, SD, n, time, wavelength, blank
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString csv = QString::fromUtf8(f.readAll());
+        QVERIFY(csv.contains("sample,A,SD,n,time,wavelength_nm,blank,read_s"));
+        QVERIFY(csv.contains("\ndye_001,"));
+        QVERIFY(csv.contains(",520,water,"));
+        r = rig.h({{"cmd", "samples_export"}, {"path", rig.dir.filePath("out.csv")}});
+        QVERIFY(r["ok"].toBool());
+        QCOMPARE(dataRows(rig.dir.filePath("out.csv")), 3);
+        // the day log has one line per sample
+        int readings = 0;
+        for (const QJsonObject& o : rig.wf->today()) readings += o["kind"].toString() == "reading";
+        QCOMPARE(readings, 5);
+        // with a calibration at the same wavelength: a concentration and its SE
+        rig.h({{"cmd", "calib_set"}, {"nm", 520}, {"unit", "mM"}});
+        for (double c : {0.5, 1.0, 1.5}) {
+            rig.h({{"cmd", "sim"}, {"key", "concentration"}, {"value", c}});
+            rig.h({{"cmd", "calib_standard"}, {"conc", c}});
+        }
+        QVERIFY(rig.wf->calibration().fit.ok);
+        QVERIFY(std::isfinite(rig.wf->samples()[0].conc));
+        QVERIFY(std::abs(rig.wf->samples().last().conc - 0.5) < 0.1);   // read at concentration 0.5
+        rig.h({{"cmd", "samples_export"}, {"path", rig.dir.filePath("out2.csv")}});
+        QFile f2(rig.dir.filePath("out2.csv"));
+        QVERIFY(f2.open(QIODevice::ReadOnly));
+        QVERIFY(f2.readAll().contains("conc_mM,conc_SE_mM"));
+    }
+
+    // ---------------------------------------------------------------- series interval, real time on the simulator
+    void seriesIntervalRespected() {
+        for (const QString kind : {QStringLiteral("lambda750"), QStringLiteral("uv2101pc")}) {
+            Rig rig(kind);
+            rig.h({{"cmd", "sim"}, {"key", "time_scale"}, {"value", 0.1}});
+            rig.wf->setClock(nullptr);   // the real clock
+            rig.wf->setTickInterval(50);
+            rig.h({{"cmd", "blank"}, {"nm", 520}});
+            QJsonObject r = rig.h({{"cmd", "series_start"}, {"every", 0.5}, {"count", 6}, {"wavelengths", "520"}});
+            QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+            QTRY_VERIFY_WITH_TIMEOUT(!rig.wf->series().running, 10000);
+            const auto& d = rig.wf->series().data;
+            QCOMPARE(d.size(), 6);
+            QCOMPARE(rig.wf->series().missed, 0);
+            for (int i = 1; i < d.size(); ++i)
+                QVERIFY2(std::abs(d[i].t - d[i - 1].t - 0.5) < 0.12, qPrintable(QString::number(d[i].t - d[i - 1].t)));
+            QVERIFY(std::abs(rig.wf->seriesRate() - 2.0) < 0.3);
+            // as fast as possible, until Stop: faster than the interval above, rate reported
+            r = rig.h({{"cmd", "series_start"}, {"every", "fast"}, {"wavelengths", "520"}});
+            QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+            QVERIFY(rig.wf->series().untilStop);
+            QTRY_VERIFY_WITH_TIMEOUT(rig.wf->series().points >= 20, 10000);
+            rig.h({{"cmd", "series_stop"}});
+            QVERIFY(rig.wf->seriesRate() > 4);
+            QVERIFY(rig.wf->state()["series"].toObject().contains("rate_per_s"));
+        }
+    }
+
+    // The achieved rate "as fast as possible" in real time on the simulators (LIBREUVVIS_RATE=1; skipped otherwise)
+    void seriesRateRealTime() {
+        if (qEnvironmentVariableIsEmpty("LIBREUVVIS_RATE")) QSKIP("set LIBREUVVIS_RATE=1");
+        for (const QString kind : {QStringLiteral("lambda750"), QStringLiteral("uv2101pc")}) {
+            Rig rig(kind);
+            rig.h({{"cmd", "sim"}, {"key", "time_scale"}, {"value", 1}});
+            rig.wf->setClock(nullptr);
+            rig.wf->setTickInterval(50);
+            rig.h({{"cmd", "blank"}, {"nm", 520}});
+            rig.h({{"cmd", "series_start"}, {"every", "fast"}, {"wavelengths", "520"}});
+            QTest::qWait(10000);
+            rig.h({{"cmd", "series_stop"}});
+            qInfo().noquote() << kind << "readings/s:" << rig.wf->seriesRate() << "points:" << rig.wf->series().points;
+        }
+    }
+
     void seriesFullScansAndStop() {
         Rig rig("uv2101pc");
         rig.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 600}, {"end", 450}});
@@ -599,8 +739,8 @@ private slots:
         QVERIFY(r["ok"].toBool());
         QVERIFY(!rig.wf->series().running);
         QCOMPARE(dataRows(rig.wf->series().file), 2);
-        // a wavelength outside the range is refused
-        r = rig.h({{"cmd", "series_start"}, {"every", 60}, {"count", 3}, {"wavelengths", "300"}});
+        // a wavelength outside the range of the spectra is refused
+        r = rig.h({{"cmd", "series_start"}, {"every", 60}, {"count", 3}, {"scan", true}, {"wavelengths", "300"}});
         QVERIFY(!r["ok"].toBool());
     }
 

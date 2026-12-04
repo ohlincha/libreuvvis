@@ -44,6 +44,7 @@ struct BlankInfo {
     QString file;            // the saved record (name_NNN), if any
     bool autoZeroed = false;
     QString connection;      // port and simulated/real when it was measured: a new connection drops the blank
+    QVector<double> nms;     // a blank read at these wavelengths only (Single wavelength, readings); empty: a scan
     QJsonObject toJson(const QDateTime& now) const;
 };
 // Why a new blank is needed now ("" = the blank is still good): none yet, another instrument, other range or
@@ -174,7 +175,8 @@ public:
         int next = 0, points = 0, missed = 0, failures = 0;
         QVector<double> wavelengths;
         bool fullScan = false;
-        bool continuous = false;   // single wavelength: one reading after another until Stop
+        bool continuous = false;   // as fast as possible: each point starts when the last is done
+        bool untilStop = false;
         QString name, file, number;
         QString lastError;
         QDateTime retryAt;
@@ -193,6 +195,18 @@ public:
         LineFit fit;
     };
     const Calibration& calibration() const { return m_cal; }
+
+    // Single wavelength: one row per sample, the mean of the readings over a set time
+    struct SampleRow {
+        QString name, file, blank;
+        double nm = NAN, a = NAN, sd = NAN, seconds = NAN, conc = NAN, concSe = NAN;
+        int n = 0;
+        QDateTime time;
+    };
+    const QVector<SampleRow>& samples() const { return m_samples; }
+    QString samplesFile() const { return m_samplesFile; }
+    QString concUnit() const { return m_cal.unit; }
+    double seriesRate() const;   // points per second over the last points (NaN if fewer than 2)
 
     struct QueueItem { QString name; QString status = "waiting"; QString file; QString error; };
     const QVector<QueueItem>& queue() const { return m_queue; }
@@ -217,6 +231,11 @@ private:
     QJsonObject cmdSkipBlank();
     QString connectionKey() const;
     QJsonObject cmdSeriesStart(const QJsonObject& r);
+    QJsonObject cmdSampleRead(const QJsonObject& r);
+    QJsonObject cmdSamples(const QString& cmd, const QJsonObject& r);
+    QJsonObject samplesJson() const;
+    bool writeSamplesCsv(const QString& path, QString* error) const;
+    void concentrationFor(SampleRow* row) const;
     QJsonObject cmdSeriesStop();
     QJsonObject cmdQueueSet(const QJsonObject& r);
     QJsonObject cmdQueueRun(const QJsonObject& r);
@@ -247,6 +266,9 @@ private:
     bool startMeasure(const QString& name, const QString& logKind, EndFn end, QString* error,
                       QJsonObject extraSidecar = {});
     bool startBlank(const QString& blankName, EndFn end, QString* error);
+    // A blank read at the wavelengths only (a few seconds; no scan): Lambda keeps the energy for A, the UV-2101PC zeroes
+    bool startSampleRead(double nm, double seconds, const QString& name, int replace, EndFn end, QString* error);
+    bool startReadBlank(const QVector<double>& nms, const QString& blankName, EndFn end, QString* error);
     bool startRead(const QVector<double>& nms, const QString& name, bool save, EndFn end, QString* error);
     QJsonObject sidecarBase(const QString& kind) const;
     QJsonObject logRow(const QString& kind, const QString& name, const QString& file) const;
@@ -255,7 +277,8 @@ private:
     void setPrompt(const QString& kind, const QString& text, const QString& sample, ContinueFn onContinue);
     // Runs `then` now if the blank is good; otherwise asks for the blank (prompt) and then for the sample.
     QJsonObject withBlank(const QString& reason, const QString& sample, bool prompt, const QString& blankName,
-                          ContinueFn then, const QString& thenText, bool skippable = false);
+                          ContinueFn then, const QString& thenText, bool skippable = false,
+                          const QVector<double>& readNms = {});
     QString readBlankReason(const QVector<double>& nms) const;
     void clearPrompt();
 
@@ -309,6 +332,8 @@ private:
     QString m_blankOverride;          // the blank's name, as typed when answering the prompt
 
     Series m_series;
+    QVector<SampleRow> m_samples;
+    QString m_samplesFile;
     Calibration m_cal;
     QVector<QueueItem> m_queue;
     bool m_queueRunning = false;

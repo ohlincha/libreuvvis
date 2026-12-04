@@ -53,6 +53,7 @@ public:
               QString* error) override;
     bool autoZero(QString* error) override;
     bool gotoWavelength(double nm, QString* error) override;
+    bool readValue(InstrumentStatus* st, QString* error) override;
     void pump() override;
 
     // Sends one line (allowlist-checked) and reads the next line. timeoutMs: how long to wait for the answer.

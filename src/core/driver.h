@@ -104,6 +104,9 @@ public:
     virtual bool autoZero(QString* error);
     virtual bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error);
     virtual bool gotoWavelength(double nm, QString* error);
+    // The live value only (reading, readingOrdinate), for repeated readings at a wavelength already set; the other
+    // fields of *st are left as they are. Default: the full status.
+    virtual bool readValue(InstrumentStatus* st, QString* error) { return status(st, error); }
     // A scan left armed on the instrument (set up, never run or stopped): clear it as the vendor's Stop does.
     virtual bool clearScan(QString* error) { Q_UNUSED(error); return true; }
     // Sends instrument settings (keys from capabilities().settings; missing keys keep their last value).

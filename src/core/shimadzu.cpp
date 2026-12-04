@@ -563,6 +563,19 @@ bool ShimadzuDriver::status(InstrumentStatus* st, QString* error) {
     return true;
 }
 
+bool ShimadzuDriver::readValue(InstrumentStatus* st, QString* error) {   // R alone, as in the idle polling
+    pump();
+    QByteArray a;
+    if (!query("R", &a, error)) return false;
+    qint32 v;
+    st->reading = NAN;
+    if (a.startsWith('R') && parseSigned24(a.mid(1), &v)) {
+        st->reading = toAbsorbance(v);
+        st->readingOrdinate = kAbs;
+    }
+    return true;
+}
+
 bool ShimadzuDriver::validate(const ScanParams& p, QString* error) const {
     auto fail = [error](const QString& m) { if (error) *error = m; return false; };
     if (!std::isfinite(p.startNm) || !std::isfinite(p.endNm)) return fail("start and end are needed");

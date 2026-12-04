@@ -219,18 +219,29 @@ private:
     QJsonObject m_currentRow;
 
     // series
-    QSpinBox *m_everyN = nullptr, *m_forN = nullptr;
+    QDoubleSpinBox* m_everyN = nullptr;
+    QSpinBox* m_forN = nullptr;
+    QPushButton* m_kineticsBtn = nullptr;
     QComboBox *m_everyUnit = nullptr, *m_forUnit = nullptr;
     QRadioButton *m_whatScan = nullptr, *m_whatWl = nullptr, *m_whenNow = nullptr, *m_whenAt = nullptr;
     QLineEdit* m_wavelengths = nullptr;
     QTimeEdit* m_atTime = nullptr;
     QLabel* m_seriesSummary = nullptr;
     QWidget* m_seriesForm = nullptr;
-    // Single wavelength (mode 4): continuous readings at one wavelength, A(t) live
+    // Single wavelength (mode 4): samples, each read for a set time; a table of mean A, SD, n
     static constexpr int kModeSingleWl = 4;
-    bool isSeriesMode() const { return m_mode == 1 || m_mode == kModeSingleWl; }
+    bool isSeriesMode() const { return m_mode == 1; }
     QWidget* buildSingleWlPage();
-    QDoubleSpinBox* m_swNm = nullptr;
+    QWidget* buildSamplesBox();
+    void refreshSamples(bool force = false);
+    QJsonObject blankRequest() const;   // New blank: read at the wavelength(s) in Single wavelength and Series readings
+    QDoubleSpinBox *m_swNm = nullptr, *m_swSeconds = nullptr;
+    QWidget* m_samplesBox = nullptr;
+    SeriesPlot* m_samplesPlot = nullptr;
+    QLabel* m_samplesTitle = nullptr;
+    QTableWidget* m_samplesTable = nullptr;
+    QPushButton *m_samplesRepeat = nullptr, *m_samplesDelete = nullptr;
+    QString m_samplesKey;
     QLayout *m_rangeRow = nullptr, *m_presetRow = nullptr;
     QLabel *m_swValue = nullptr, *m_swInfo = nullptr;
     QDialog *m_seriesDlg = nullptr, *m_calDlg = nullptr;

@@ -53,6 +53,8 @@ public:
     void setPollInterval(int ms);   // idle status polling while connected (default 1500 ms, 0 = off)
     // Simulator speed for "sim" connections (1 = recorded timing). Tests use small values.
     void setSimTimeScale(double s) { m_simScale = s; }
+    // No idle status polling while readings follow one another (a time series): a poll would delay them.
+    void setPollPaused(bool on) { m_pollPaused = on; }
 
     TrafficLog* log() { return &m_log; }
     QJsonObject state() const;
@@ -138,12 +140,15 @@ private:
     Spectrum m_spectrum, m_background, m_partial;
     QString m_logFile;
     QJsonArray m_readings;
+    QVector<QPair<double, double>> m_readBlank;   // nm, the blank's reading (read_at blank=true)
     QJsonObject m_lastConnect;      // the last successful connect request (for reconnect)
     QSet<QString> m_approvedPorts;  // "kind|port" the operator approved (the GUI restores them at start)
 
     std::atomic_bool m_busy{false};
     std::atomic_bool m_stop{false};
     std::atomic_bool m_inPoll{false};
+    std::atomic_bool m_pollPaused{false};
+    double m_atNm = NAN;   // worker: the wavelength set by the last read_at (NaN: unknown)
     int m_pollMs = 1500;
     double m_simScale = 1.0;
     ConfirmFn m_confirm;

@@ -86,6 +86,7 @@ public:
     bool autoZero(QString* error) override;
     bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error) override;
     bool gotoWavelength(double nm, QString* error) override;
+    bool readValue(InstrumentStatus* st, QString* error) override;
     bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error) override;
     bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error) override;
     void pump() override;
