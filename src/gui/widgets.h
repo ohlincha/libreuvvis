@@ -7,6 +7,12 @@
 #include <QVector>
 #include <QWidget>
 
+class QIcon;
+class QColor;
+// drawn icons for the user chip and the user search box
+QIcon personIcon(const QColor& c);
+QIcon searchIcon(const QColor& c);
+
 class LogoMark : public QWidget {
 public:
     explicit LogoMark(QWidget* parent = nullptr) : QWidget(parent) { setFixedSize(30, 30); }

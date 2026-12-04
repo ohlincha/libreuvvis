@@ -75,19 +75,44 @@ logging by hand.
 
 ```
 ~/LibreUVVis/                          (Settings → Data folder)
-  2026-12-01/
-    guest/                             one folder per person ("Who is measuring")
+  users.json                           the users (sign-in page)
+  anna-berg/                           one folder per user
+    2026-12-01/
       log.csv                          one line per measurement, appended automatically
       blank_water_001.json             the blank (Lambda: also .csv/.jdx, the background scan)
       caffeine_001.csv  .jdx  .json    spectrum (CSV, JCAMP-DX) and a JSON sidecar: settings, instrument,
       caffeine_002.csv  ...            operator, the blank used, timestamps, software version
       kin_001_series.csv  kin_001.json a time series (one row per point)
       2026-12-01_all_spectra.csv       "export all as one sheet"
+    methods/                           the user's methods (JSON)
+  methods/                             shared methods
+  logs/usage.csv                       the usage log: one row per sign-in
+  logs/sessions/                       one log per sign-in
+  2026-12-01/guest/                    the layout before 0.6.26: still read, never moved
 ```
 
 Files are never overwritten: the number continues from the files already in the folder.
 
-**Who is measuring:** the list lives in the program's settings file (Settings shows where; e.g.
+**Users (0.6.26, as in LibreIR, no password and no administrator):** the program starts at "Who is measuring?":
+pick your name (type to search) and press Start, or New user… (names that look like one already in the list are
+offered first: "Is this you?"). The user chip at the top right has My folder, Report a problem… (the note also goes
+into the usage log and is shown to the next user) and Sign out. After the idle time set in Settings (default
+15 min, or off) the program signs out by itself, never during a measurement, after a 60 s warning with "Stay
+signed in". **File → Usage log…** (everyone) lists every sign-in with its duration and a traffic light (green
+normal, orange warnings, red errors), a filter with the total time, and Export CSV; a row opens that session's log
+(the troubleshooting log and the instrument traffic for that time, merged; a filter and First error). Settings →
+"Sign-in and usage log" off: no sign-in page, the "Who is measuring" box as before, no usage log (the
+troubleshooting log stays on). The first start with sign-in on turns the old "Who is measuring" names
+(settings and `operators.txt`) into users once.
+
+**Methods:** the method box at the top of the left panel lists Defaults, your methods, then the shared ones; its
+… button (and the File menu) has Load… and Save as… (Your methods / Shared methods, or any file). The range
+buttons (Vis, UV-Vis, …) stay as shortcuts. A method keeps every setting as JSON (scan parameters, the
+instrument settings, the modes' set-up); settings missing from an older method take their default. Defaults are
+the instrument's defaults, and every sign-in and sign-out starts from them; changed instrument settings are sent
+before the next measurement. Sign-in off: your methods are in `<data>/methods-<operator>/`.
+
+**Who is measuring (sign-in off):** the list lives in the program's settings file (Settings shows where; e.g.
 `~/.config/LibreUVVis/LibreUVVis/settings.ini` on Linux) and is edited in Settings. It starts with "Guest" only.
 To give a lab its list without typing it on each PC, put an `operators.txt` (one name per line, `#` for comments)
 next to that settings file.

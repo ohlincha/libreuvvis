@@ -55,6 +55,6 @@ private:
     uvvis::Workflow* m_wf;
     QPlainTextEdit* m_ops;
     QLineEdit *m_nickLambda, *m_nickShimadzu, *m_root;
-    QSpinBox* m_age;
-    QCheckBox* m_zero;
+    QSpinBox *m_age, *m_idle;
+    QCheckBox *m_zero, *m_signIn;
 };

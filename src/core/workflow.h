@@ -104,10 +104,16 @@ public:
     void setBlankMaxAgeMin(int m);
     bool autoZeroEach() const;                    // auto zero before each measurement where it is safe (default on)
     void setAutoZeroEach(bool on);
+    bool signInEnabled() const;                   // sign-in page and usage log (default on)
+    void setSignInEnabled(bool on);
+    int autoSignOutMin() const;                   // idle minutes before an automatic sign-out (default 15; 0 = off)
+    void setAutoSignOutMin(int m);
     QString lastBlankName() const;                // default "water"
     void setLastBlankName(const QString& n);
     QVariant value(const QString& key, const QVariant& def = {}) const;
     void setValue(const QString& key, const QVariant& v);
+    void remove(const QString& key);
+    QStringList keys(const QString& group) const;   // "gui" -> {"gui/single_nm", ...}
     QJsonObject toJson() const;
 
 private:
@@ -140,6 +146,20 @@ public:
     WorkflowSettings& settings() { return m_settings; }
     DataStore& store() { return m_store; }
     QString currentFolder() const;
+    // Methods: every setting as JSON (methods.h). Defaults: the instrument's defaults, every mode's set-up as new.
+    QString methodsDir() const;         // <root>/<user folder>/methods (sign-in off: <root>/methods-<operator>)
+    QString sharedMethodsDir() const;   // <root>/methods
+    QJsonObject methodSettings() const;
+    // Applies a method's settings over the defaults (an empty object: the defaults). Instrument settings that differ
+    // from those sent are sent now if connected and idle, else as soon as it is (before the next measurement).
+    bool applyMethodSettings(const QJsonObject& settings, QString* error);
+    QJsonObject pendingInstrumentSettings() const { return m_pendingInst; }
+    // A signed-in user: the operator name in the files, and the user's own folder (<root>/<folder>/<date>)
+    void setUser(const QString& name, const QString& folder) {
+        m_store.setFolderName(name, folder);
+        m_settings.setCurrentOperator(name);
+        emit changed();
+    }
     QString sampleName() const { return m_sampleName; }
     void setSampleName(const QString& n);
     int nextNumber() const;
@@ -201,6 +221,8 @@ private:
     QJsonObject cmdQueueSet(const QJsonObject& r);
     QJsonObject cmdQueueRun(const QJsonObject& r);
     QJsonObject cmdPreset(const QJsonObject& r);
+    QJsonObject cmdMethod(const QString& cmd, const QJsonObject& r);
+    void sendPendingInstrumentSettings();
     QJsonObject cmdOperator(const QJsonObject& r);
     QJsonObject cmdSettings(const QJsonObject& r);
     QJsonObject cmdLogToday(const QJsonObject& r);
@@ -257,6 +279,8 @@ private:
     Session* m_session;
     WorkflowSettings m_settings;
     DataStore m_store;
+    QJsonObject m_pendingInst;   // instrument settings of a loaded method, not sent yet
+    QJsonObject m_method;        // the method loaded: name, path, shared, settings
     std::function<QDateTime()> m_clock;
     QTimer* m_timer = nullptr;
     double m_retryDelayS = 10;

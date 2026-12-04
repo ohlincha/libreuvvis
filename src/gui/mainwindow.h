@@ -6,9 +6,12 @@
 // Session's extension), so the operator and an agent over the local API drive one session and see the same state.
 #include "core/api.h"
 #include "core/session.h"
+#include "core/users.h"
+#include "core/usage.h"
 #include "core/workflow.h"
 
 #include <QJsonObject>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <memory>
@@ -35,6 +38,9 @@ class PlotWidget;
 class SeriesPlot;
 
 class QDialog;
+class QMenu;
+class LoginPage;
+class QTimer;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -49,6 +55,12 @@ public:
     void setTheme(const QString& name, bool save);   // "light", "dark" or "system"; applied at once
     QJsonObject logContext();   // for the troubleshooting log: screens, operator, folders, settings file
     void reportProblem();       // Help > Report a problem: one .zip with the logs, the settings and a note
+    // Users (Settings: Sign-in and usage log, on by default): the sign-in page, the user chip, auto sign-out
+    void signIn(const uvvis::User& user);
+    bool signInBySlug(const QString& slug);   // screenshots and tests (LIBREUVVIS_SHOT_USER)
+    void signOut(const QString& how);         // "signed out", "auto sign-out", "program closed"
+    void openUsageLog();
+    bool eventFilter(QObject* o, QEvent* e) override;
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -239,4 +251,34 @@ private:
     QPlainTextEdit* m_log = nullptr;
     QDockWidget* m_logDock = nullptr;
     bool m_logHideIdle = true;
+
+    // methods (as in LibreIR): Defaults, the user's, then the shared ones; Load… and Save as…
+    QComboBox* m_methodBox = nullptr;
+    void refreshMethods();
+    void syncMethodBox();
+    void saveMethodDialog();
+    void loadMethod(const QJsonObject& request);   // method_load / method_defaults, then the widgets follow
+    void reloadModeWidgets();                      // the modes' set-up after a method was loaded
+
+    // users
+    void applySignInSetting();   // after start and Settings: the sign-in page, or the operator box as before
+    void updateForUser();
+    void idleTick();
+    void autoSignOut();
+    bool signInOn() const;
+    QStackedWidget* m_stack = nullptr;
+    QWidget* m_main = nullptr;
+    LoginPage* m_login = nullptr;
+    uvvis::UsageRecorder* m_recorder = nullptr;
+    uvvis::User m_user;
+    bool m_signedIn = false;
+    QPushButton* m_userChip = nullptr;
+    QMenu* m_userMenu = nullptr;
+    QList<QMenu*> m_userMenus;      // hidden on the sign-in page
+    QAction* m_usageAction = nullptr;
+    QTimer* m_idleTimer = nullptr;
+    QDateTime m_lastInput;
+    QDialog* m_warn = nullptr;
+    QLabel* m_warnText = nullptr;
+    QString m_demoKind, m_demoMode;   // a demo waiting for a sign-in
 };

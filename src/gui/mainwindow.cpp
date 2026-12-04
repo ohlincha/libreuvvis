@@ -1,12 +1,15 @@
 #include "gui/mainwindow.h"
 
 #include "gui/dialogs.h"
+#include "gui/loginpage.h"
+#include "gui/usagewindow.h"
 #include "gui/plotwidget.h"
 #include "gui/colourwheel.h"
 #include "gui/theme.h"
 #include "gui/widgets.h"
 
 #include "core/applog.h"
+#include "core/methods.h"
 #include "core/zipwriter.h"
 
 #include <QApplication>
@@ -58,6 +61,8 @@
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTextStream>
+#include <QTimer>
+#include <QUrl>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -253,8 +258,38 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     m_tick->setVisible(false);
     v->addWidget(m_tick);
     v->addWidget(m_activity);
-    setCentralWidget(root);
+    m_main = root;
+    m_login = new LoginPage;
+    m_stack = new QStackedWidget;
+    m_stack->addWidget(m_login);
+    m_stack->addWidget(m_main);
+    setCentralWidget(m_stack);
+    m_recorder = new UsageRecorder(&m_session, m_wf.get(), this);
+    m_recorder->setTrafficDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs");
+    connect(m_login, &LoginPage::signIn, this, &MainWindow::signIn);
     buildMenus();
+    // auto sign-out (as in LibreIR): any input in the program is activity, and so is a running measurement
+    m_lastInput = QDateTime::currentDateTime();
+    qApp->installEventFilter(this);
+    m_idleTimer = new QTimer(this);
+    connect(m_idleTimer, &QTimer::timeout, this, &MainWindow::idleTick);
+    m_idleTimer->start(1000);
+    m_warn = new QDialog(this);
+    m_warn->setWindowTitle("Sign out");
+    m_warn->setModal(true);
+    {
+        auto* wv = new QVBoxLayout(m_warn);
+        wv->setContentsMargins(24, 20, 24, 20);
+        wv->setSpacing(14);
+        m_warnText = label("", "title");
+        wv->addWidget(m_warnText);
+        auto* stay = new QPushButton("Stay signed in");
+        stay->setProperty("primary", true);
+        stay->setCursor(Qt::PointingHandCursor);
+        connect(stay, &QPushButton::clicked, m_warn, &QDialog::accept);
+        wv->addWidget(stay);
+        connect(m_warn, &QDialog::finished, this, [this] { m_lastInput = QDateTime::currentDateTime(); });
+    }
 
     connect(&m_session, &Session::stateChanged, this, &MainWindow::refresh);
     connect(&m_session, &Session::spectrumChanged, this, &MainWindow::onSpectrum);
@@ -304,9 +339,15 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     m_sample->setFocus();
     refreshToday();
     refresh();
+    applySignInSetting();
+    refreshMethods();
 }
 
 MainWindow::~MainWindow() {
+    qApp->removeEventFilter(this);
+    m_recorder->signOut("program closed");
+    delete m_recorder;   // before the session and the workflow it follows
+    m_recorder = nullptr;
     m_session.setExtension(nullptr);
 }
 
@@ -389,8 +430,18 @@ QWidget* MainWindow::buildHeader() {
     m_operator->setToolTip("Who is measuring. Files go to a folder per person and day.");
     connect(m_operator, &QComboBox::activated, this, [this](int i) {
         run({{"cmd", "operator_set"}, {"name", m_operator->itemText(i)}});
+        refreshMethods();
     });
     row->addWidget(m_operator);
+    m_userChip = new QPushButton;
+    m_userChip->setObjectName("userChip");
+    m_userChip->setCursor(Qt::PointingHandCursor);
+    m_userChip->setToolTip("Who is measuring; files are saved in this user's folder.");
+    m_userMenu = new QMenu(m_userChip);
+    connect(m_userChip, &QPushButton::clicked, this, [this] {
+        m_userMenu->exec(m_userChip->mapToGlobal(QPoint(m_userChip->width() - m_userMenu->sizeHint().width(), m_userChip->height() + 4)));
+    });
+    row->addWidget(m_userChip);
     return h;
 }
 
@@ -864,17 +915,40 @@ QWidget* MainWindow::buildModePanel() {
     w->setObjectName("sidePanel");
     w->setFixedWidth(310);
     auto* v = new QVBoxLayout(w);
-    v->setContentsMargins(14, 14, 14, 14);
-    v->setSpacing(10);
+    v->setContentsMargins(14, 10, 14, 10);
+    v->setSpacing(8);
+    // the method: one row with the panel's hide button (the panel must fit at 1536x864 in every mode)
     auto* head = new QHBoxLayout;
-    head->addWidget(section("Mode"));
-    head->addStretch(1);
+    head->setSpacing(6);
+    m_methodBox = new QComboBox;
+    m_methodBox->setObjectName("methodBox");
+    m_methodBox->setToolTip("Method: all settings under one name; the defaults, your methods, then the shared ones.");
+    connect(m_methodBox, QOverload<int>::of(&QComboBox::activated), this, [this](int i) {
+        const QString path = m_methodBox->itemData(i).toString();
+        if (path == "defaults") loadMethod({{"cmd", "method_defaults"}});
+        else if (!path.isEmpty()) loadMethod({{"cmd", "method_load"}, {"path", path}});
+        syncMethodBox();
+    });
+    head->addWidget(m_methodBox, 1);
+    auto* more = ghost("…");
+    more->setToolTip("Load a method from a file, or save the current settings as a method");
+    auto* moreMenu = new QMenu(more);
+    moreMenu->addAction("Load…", this, [this] {
+        QDir().mkpath(m_wf->methodsDir());
+        const QString f = QFileDialog::getOpenFileName(this, "Load a method", m_wf->methodsDir(), "Methods (*.json)");
+        if (!f.isEmpty()) loadMethod({{"cmd", "method_load"}, {"path", f}});
+        syncMethodBox();
+    });
+    moreMenu->addAction("Save as…", this, &MainWindow::saveMethodDialog);
+    connect(more, &QPushButton::clicked, this, [more, moreMenu] { moreMenu->exec(more->mapToGlobal(QPoint(0, more->height() + 4))); });
+    head->addWidget(more);
     auto* hide = new QPushButton("«");
     hide->setProperty("panelToggle", true);
     hide->setCursor(Qt::PointingHandCursor);
     hide->setToolTip("Hide the mode panel (F9)");
     head->addWidget(hide);
     v->addLayout(head);
+    v->addSpacing(2);
     m_modeList = new QVBoxLayout;
     m_modeList->setSpacing(2);
     for (int i = 0; i < modes.size(); ++i) {
@@ -1249,7 +1323,7 @@ QWidget* MainWindow::buildCalibPage() {
         if (m_calSync || it->column() != 2) return;
         run({{"cmd", "calib_use"}, {"index", it->row()}, {"use", it->checkState() == Qt::Checked}});
     });
-    m_calStd->setMinimumHeight(76);
+    m_calStd->setMinimumHeight(44);
     v->addWidget(m_calStd, 3);
     auto* add = new QHBoxLayout;
     add->setSpacing(6);
@@ -1286,7 +1360,7 @@ QWidget* MainWindow::buildCalibPage() {
     m_calUnk->verticalHeader()->setDefaultSectionSize(26);
     m_calUnk->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_calUnk->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_calUnk->setMinimumHeight(66);
+    m_calUnk->setMinimumHeight(40);
     v->addWidget(m_calUnk, 2);
     auto* fresh = ghost("New calibration");
     connect(fresh, &QPushButton::clicked, this, [this] { run({{"cmd", "calib_new"}}); });
@@ -1463,6 +1537,13 @@ void MainWindow::buildMenus() {
         if (!saveSpectrumFile(m_current, f, &e)) message(e, true);
         else message("Saved " + f);
     });
+    file->addAction("Load a &method…", this, [this] {
+        QDir().mkpath(m_wf->methodsDir());
+        const QString f = QFileDialog::getOpenFileName(this, "Load a method", m_wf->methodsDir(), "Methods (*.json)");
+        if (!f.isEmpty()) loadMethod({{"cmd", "method_load"}, {"path", f}});
+        syncMethodBox();
+    });
+    file->addAction("Save the settings as a me&thod…", this, &MainWindow::saveMethodDialog);
     auto* recent = file->addMenu("&Recent measurements");
     connect(recent, &QMenu::aboutToShow, this, [this, recent] { fillRecentMenu(recent); });
     file->addSeparator();
@@ -1474,11 +1555,13 @@ void MainWindow::buildMenus() {
         QDir().mkpath(m_wf->currentFolder());
         QDesktopServices::openUrl(QUrl::fromLocalFile(m_wf->currentFolder()));
     });
+    m_usageAction = file->addAction("&Usage log…", this, &MainWindow::openUsageLog);
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
 
     // Measure: the same actions as the buttons in the panel on the right
     auto* meas = menuBar()->addMenu("&Measure");
+    m_userMenus << meas;
     meas->addAction("&Measure", this, &MainWindow::onBigButton);
     // no Escape shortcut: Escape closing a dialog must never stop a measurement (Banshee, 2026-12-02)
     meas->addAction("&Stop", m_stop, &QPushButton::click);
@@ -1500,6 +1583,7 @@ void MainWindow::buildMenus() {
 
     // Instrument: the connection, the lamps (also a click on the lamp status), rarely changed settings, the log
     auto* inst = menuBar()->addMenu("&Instrument");
+    m_userMenus << inst;
     inst->addAction("&Connect…", this, [this] { if (!m_session.isConnected()) onConnectButton(); });
     inst->addAction("&Disconnect", this, [this] { if (m_session.isConnected()) onConnectButton(); });
     inst->addAction("&Reconnect", this, [this] { run({{"cmd", "reconnect"}}); });
@@ -1549,6 +1633,7 @@ void MainWindow::buildMenus() {
     connect(hide, &QAction::toggled, this, [this](bool on) { m_logHideIdle = on; });
 
     auto* view = menuBar()->addMenu("&View");
+    m_userMenus << view;
     m_hideModePanel = view->addAction("&Hide mode panel");
     m_hideModePanel->setCheckable(true);
     m_hideModePanel->setShortcut(Qt::Key_F9);
@@ -1565,9 +1650,11 @@ void MainWindow::buildMenus() {
         a->setChecked(id == cur);
         looks->addAction(a);
     }
-    settings->addAction("&Operators, data folder and blanks…", this, [this] {
+    settings->addAction("&Users, data folder and blanks…", this, [this] {
         SettingsDialog d(m_wf.get(), this);
         if (d.exec() == QDialog::Accepted) {
+            applySignInSetting();
+            refreshMethods();
             fillInstSelect();
             refreshToday();
             refresh();
@@ -2016,6 +2103,10 @@ void MainWindow::closeEvent(QCloseEvent* e) {
         QMessageBox::question(this, "Quit", "Quit? The time series stops; the points so far are saved.") != QMessageBox::Yes) {
         e->ignore();
         return;
+    }
+    if (m_signedIn) {
+        m_recorder->signOut("program closed");
+        m_signedIn = false;
     }
     e->accept();
 }
@@ -2773,6 +2864,13 @@ void MainWindow::onLog() {
 // ---------------------------------------------------------------- demo (screenshots)
 
 void MainWindow::runDemo(const QString& kind0, const QString& mode) {
+    if (signInOn() && !m_signedIn) {   // after the sign-in
+        const QString who = qEnvironmentVariable("LIBREUVVIS_SHOT_USER");
+        m_demoKind = kind0.isEmpty() ? QStringLiteral("uv2101pc") : kind0;
+        m_demoMode = mode;
+        if (!who.isEmpty()) signInBySlug(who);
+        return;
+    }
     const QString kind = normalizeKind(kind0).isEmpty() ? QStringLiteral("uv2101pc") : normalizeKind(kind0);
     m_session.setSimTimeScale(0.02);
     m_kind = kind;
@@ -2932,6 +3030,7 @@ void MainWindow::reportProblem() {
 
     const QString text = note->toPlainText().trimmed();
     uvvis::AppLog::instance().write("report", {{"note", text}, {"folder", folder}});
+    if (m_recorder && m_recorder->active() && !text.isEmpty()) m_recorder->problem(text);   // the usage log too
     QList<QPair<QString, QByteArray>> files;
     QStringList contents;
     auto add = [&](const QString& path, const QString& name, const QString& what) {
@@ -2973,4 +3072,288 @@ void MainWindow::reportProblem() {
     }
     uvvis::AppLog::instance().write("report_saved", {{"path", zip}});
     message("Report saved: " + QDir::toNativeSeparators(zip));
+}
+
+// ---------------------------------------------------------------- users (as in LibreIR, without an administrator)
+
+bool MainWindow::signInOn() const { return m_wf->settings().signInEnabled(); }
+
+void MainWindow::applySignInSetting() {
+    const QString root = m_wf->store().root();
+    if (signInOn()) {
+        UserStore s(root);
+        QString e;
+        s.importOperators(m_wf->settings().operators(), &e);   // once: the old Who measures names become users
+        if (!m_signedIn) {
+            m_stack->setCurrentWidget(m_login);
+            m_login->reload(root, instrumentModel(m_kind));
+        }
+    } else {
+        if (m_signedIn) {
+            m_recorder->signOut("signed out");
+            m_signedIn = false;
+        }
+        m_warn->hide();
+        m_stack->setCurrentWidget(m_main);
+    }
+    updateForUser();
+    refresh();
+}
+
+void MainWindow::signIn(const User& user) {
+    if (m_signedIn) signOut("signed out");
+    if (m_signedIn) return;
+    m_user = user;
+    m_signedIn = true;
+    m_wf->setUser(user.name, user.slug);
+    loadMethod({{"cmd", "method_defaults"}});   // every session starts from the defaults
+    refreshMethods();
+    QString e;
+    if (!m_recorder->signIn(user.name, user.slug, user.group, &e)) QMessageBox::warning(this, "Usage log", e);
+    m_lastInput = QDateTime::currentDateTime();
+    m_stack->setCurrentWidget(m_main);
+    message({});
+    updateForUser();
+    refresh();
+    refreshToday();
+    if (!m_demoKind.isEmpty()) {
+        const QString k = m_demoKind, m = m_demoMode;
+        m_demoKind.clear();
+        QTimer::singleShot(50, this, [this, k, m] { runDemo(k, m); });
+    }
+}
+
+bool MainWindow::signInBySlug(const QString& slug) {
+    UserStore s(m_wf->store().root());
+    s.load();
+    const User* u = s.find(slug);
+    if (!u) return false;
+    signIn(*u);
+    return true;
+}
+
+void MainWindow::signOut(const QString& how) {
+    if (!m_signedIn) return;
+    if (m_session.isActive() || m_wf->series().running || m_wf->queueRunning()) {   // never during a measurement
+        if (how == "signed out") message("Wait until the measurement has finished, or press Stop.", true);
+        return;
+    }
+    if (QApplication::activeModalWidget() && QApplication::activeModalWidget() != m_warn) {   // a dialog is closing
+        QTimer::singleShot(200, this, [this, how] { signOut(how); });
+        return;
+    }
+    m_warn->hide();
+    m_recorder->signOut(how);
+    m_signedIn = false;
+    loadMethod({{"cmd", "method_defaults"}});
+    refreshMethods();
+    message({});
+    if (signInOn()) {
+        m_stack->setCurrentWidget(m_login);
+        m_login->reload(m_wf->store().root(), instrumentModel(m_kind));
+    }
+    updateForUser();
+    refresh();
+}
+
+void MainWindow::updateForUser() {
+    const bool on = signInOn();
+    const bool page = on && !m_signedIn;   // the sign-in page is shown
+    for (QMenu* m : m_userMenus) m->menuAction()->setVisible(!page);
+    statusBar()->setVisible(!page);
+    m_operator->setVisible(!on);
+    m_userChip->setVisible(on);
+    if (m_usageAction) m_usageAction->setVisible(on);
+    m_userChip->setText("  " + (m_signedIn ? m_user.name : QStringLiteral("—")) + "  ▾");
+    m_userChip->setIcon(personIcon(Theme::current().text));
+    m_userMenu->clear();
+    m_userMenu->addAction("My folder", this, [this] {
+        const QString f = m_wf->store().userFolder(m_wf->settings().currentOperator());
+        QDir().mkpath(f);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(f));
+    });
+    m_userMenu->addAction("Report a problem…", this, &MainWindow::reportProblem);
+    m_userMenu->addSeparator();
+    m_userMenu->addAction("Sign out", this, [this] { signOut("signed out"); });
+}
+
+void MainWindow::openUsageLog() {
+    UsageWindow w(m_wf->store().root(), QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs",
+                  m_recorder->active() ? m_recorder->row().log : QString(), this);
+    w.exec();
+}
+
+bool MainWindow::eventFilter(QObject* o, QEvent* e) {
+    switch (e->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::KeyPress:
+    case QEvent::Wheel:
+    case QEvent::MouseMove:
+        if (m_warn && m_recorder && !m_warn->isVisible()) {   // the warning is answered with its button
+            const QDateTime now = QDateTime::currentDateTime();
+            if (m_lastInput.msecsTo(now) > 1000) {
+                m_lastInput = now;
+                m_recorder->activity();
+            }
+        }
+        break;
+    default:
+        break;
+    }
+    return QMainWindow::eventFilter(o, e);
+}
+
+void MainWindow::idleTick() {
+    if (!m_signedIn) return;
+    const QDateTime now = QDateTime::currentDateTime();
+    int limit = m_wf->settings().autoSignOutMin() * 60;
+    if (qEnvironmentVariableIsSet("LIBREUVVIS_AUTO_SIGNOUT_S")) limit = qEnvironmentVariableIntValue("LIBREUVVIS_AUTO_SIGNOUT_S");
+    const bool measuring = m_session.isActive() || m_wf->series().running || m_wf->queueRunning();
+    if (measuring) {   // a scan, a blank, a series or a queue: activity
+        m_lastInput = now;
+        m_recorder->activity();
+    }
+    if (limit <= 0 || measuring) {
+        if (m_warn->isVisible()) m_warn->hide();
+        return;
+    }
+    const qint64 idle = m_lastInput.secsTo(now);
+    if (idle >= limit) {
+        autoSignOut();
+    } else if (idle >= limit - 60) {
+        m_warnText->setText(QStringLiteral("Signing out in %1 s").arg(limit - idle));
+        if (!m_warn->isVisible()) m_warn->show();
+    } else if (m_warn->isVisible()) {
+        m_warn->hide();
+    }
+}
+
+void MainWindow::autoSignOut() {
+    m_warn->hide();
+    if (QWidget* p = QApplication::activePopupWidget()) p->close();
+    for (int k = 0; k < 10; ++k) {   // dialogs left open are cancelled
+        QWidget* w = QApplication::activeModalWidget();
+        if (!w) break;
+        if (auto* d = qobject_cast<QDialog*>(w)) d->reject();
+        else w->close();
+    }
+    QTimer::singleShot(0, this, [this] { signOut("auto sign-out"); });
+}
+
+// ---------------------------------------------------------------- methods (as in LibreIR)
+
+void MainWindow::refreshMethods() {
+    if (!m_methodBox) return;
+    const QJsonObject r = m_session.handle({{"cmd", "methods"}});
+    const QSignalBlocker b(m_methodBox);
+    m_methodBox->clear();
+    m_methodBox->addItem("Defaults", QStringLiteral("defaults"));
+    m_methodBox->setItemData(0, "The instrument's default settings", Qt::ToolTipRole);
+    for (const QJsonValue& v : r["mine"].toArray()) {
+        const QJsonObject m = v.toObject();
+        m_methodBox->addItem(m["name"].toString(), m["path"].toString());
+        m_methodBox->setItemData(m_methodBox->count() - 1, m["note"].toString().isEmpty() ? m["name"].toString() : m["note"].toString(), Qt::ToolTipRole);
+    }
+    const QJsonArray shared = r["shared"].toArray();
+    if (!shared.isEmpty()) m_methodBox->insertSeparator(m_methodBox->count());
+    for (const QJsonValue& v : shared) {
+        const QJsonObject m = v.toObject();
+        m_methodBox->addItem(m["name"].toString() + " · shared", m["path"].toString());
+        m_methodBox->setItemData(m_methodBox->count() - 1, m["note"].toString().isEmpty() ? m["name"].toString() : m["note"].toString(), Qt::ToolTipRole);
+    }
+    syncMethodBox();
+}
+
+void MainWindow::syncMethodBox() {   // the method loaded (a file loaded from elsewhere is added)
+    if (!m_methodBox || m_methodBox->view()->isVisible()) return;
+    const QJsonObject m = m_session.handle({{"cmd", "methods"}})["loaded"].toObject();
+    int i = -1;
+    if (m["defaults"].toBool()) i = 0;
+    else if (!m["path"].toString().isEmpty()) {
+        i = m_methodBox->findData(m["path"].toString());
+        if (i < 0) {
+            m_methodBox->addItem(m["name"].toString(), m["path"].toString());
+            i = m_methodBox->count() - 1;
+        }
+    }
+    const QSignalBlocker b(m_methodBox);
+    m_methodBox->setCurrentIndex(std::max(0, i));
+}
+
+void MainWindow::loadMethod(const QJsonObject& request) {
+    const QJsonObject r = run(request);
+    if (!r["ok"].toBool()) return;
+    reloadModeWidgets();
+    refresh();
+    syncMethodBox();
+    if (request["cmd"].toString() == "method_load") message("Method loaded: " + r["method"].toObject()["name"].toString());
+}
+
+void MainWindow::reloadModeWidgets() {
+    WorkflowSettings& s = m_wf->settings();
+    const bool t = s.value("gui/percent_t", false).toBool();
+    m_unitA->setChecked(!t);
+    m_unitT->setChecked(t);
+    m_plot->setPercentT(t);
+    m_ratioNm->setText(s.value("gui/ratio_nm", "").toString());
+    {
+        const QSignalBlocker b(m_swNm);
+        m_swNm->setValue(s.value("gui/single_nm", 520.0).toDouble());
+    }
+    m_everyN->setValue(s.value("gui/series_every_n", 30).toInt());
+    m_everyUnit->setCurrentText(s.value("gui/series_every_unit", "seconds").toString());
+    m_forN->setValue(s.value("gui/series_for_n", 2).toInt());
+    m_forUnit->setCurrentText(s.value("gui/series_for_unit", "hours").toString());
+    if (s.value("gui/series_for_unit").toString() == "measurements") m_forUnit->setCurrentIndex(2);
+    m_wavelengths->setText(s.value("gui/series_wavelengths", "520, 450").toString());
+    (s.value("gui/series_scan", false).toBool() ? m_whatScan : m_whatWl)->setChecked(true);
+    updateSeriesSummary();
+}
+
+void MainWindow::saveMethodDialog() {
+    QDialog d(this);
+    d.setWindowTitle("Save the method");
+    auto* v = new QVBoxLayout(&d);
+    auto* f = new QFormLayout;
+    const QJsonObject cur = m_session.handle({{"cmd", "methods"}})["loaded"].toObject();
+    auto* name = new QLineEdit(cur["defaults"].toBool() ? QString() : cur["name"].toString());
+    name->setMinimumWidth(320);
+    auto* note = new QLineEdit;
+    note->setPlaceholderText("What it is for (optional)");
+    auto* where = new QComboBox;
+    where->addItem("Your methods", m_wf->methodsDir());
+    where->addItem("Shared methods", m_wf->sharedMethodsDir());
+    if (cur["shared"].toBool()) where->setCurrentIndex(1);
+    auto* other = ghost("Choose a file…");
+    QString otherPath;
+    auto* wr = new QHBoxLayout;
+    wr->addWidget(where, 1);
+    wr->addWidget(other);
+    f->addRow("Name", name);
+    f->addRow("Note", note);
+    f->addRow("Save in", wr);
+    v->addLayout(f);
+    connect(other, &QPushButton::clicked, &d, [&] {
+        QDir().mkpath(where->currentData().toString());
+        const QString x = QFileDialog::getSaveFileName(&d, "Save the method", where->currentData().toString() + "/" +
+                                                       methodFileName(name->text()), "Methods (*.json)");
+        if (x.isEmpty()) return;
+        otherPath = x.endsWith(".json") ? x : x + ".json";
+        if (name->text().trimmed().isEmpty()) name->setText(QFileInfo(otherPath).completeBaseName());
+        d.accept();
+    });
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+    connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    v->addWidget(bb);
+    if (d.exec() != QDialog::Accepted || name->text().trimmed().isEmpty()) return;
+    const bool shared = otherPath.isEmpty() && where->currentIndex() == 1;
+    const QString path = !otherPath.isEmpty() ? otherPath : where->currentData().toString() + "/" + methodFileName(name->text());
+    if (QFile::exists(path) &&
+        QMessageBox::question(this, "Save the method", (shared ? "Replace the shared method " : "Replace the method ") +
+                                                           name->text().trimmed() + "? Its saved settings are overwritten.") != QMessageBox::Yes)
+        return;
+    if (run({{"cmd", "method_save"}, {"name", name->text()}, {"note", note->text()}, {"path", path}, {"shared", shared}, {"replace", true}})["ok"].toBool())
+        message("Method saved: " + QDir::toNativeSeparators(path));
+    refreshMethods();
 }

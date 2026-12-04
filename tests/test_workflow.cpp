@@ -163,7 +163,7 @@ private slots:
         DataStore store(d.path());
         const QDate day(2026, 12, 1);
         const QString f = store.folder(day, "Test Person");
-        QVERIFY(f.endsWith("/2026-12-01/test-person"));
+        QVERIFY(f.endsWith("/test-person/2026-12-01"));
         Spectrum a, b;
         a.x = {500, 450, 400};
         a.y = {0.1, 0.5, 0.2};
@@ -448,7 +448,7 @@ private slots:
         QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
         QVERIFY(!rig.wf->hasPrompt());
         const QString f = rig.folder();
-        QVERIFY(f.endsWith("/2026-12-01/test-person"));
+        QVERIFY(f.endsWith("/test-person/2026-12-01"));
         for (const char* ext : {".csv", ".jdx", ".json"}) QVERIFY2(QFile::exists(f + "/caffeine_001" + ext), ext);
         QVERIFY(QFile::exists(f + "/blank_buffer_001.json"));
         const QJsonObject side = readJson(f + "/caffeine_001.json");

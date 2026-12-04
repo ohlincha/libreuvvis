@@ -1,11 +1,13 @@
 #pragma once
-// Autosave: every measurement goes to <root>/<yyyy-mm-dd>/<operator folder>/<name>_<NNN>.csv, plus a JCAMP-DX file
-// and a JSON sidecar, never overwriting; the counter continues from the files already there. Each day and operator
-// folder has a log.csv, appended automatically ("Today" in the program).
+// Autosave: every measurement goes to <root>/<user folder>/<yyyy-mm-dd>/<name>_<NNN>.csv, plus a JCAMP-DX file
+// and a JSON sidecar, never overwriting; the counter continues from the files already there. Each user and day
+// folder has a log.csv, appended automatically ("Today" in the program). Folders of the old layout
+// (<root>/<yyyy-mm-dd>/<operator folder>, before 0.6.26) are still read; nothing is moved.
 #include "core/spectrum.h"
 
 #include <QDate>
 #include <QDateTime>
+#include <QHash>
 #include <QJsonObject>
 #include <QList>
 #include <QString>
@@ -35,8 +37,13 @@ public:
     void setRoot(const QString& root) { m_root = root; }
     QString root() const { return m_root; }
 
-    QString dayDir(const QDate& day) const;                                   // <root>/<yyyy-mm-dd>
-    QString folder(const QDate& day, const QString& operatorName) const;      // <root>/<yyyy-mm-dd>/<operator>
+    QString dayDir(const QDate& day) const;                                   // <root>/<yyyy-mm-dd> (old layout)
+    QString folder(const QDate& day, const QString& operatorName) const;      // <root>/<user folder>/<yyyy-mm-dd>
+    QString legacyFolder(const QDate& day, const QString& operatorName) const;   // <root>/<yyyy-mm-dd>/<operator>
+    QString userFolder(const QString& operatorName) const;                    // <root>/<user folder>
+    // The folder name of a signed-in user (fixed when the user was created); others: operatorFolderName()
+    void setFolderName(const QString& operatorName, const QString& folder) { m_folders[operatorName] = folder; }
+    QString folderName(const QString& operatorName) const;
     // The next free number for <name> in that folder: one more than the highest <name>_NNN* there (1 if none).
     static int nextNumber(const QString& dir, const QString& name);
     static QString numbered(const QString& name, int n);                      // caffeine_004
@@ -68,6 +75,7 @@ public:
 
 private:
     QString m_root;
+    QHash<QString, QString> m_folders;
 };
 
 // CSV helpers (RFC 4180 quoting)

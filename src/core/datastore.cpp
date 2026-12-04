@@ -106,7 +106,25 @@ QString DataStore::defaultRoot() { return QDir::homePath() + QStringLiteral("/Li
 
 QString DataStore::dayDir(const QDate& day) const { return m_root + '/' + day.toString(QStringLiteral("yyyy-MM-dd")); }
 
+static bool isDayName(const QString& s) {
+    static const QRegularExpression re(QStringLiteral("^\\d{4}-\\d{2}-\\d{2}$"));
+    return re.match(s).hasMatch();
+}
+
+QString DataStore::folderName(const QString& operatorName) const {
+    QString f = m_folders.value(operatorName);
+    if (f.isEmpty()) f = operatorFolderName(operatorName);
+    if (f == "logs" || f == "methods" || f.startsWith("methods-") || isDayName(f)) f += "_";   // program folders, old day folders
+    return f;
+}
+
+QString DataStore::userFolder(const QString& operatorName) const { return m_root + '/' + folderName(operatorName); }
+
 QString DataStore::folder(const QDate& day, const QString& operatorName) const {
+    return userFolder(operatorName) + '/' + day.toString(QStringLiteral("yyyy-MM-dd"));
+}
+
+QString DataStore::legacyFolder(const QDate& day, const QString& operatorName) const {
     return dayDir(day) + '/' + operatorFolderName(operatorName);
 }
 
@@ -305,14 +323,19 @@ QList<QJsonObject> DataStore::dayLog(const QDate& day, const QString& operatorNa
     QList<QJsonObject> rows;
     if (!operatorName.isEmpty()) {
         rows = readLog(folder(day, operatorName));
+        if (legacyFolder(day, operatorName) != folder(day, operatorName)) rows += readLog(legacyFolder(day, operatorName));
     } else {
+        const QString date = day.toString(QStringLiteral("yyyy-MM-dd"));
+        const QDir r(m_root);
+        for (const QString& sub : r.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
+            if (sub != "logs" && !isDayName(sub)) rows += readLog(r.filePath(sub + '/' + date));
         const QDir d(dayDir(day));
         for (const QString& sub : d.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
             rows += readLog(d.filePath(sub));
-        std::stable_sort(rows.begin(), rows.end(), [](const QJsonObject& a, const QJsonObject& b) {
-            return a["time"].toString() < b["time"].toString();
-        });
     }
+    std::stable_sort(rows.begin(), rows.end(), [](const QJsonObject& a, const QJsonObject& b) {
+        return a["time"].toString() < b["time"].toString();
+    });
     std::reverse(rows.begin(), rows.end());
     return rows;
 }
@@ -343,22 +366,23 @@ QByteArray DataStore::wideCsv(const QList<Spectrum>& spectra, const QStringList&
 bool DataStore::exportDay(const QDate& day, const QString& operatorName, QString* path, int* columns,
                           QString* error) const {
     const QString dir = folder(day, operatorName);
-    QList<QJsonObject> rows = readLog(dir);
     QList<Spectrum> spectra;
     QStringList names;
-    for (const QJsonObject& r : rows) {
-        const QString kind = r["kind"].toString();
-        if (kind != "spectrum" && kind != "series-scan") continue;
-        Spectrum s;
-        QString e;
-        if (!readCsv(dir + '/' + r["file"].toString(), &s, &e)) continue;
-        spectra << s;
-        names << r["name"].toString();
-    }
+    for (const QString& from : {legacyFolder(day, operatorName), dir})
+        for (const QJsonObject& r : readLog(from)) {
+            const QString kind = r["kind"].toString();
+            if (kind != "spectrum" && kind != "series-scan") continue;
+            Spectrum s;
+            QString e;
+            if (!readCsv(from + '/' + r["file"].toString(), &s, &e)) continue;
+            spectra << s;
+            names << r["name"].toString();
+        }
     if (spectra.isEmpty()) {
         if (error) *error = "no spectra in " + dir + " yet";
         return false;
     }
+    QDir().mkpath(dir);
     const QString stem = dir + '/' + day.toString("yyyy-MM-dd") + "_all_spectra";
     QString p = stem + ".csv";
     for (int n = 2; QFileInfo::exists(p); ++n) p = stem + '_' + QString::number(n) + ".csv";

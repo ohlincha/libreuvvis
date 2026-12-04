@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreUVVis VERSION 0.6.25 LANGUAGES CXX)
+project(LibreUVVis VERSION 0.6.26 LANGUAGES CXX)
 
 # LibreUVVis: one program for the lab's UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC).
 # Layout:  src/core  library: drivers, simulators, traffic log, session, local API (Qt Core, SerialPort, Network)
@@ -81,6 +81,10 @@ if(LIBREUVVIS_TESTS)
     target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
                                CLI_PATH="$<TARGET_FILE:libreuvvis-cli>")
     add_dependencies(${name} libreuvvis-cli)
+    if(name STREQUAL "test_multiuser" AND LIBREUVVIS_GUI)
+      target_compile_definitions(${name} PRIVATE GUI_PATH="$<TARGET_FILE:libreuvvis-gui>")
+      add_dependencies(${name} libreuvvis-gui)
+    endif()
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   endforeach()
