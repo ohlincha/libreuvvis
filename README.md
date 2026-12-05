@@ -183,3 +183,5 @@ for. No vendor software or files are included.
 Author: C. André Ohlin, Umeå University.
 
 License: MIT. The bundled fonts (Inter, JetBrains Mono) are under the SIL Open Font License 1.1.
+
+Not affiliated with or endorsed by any instrument manufacturer; product names are used only to state compatibility.
