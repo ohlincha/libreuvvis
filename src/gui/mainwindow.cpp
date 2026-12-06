@@ -1728,8 +1728,13 @@ void MainWindow::refreshCalib() {
                                                     .arg(nu).arg(nu == 1 ? "" : "s")
                                               : QString());
     }
-    m_calNm->setEnabled(!hasStd);
-    m_calLmax->setEnabled(!hasStd);
+    {   // spectra: the wavelength can change at any time (every point is read again); readings: fixed once measured
+        const bool fixed = hasStd && !m_wf->calibration().scan;
+        m_calNm->setReadOnly(fixed);
+        m_calNm->setProperty("fixed", fixed);
+        repolish(m_calNm);
+        m_calLmax->setVisible(!fixed);
+    }
     m_calSync = true;
     auto num = [](double x, int prec) { return std::isfinite(x) ? QString::number(x, 'g', prec) : QStringLiteral("–"); };
     QVector<CalibrationPlot::Point> sp, up;

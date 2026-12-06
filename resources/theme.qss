@@ -83,6 +83,7 @@ QLineEdit, QSpinBox, QDoubleSpinBox { min-height: 42px; background: {{panel2}}; 
     selection-background-color: {{accent}}; selection-color: {{onAccent}}; }
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: {{accent}}; }
 QLineEdit:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled { color: {{faint}}; border-color: {{border}}; }
+QDoubleSpinBox[fixed="true"] { border-color: transparent; background: transparent; }
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button, QSpinBox::up-button, QSpinBox::down-button { width: 0; border: 0; }
 QPlainTextEdit { background: {{panel}}; border: 1px solid {{border}}; border-radius: 10px; color: {{text}};
                  selection-background-color: {{accent}}; selection-color: {{onAccent}}; }

@@ -1056,9 +1056,19 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
     if (cmd == "calib_set") {
         if (r.contains("nm")) {
             const double nm = r["nm"].isString() ? r["nm"].toString().toDouble() : r["nm"].toDouble(NAN);
-            if (!c.standards.isEmpty() && std::isfinite(c.nm) && std::abs(nm - c.nm) > 1e-9)
-                return err("the standards were measured at " + nmText(c.nm) + " nm: start a new calibration first");
+            if (std::isfinite(c.nm) && std::abs(nm - c.nm) > 1e-9 && !(c.standards.isEmpty() && c.unknowns.isEmpty())) {
+                // spectra: every point is read again at the new wavelength; readings belong to theirs
+                bool spectra = c.scan;
+                for (const QVector<CalPoint>* v : {&c.standards, &c.unknowns})
+                    for (const CalPoint& q : *v) spectra = spectra && !q.spectrum.isEmpty();
+                if (!spectra)
+                    return err("the standards were measured at " + nmText(c.nm) + " nm: start a new calibration first");
+            }
             c.nm = nm;
+            if (c.scan)
+                for (QVector<CalPoint>* v : {&c.standards, &c.unknowns})
+                    for (CalPoint& q : *v)
+                        if (!q.spectrum.isEmpty()) q.a = valueAt(q.spectrum, nm);
         }
         if (r.contains("path_cm")) c.pathCm = r["path_cm"].toDouble(1);
         if (r.contains("unit")) c.unit = r["unit"].toString();
@@ -1138,6 +1148,7 @@ void Workflow::calPointDone(bool good, const QString& error, const QString& name
     p.time = now();
     if (m_cal.scan) {   // the saved name (name_NNN), as in the day log
         p.a = valueAt(m_lastSpectrum, m_cal.nm);
+        p.spectrum = m_lastSpectrum;   // read again if the wavelength changes
         if (!m_lastSpectrum.title.isEmpty()) p.name = m_lastSpectrum.title;
         p.file = p.name + ".csv";
     } else {

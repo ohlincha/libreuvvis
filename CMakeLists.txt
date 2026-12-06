@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreUVVis VERSION 0.7.1 LANGUAGES CXX)
+project(LibreUVVis VERSION 0.7.2 LANGUAGES CXX)
 
 # LibreUVVis: one program for the lab's UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC).
 # Layout:  src/core  library: drivers, simulators, traffic log, session, local API (Qt Core, SerialPort, Network)
