@@ -97,6 +97,9 @@ private:
     void refreshSeries(bool force = false);
     void updateView();                 // which plots show (mode, series kind, tabs, split view)
     bool seriesIsScan() const;
+    bool shownSeriesIsScan() const;
+    void refreshAtPlot();
+    void showCalSpectra();
     bool readsOneWavelength() const;   // Measure reads at one wavelength: no scan range         // the series shown takes whole spectra
     void addPick(double nm);           // a wavelength clicked on the series spectra
     QColor pickColour(int i) const;
@@ -176,7 +179,10 @@ private:
     QLabel* m_tick = nullptr;
     QPushButton* m_readBtn = nullptr;          // live scan line: nm, A, points, time left
     QElapsedTimer m_tickClock;
-    QString m_tickJob;
+    QString m_tickJob, m_tickPhase;
+    QElapsedTimer m_tickPhaseClock;    // how long the current phase (0 %T calibration, moving, scanning) has run
+    double m_tickFirstS = NAN;         // when the first point arrived (s into the job), and how many had
+    int m_tickFirstDone = 0;
     double m_tickEstimate = 0;         // bottom strip: what the program is doing, in words
     qint64 m_actSeq = 0;
     void onActivity();
@@ -230,6 +236,8 @@ private:
     QComboBox *m_everyUnit = nullptr, *m_forUnit = nullptr;
     QRadioButton *m_whatScan = nullptr, *m_whatWl = nullptr;
     QWidget *m_stepPair = nullptr, *m_stepSlitRow = nullptr;
+    QPushButton *m_calRemove = nullptr, *m_calNew = nullptr;
+    QLabel* m_calNext = nullptr;
     QLabel *m_slitTag = nullptr, *m_stepSlitLabel = nullptr;
     QCheckBox* m_whenAt = nullptr;   // a delayed start; unticked: Start series starts it
     QLineEdit* m_wavelengths = nullptr;
@@ -253,6 +261,7 @@ private:
     QDoubleSpinBox *m_swNm = nullptr, *m_swSeconds = nullptr;
     QWidget* m_samplesBox = nullptr;
     SeriesPlot* m_samplesPlot = nullptr;
+    SeriesPlot* m_atPlot = nullptr;
     QLabel* m_samplesTitle = nullptr;
     QSplitter* m_samplesSplit = nullptr;
     QWidget* m_samplesTableBox = nullptr;

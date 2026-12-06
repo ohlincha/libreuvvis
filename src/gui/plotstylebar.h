@@ -14,7 +14,11 @@ class PlotStyleBar : public QWidget {
     Q_OBJECT
 public:
     explicit PlotStyleBar(uvvis::WorkflowSettings* settings, QWidget* parent = nullptr);
-    int style() const { return m_style; }   // PlotWidget::Style: 0 Overlay, 1 Stacked, 2 Heat map
+    int style() const { return m_style; }   // PlotWidget::Style: 0 Overlay, 1 Stacked, 2 Heat map; 3 A at one wavelength
+    static constexpr int kAtWavelength = 3;
+    double atNm() const;                    // the wavelength of the At λ view
+    bool atNmSet() const;                   // chosen before (else the caller offers λmax)
+    void setAtNm(double nm);
     bool autoOffset() const;
     double offset() const;                  // NaN when automatic
     int angle() const;
@@ -27,16 +31,24 @@ public:
 signals:
     void changed();
 
+protected:
+    void resizeEvent(QResizeEvent* e) override;
+
 private:
     void save();
     void sync();
     uvvis::WorkflowSettings* m_settings;
     int m_style = 0;
-    QPushButton* m_styles[3] = {};
+    QPushButton* m_styles[4] = {};
+    QWidget* m_atBox = nullptr;
+    QDoubleSpinBox* m_atNm = nullptr;
+    QLabel* m_offsetText = nullptr;
     QPushButton* m_auto = nullptr;
-    QDoubleSpinBox* m_offset = nullptr;
+    QSlider* m_offset = nullptr;            // 0.01 A per step
     QSlider* m_angle = nullptr;
     QLabel* m_angleText = nullptr;
     QWidget* m_stackBox = nullptr;
     bool m_loading = false;
+    class QHBoxLayout *m_row1 = nullptr, *m_row2 = nullptr;
+    void place();   // the Stacked / At λ settings beside the chips, or on a second row when the plot is narrow
 };

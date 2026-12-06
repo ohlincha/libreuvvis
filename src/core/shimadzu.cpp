@@ -597,6 +597,7 @@ bool ShimadzuDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& 
     const double step = std::isfinite(p.stepNm) ? p.stepNm : 0.5;   // the vendor's "auto" for 400 nm gave 0.5
     const int sp = speedCode(p.speed);
     pump();
+    connectStep("sending the settings");
     if (!command("V2", nullptr, 5000, error)) return false;          // absorbance (V1 would be %T)
     if (std::isfinite(p.slitNm) && !command("S" + QByteArray::number(slitCode(p.slitNm)), nullptr, 30000, error))
         return false;
@@ -608,6 +609,7 @@ bool ShimadzuDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& 
     const QByteArray cmd = "L" + wavelengthHex(p.startNm, true) + wavelengthHex(p.endNm, true) +
                            QByteArray::number(intervalCode(step));
     const int expected = int(std::lround((p.startNm - p.endNm) / step)) + 1;   // exact counts seen for all six
+    connectStep("scanning");
     Spectrum s;
     s.instrument = kind();
     s.ordinate = kAbs;
@@ -646,6 +648,7 @@ bool ShimadzuDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& 
     if (stopped) s.meta["stopped"] = true;
     *out = s;
     QString e2;   // back to the start wavelength, as the vendor program did (also after its Stop)
+    connectStep(QStringLiteral("returning to %1 nm").arg(p.startNm, 0, 'g', 6));
     if (!command("W" + wavelengthHex(p.startNm, false), nullptr, 60000, &e2))
         m_io->note("going back to the start wavelength failed: " + e2);
     if (stopped) {

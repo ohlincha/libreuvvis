@@ -124,8 +124,11 @@ void SeriesPlot::setData(const QVector<double>& t, const QVector<QVector<double>
     update();
 }
 
-void SeriesPlot::setSamples(const QStringList& names, const QVector<double>& a, const QVector<double>& sd) {
+void SeriesPlot::setSamples(const QStringList& names, const QVector<double>& a, const QVector<double>& sd,
+                            const QString& xLabel, const QString& yLabel) {
     m_samples = true;
+    m_xLabel = xLabel;
+    m_yLabel = yLabel;
     m_names = names;
     m_a = a;
     m_sd = sd;
@@ -147,7 +150,7 @@ void SeriesPlot::paintSamples(QPainter& p) {
     double y0 = INFINITY, y1 = -INFINITY;
     for (int i = 0; i < n; ++i) {
         if (!std::isfinite(m_a[i])) continue;
-        const double e = std::isfinite(m_sd.value(i)) ? m_sd[i] : 0;
+        const double e = std::isfinite(m_sd.value(i, NAN)) ? m_sd[i] : 0;
         y0 = std::min(y0, m_a[i] - e);
         y1 = std::max(y1, m_a[i] + e);
     }
@@ -172,16 +175,16 @@ void SeriesPlot::paintSamples(QPainter& p) {
         p.drawText(QRectF(X(i) - 30, r.bottom() + 6, 60, 18), Qt::AlignHCenter | Qt::AlignTop, QString::number(i + 1));
     }
     p.setPen(th.muted);
-    p.drawText(QRectF(r.left(), r.bottom() + 24, r.width(), 18), Qt::AlignHCenter | Qt::AlignTop, "Sample");
+    p.drawText(QRectF(r.left(), r.bottom() + 24, r.width(), 18), Qt::AlignHCenter | Qt::AlignTop, m_xLabel);
     p.save();
     p.translate(14, r.center().y());
     p.rotate(-90);
-    p.drawText(QRectF(-40, -9, 80, 18), Qt::AlignCenter, "A");
+    p.drawText(QRectF(-100, -9, 200, 18), Qt::AlignCenter, m_yLabel);
     p.restore();
     const QColor c = th.series(0);
     for (int i = 0; i < n; ++i) {
         if (!std::isfinite(m_a[i])) continue;
-        const double e = std::isfinite(m_sd.value(i)) ? m_sd[i] : 0;
+        const double e = std::isfinite(m_sd.value(i, NAN)) ? m_sd[i] : 0;
         p.setPen(QPen(c, 1.5));
         if (e > 0) {
             p.drawLine(QPointF(X(i), Y(m_a[i] - e)), QPointF(X(i), Y(m_a[i] + e)));

@@ -858,7 +858,7 @@ QWidget* MainWindow::buildMain() {
     m_calTabs->setExpanding(false);
     m_calTabs->setDrawBase(false);
     m_calTabs->addTab("Calibration");
-    m_calTabs->addTab("Spectrum");
+    m_calTabs->addTab("Spectra");
     connect(m_calTabs, &QTabBar::currentChanged, this, [this] {
         updateView();
         if (m_calTabs->currentIndex() == 1) { m_lastName->setText(m_current.title.isEmpty() ? QStringLiteral("No measurement shown") : m_current.title); updateReadout(); }
@@ -885,7 +885,19 @@ QWidget* MainWindow::buildMain() {
     }
     m_plot->setStack(m_styleBar->offset(), m_styleBar->angle());
     connect(m_plot, &PlotWidget::wavelengthClicked, this, &MainWindow::addPick);
+    connect(m_plot, &PlotWidget::wavelengthMenu, this, [this](double nm, const QPoint& at) {
+        if (!m_styleBar->isVisible()) return;
+        QMenu menu(this);
+        menu.addAction(QStringLiteral("A at %1 nm in each spectrum").arg(nm, 0, 'g', 6), this, [this, nm] {
+            m_styleBar->setAtNm(nm);
+            m_styleBar->setStyle(PlotStyleBar::kAtWavelength);
+        });
+        menu.exec(at);
+    });
     m_split->addWidget(m_plot);
+    m_atPlot = new SeriesPlot;   // At λ: the absorbance at one wavelength in each spectrum shown
+    m_atPlot->setVisible(false);
+    m_split->addWidget(m_atPlot);
     m_timeBox = new QWidget;
     auto* tv = new QVBoxLayout(m_timeBox);
     tv->setContentsMargins(0, 6, 0, 0);
@@ -1640,6 +1652,7 @@ QWidget* MainWindow::buildCalibPage() {
     stdHead->addWidget(section("Standards"));
     stdHead->addStretch(1);
     auto* rem = ghost("Remove");
+    m_calRemove = rem;
     rem->setProperty("small", true);
     rem->setToolTip("Remove the selected standard");
     stdHead->addWidget(rem);
@@ -1675,7 +1688,23 @@ QWidget* MainWindow::buildCalibPage() {
         if (r >= 0) run({{"cmd", "calib_remove"}, {"kind", "standard"}, {"index", r}});
     });
     auto* fresh = ghost("New calibration");
-    connect(fresh, &QPushButton::clicked, this, [this] { run({{"cmd", "calib_new"}}); });
+    m_calNew = fresh;
+    fresh->setToolTip("Start again with no standards. This calibration stays saved.");
+    connect(fresh, &QPushButton::clicked, this, [this] {
+        const Workflow::Calibration& cal = m_wf->calibration();
+        const QString old = cal.number;
+        const int ns = int(cal.standards.size()), nu = int(cal.unknowns.size());
+        if (QMessageBox::question(this, "New calibration",
+                                  QStringLiteral("Start a new calibration? The current one (%1 standard%2, %3 unknown%4) is "
+                                                 "cleared from the screen; its file %5 stays in the data folder.")
+                                      .arg(ns).arg(ns == 1 ? "" : "s").arg(nu).arg(nu == 1 ? "" : "s")
+                                      .arg(cal.file.isEmpty() ? QStringLiteral("(none yet)") : QFileInfo(cal.file).fileName()),
+                                  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+            return;
+        run({{"cmd", "calib_new"}});
+        if (!old.isEmpty()) message(QStringLiteral("New calibration started; %1 stays saved.").arg(old));
+    });
+    connect(m_calStd, &QTableWidget::itemSelectionChanged, this, [this] { m_calRemove->setEnabled(m_calStd->currentRow() >= 0 && !m_calStd->selectedItems().isEmpty()); });
     v->addWidget(fresh);
     v->addStretch(1);
 
@@ -1684,6 +1713,9 @@ QWidget* MainWindow::buildCalibPage() {
     auto* rv = new QVBoxLayout(m_calResults);
     rv->setContentsMargins(0, 6, 0, 0);
     rv->setSpacing(6);
+    m_calNext = label("", "title");   // what Measure takes next, in plain view
+    m_calNext->setTextFormat(Qt::RichText);
+    rv->addWidget(m_calNext);
     m_calFit = new QLabel;
     m_calFit->setTextFormat(Qt::RichText);
     m_calFit->setWordWrap(true);
@@ -1699,7 +1731,13 @@ QWidget* MainWindow::buildCalibPage() {
 
 void MainWindow::refreshCalib() {
     if (!m_calStd) return;
-    const QJsonObject c = m_session.state()["workflow"].toObject()["calibration"].toObject();
+    QJsonObject c = m_session.state()["workflow"].toObject()["calibration"].toObject();
+    if (m_mode == 3 && !c["nm"].isDouble()) {   // a wavelength to start from: λmax of the spectrum shown, else the single wavelength
+        double nm = m_swNm->value(), lm, am;
+        if (!m_current.isEmpty() && m_current.ordinate == kAbs && lambdaMax(m_current, &lm, &am)) nm = std::round(lm * 2) / 2;
+        m_session.handle({{"cmd", "calib_set"}, {"nm", nm}});
+        c = m_session.state()["workflow"].toObject()["calibration"].toObject();
+    }
     const QString unitRaw = c["unit"].toString("mM"), unit = unitRaw == "uM" ? QStringLiteral("µM") : unitRaw;
     {
         const QSignalBlocker b1(m_calNm), b2(m_calPath), b3(m_calUnit), b4(m_calZero), b5(m_calBy);
@@ -1710,6 +1748,8 @@ void MainWindow::refreshCalib() {
         m_calBy->setCurrentIndex(std::max(0, m_calBy->findData(c["by"].toString("reading"))));
     }
     const bool hasStd = !c["standards"].toArray().isEmpty();
+    m_calNew->setEnabled(hasStd || !c["unknowns"].toArray().isEmpty());   // nothing to start again from otherwise
+    m_calRemove->setEnabled(hasStd && !m_calStd->selectedItems().isEmpty());
     m_calConcUnit->setText(unit);
     {   // the next planned standard not yet measured goes in the concentration field
         QVector<double> plan;
@@ -1723,9 +1763,7 @@ void MainWindow::refreshCalib() {
                 if (std::abs(o.toObject()["conc"].toDouble(NAN) - x) <= 1e-9 * std::max(1.0, std::abs(x))) return true;
             return false;
         };
-        bool ok = false;
-        const double cur = m_calConc->text().trimmed().toDouble(&ok);
-        if (!m_calConc->hasFocus() && (!ok || measured(cur))) {
+        {   // always the first planned concentration not yet measured (a new calibration starts again from the first)
             QString next;
             for (double x : plan)
                 if (!measured(x)) { next = QString::number(x, 'g', 6); break; }
@@ -1787,27 +1825,34 @@ void MainWindow::refreshCalib() {
         const double k = fit["slope"].toDouble(), b = fit["intercept"].toDouble(), r2 = fit["r2"].toDouble(NAN),
                      eps = fit["absorptivity"].toDouble(NAN);
         const double syx = fit["s_yx"].toDouble(NAN);
-        QString t = QStringLiteral("A = %1 · c %2 %3 · n = %4<br>R² = %5")
-                        .arg(k, 0, 'g', 4).arg(b < 0 ? "−" : "+").arg(std::abs(b), 0, 'g', 3).arg(fit["n"].toInt())
-                        .arg(std::isfinite(r2) ? QString::number(r2, 'f', 4) : QStringLiteral("–"));
-        if (std::isfinite(syx))
-            t += QStringLiteral(" · s(y/x) %1<br>s(slope) %2<br>s(intercept) %3")
-                     .arg(syx, 0, 'g', 2).arg(fit["s_slope"].toDouble(NAN), 0, 'g', 2)
-                     .arg(fit["s_intercept"].toDouble(NAN), 0, 'g', 2);
+        // line 1: the line and ε; line 2 (small): the standard errors; line 3: a warning
+        QString t = QStringLiteral("A = %1·c%2  ·  R² %3  ·  n %4")
+                        .arg(k, 0, 'g', 4)
+                        .arg(fit["through_zero"].toBool() || b == 0 ? QString()
+                                                                    : QStringLiteral(" %1 %2").arg(b < 0 ? "−" : "+").arg(std::abs(b), 0, 'g', 3))
+                        .arg(std::isfinite(r2) ? QString::number(r2, 'f', 4) : QStringLiteral("–"))
+                        .arg(fit["n"].toInt());
         if (std::isfinite(eps))
-            t += QStringLiteral("<br><b style='color:%1'>%2 = %3 %4</b>")
+            t += QStringLiteral("  ·  <b style='color:%1'>%2 = %3 %4</b>")
                      .arg(th.accent.name(), unitRaw == "mg/L" ? QStringLiteral("a") : QStringLiteral("ε"))
                      .arg(eps, 0, 'g', 4)
                      .arg(unitRaw == "mg/L" ? QStringLiteral("L mg⁻¹ cm⁻¹") : QStringLiteral("L mol⁻¹ cm⁻¹"));
+        if (std::isfinite(syx))
+            t += QStringLiteral("<br><span style='color:%1; font-size:small'>s(y/x) %2  ·  s(slope) %3%4</span>")
+                     .arg(th.muted.name()).arg(syx, 0, 'g', 2).arg(fit["s_slope"].toDouble(NAN), 0, 'g', 2)
+                     .arg(fit["through_zero"].toBool() ? QString()
+                                                       : QStringLiteral("  ·  s(intercept) %1").arg(fit["s_intercept"].toDouble(NAN), 0, 'g', 2));
         if (std::isfinite(r2) && r2 < 0.99)
             t += QStringLiteral("<br><span style='color:%1'>R² below 0.99: check the standards</span>").arg(th.accentHover.name());
-        m_calFit->setText(t.replace("<br>", "  ·  "));   // one or two lines under the plot
+        m_calFit->setText(t);
     } else {
-        m_calFit->setText(hasStd ? QStringLiteral("Measure one more standard.") : QString());
+        m_calFit->setText(hasStd ? QStringLiteral("Measure one more standard for a line.") : QString());
     }
-    if (!m_calConc->text().trimmed().isEmpty()) {   // what Measure takes next
-        const QString n = QStringLiteral("Next standard: %1 %2").arg(m_calConc->text().trimmed(), unit);
-        m_calFit->setText(m_calFit->text().isEmpty() || m_calFit->text().startsWith("Measure one") ? n : m_calFit->text() + "  ·  " + n);
+    {   // what Measure takes next
+        const QString next = m_calConc->text().trimmed();
+        m_calNext->setText(!next.isEmpty() ? QStringLiteral("Next: standard <b style='color:%1'>%2 %3</b>").arg(th.accent.name(), esc(next), unit)
+                           : fit["ok"].toBool() ? QStringLiteral("Next: unknowns")
+                                                : QStringLiteral("Type the standards' concentrations (left)"));
     }
     m_calPlot->setData(sp, up, fit["slope"].toDouble(NAN), fit["intercept"].toDouble(0), fit["ok"].toBool(), unit,
                        c["nm"].toDouble(NAN));
@@ -2112,7 +2157,7 @@ void MainWindow::applyReadWl() {
     if (!m_whatWl || !m_calBy) return;
     const bool wl = m_readWl;
     const Workflow::Series& sr = m_wf->series();
-    if (m_mode == 1 && !sr.running && !sr.waitingToStart && !m_loadedSeries) {
+    if (m_mode == 1 && !sr.running && !sr.waitingToStart) {
         if ((wl ? m_whatWl : m_whatScan)->isChecked()) return;
         (wl ? m_whatWl : m_whatScan)->setChecked(true);
     } else if (m_mode == 3) {
@@ -2132,23 +2177,34 @@ bool MainWindow::readsOneWavelength() const {
     return false;
 }
 
+// What the next series measures (the Spectrum / Single wavelength switch); fixed only while one runs.
 bool MainWindow::seriesIsScan() const {
     const Workflow::Series& s = m_wf->series();
     if (m_mode == kModeSingleWl) return false;
-    if (s.running || s.waitingToStart || s.ended.isValid()) return s.fullScan;
+    if (s.running || s.waitingToStart) return s.fullScan;
+    return m_whatScan && m_whatScan->isChecked();
+}
+
+// What the series on screen measured (a running, finished or opened one).
+bool MainWindow::shownSeriesIsScan() const {
+    const Workflow::Series& s = m_wf->series();
+    if (m_mode == kModeSingleWl) return false;
+    if (s.running || s.waitingToStart) return s.fullScan;
     if (m_loadedSeries) return m_loadedScan;
+    if (s.ended.isValid()) return s.fullScan;
     return m_whatScan && m_whatScan->isChecked();
 }
 
 void MainWindow::updateView() {
     if (!m_viewTabs) return;
-    const bool series = isSeriesMode(), scan = series && seriesIsScan(), calib = m_mode == 3;
+    const bool series = isSeriesMode(), scan = series && shownSeriesIsScan(), calib = m_mode == 3;
     const bool samples = m_mode == kModeSingleWl;
     m_samplesBox->setVisible(samples);
     m_unitA->setVisible(false);   // A or %T is chosen once, with Ordinate (right panel)
     m_unitT->setVisible(false);
     if (m_styleBar) {   // the plot style: Spectrum and Series spectra; the other views draw one spectrum over another
-        const bool styled = m_mode == 0 || scan;
+        const bool calSpectra = calib && (m_splitBtn->isChecked() || m_calTabs->currentIndex() == 1);
+        const bool styled = m_mode == 0 || scan || calSpectra;
         m_styleBar->setVisible(styled);
         m_plot->setStyle(styled ? m_styleBar->style() : PlotWidget::Overlay);
     }
@@ -2168,7 +2224,12 @@ void MainWindow::updateView() {
     m_plot->setPicking(scan);
     m_calPlot->setVisible(calib && (m_splitBtn->isChecked() || m_calTabs->currentIndex() == 0));
     if (calib) {
-        m_plot->setVisible(m_splitBtn->isChecked() || m_calTabs->currentIndex() == 1);
+        const bool spectra = m_splitBtn->isChecked() || m_calTabs->currentIndex() == 1;
+        if (spectra) showCalSpectra();
+        const bool at = spectra && m_atPlot && m_styleBar && m_styleBar->style() == PlotStyleBar::kAtWavelength;
+        m_plot->setVisible(spectra && !at);
+        if (m_atPlot) m_atPlot->setVisible(at);
+        if (at) refreshAtPlot();
         m_timeBox->setVisible(false);
         return;
     }
@@ -2178,8 +2239,54 @@ void MainWindow::updateView() {
         if (m_splitBtn->isChecked()) showTime = true;
         else { showPlot = m_viewTabs->currentIndex() <= 0; showTime = !showPlot; }
     }
-    m_plot->setVisible(showPlot);
+    const bool at = showPlot && m_atPlot && m_styleBar && m_styleBar->isVisibleTo(this) &&
+                    m_styleBar->style() == PlotStyleBar::kAtWavelength;
+    m_plot->setVisible(showPlot && !at);
+    if (m_atPlot) m_atPlot->setVisible(at);
     m_timeBox->setVisible(showTime);
+    if (at) refreshAtPlot();
+}
+
+// Calibrate, Spectra tab: every standard's and unknown's spectrum (measured by spectrum), in measurement order.
+void MainWindow::showCalSpectra() {
+    const Workflow::Calibration& cal = m_wf->calibration();
+    QVector<Spectrum> list;
+    for (const auto* v : {&cal.standards, &cal.unknowns})
+        for (const Workflow::CalPoint& p : *v)
+            if (!p.spectrum.isEmpty()) {
+                Spectrum sp = p.spectrum;
+                if (sp.title.isEmpty()) sp.title = p.name;
+                list << sp;
+            }
+    if (list.isEmpty()) return;   // readings only: the last spectrum shown stays
+    std::sort(list.begin(), list.end(), [](const Spectrum& a, const Spectrum& b) { return a.time < b.time; });
+    const Theme& th = Theme::current();
+    Spectrum main = list.takeLast();
+    QVector<QColor> cols;
+    for (int i = 0; i < list.size(); ++i) cols << th.series(i);
+    m_plot->setOverlay(list, cols);
+    m_plot->setMainColour(th.series(int(list.size())));
+    m_plot->setSpectra(main, {});
+    m_styleBar->showAutoValue(m_plot->autoStackOffset());
+}
+
+// At λ: A at the chosen wavelength in each spectrum on the plot, in measurement order (λmax of the latest at first).
+void MainWindow::refreshAtPlot() {
+    if (!m_atPlot || !m_styleBar || !m_atPlot->isVisibleTo(this)) return;
+    const QVector<Spectrum> shown = m_plot->shownSpectra();
+    if (!m_styleBar->atNmSet() && !shown.isEmpty()) {
+        double lm, am;
+        if (lambdaMax(shown.last(), &lm, &am)) m_styleBar->setAtNm(std::round(lm * 2) / 2);
+    }
+    const double nm = m_styleBar->atNm();
+    QStringList names;
+    QVector<double> a;
+    for (const Spectrum& sp : shown) {
+        names << sp.title;
+        a << valueAt(sp, nm);
+    }
+    const QString unit = shown.isEmpty() ? QStringLiteral("A") : shown.last().ordinate == kAbs ? QStringLiteral("A") : shown.last().ordinate;
+    m_atPlot->setSamples(names, a, {}, "Spectrum", QStringLiteral("%1 at %2 nm").arg(unit).arg(nm, 0, 'g', 6));
 }
 
 void MainWindow::addPick(double nm) {
@@ -2455,8 +2562,8 @@ void MainWindow::onBigButton() {
     } else if (m_mode == 3) {
         m_wf->setSampleName(m_sample->text());
         const QString next = m_calConc->text().trimmed();
-        if (!next.isEmpty()) run({{"cmd", "calib_standard"}, {"conc", next}, {"prompt", true}});
-        else run({{"cmd", "calib_unknown"}, {"prompt", true}});
+        if (!next.isEmpty()) run({{"cmd", "calib_standard"}, {"conc", next}, {"prompt", true}, {"sim_conc", true}});
+        else run({{"cmd", "calib_unknown"}, {"prompt", true}, {"sim_conc", true}});
     } else if (m_mode == kModeSingleWl) {
         m_wf->settings().setValue("gui/single_nm", m_swNm->value());
         m_wf->settings().setValue("gui/single_s", m_swSeconds->value());
@@ -2730,7 +2837,12 @@ void MainWindow::refresh() {
             m_measure->setToolTip("");
             if (!cal.fit.ok) enable = false;   // no line yet: type the concentrations
         }
-        if (!cal.scan && !std::isfinite(cal.nm)) enable = false;   // readings need the wavelength
+        if (!std::isfinite(cal.nm)) {   // set from λmax or the single wavelength on entering; empty only if cleared
+            enable = false;
+            m_measure->setToolTip("Set the wavelength in the right panel first.");
+        } else if (big == "Measure unknown" && !cal.fit.ok) {
+            m_measure->setToolTip("Type the standards' concentrations (left) and measure them first.");
+        }
     }
     if (prompt && !(isSeriesMode() && stop)) { big = "Continue"; enable = !busy; }
     if (busy && !stop) big = !connected ? QStringLiteral("Connecting…") : (m_mode == 0 || m_mode == 3 || m_mode == kModeSingleWl ? QStringLiteral("Measuring…") : big);
@@ -3055,7 +3167,7 @@ void MainWindow::refreshSeries(bool force) {
     if (!force && data.size() == m_seriesShownPoints) return;
     if (data.size() < m_seriesSpec.size()) m_seriesSpec.clear();   // another series
     m_seriesShownPoints = data.size();
-    const bool scan = seriesIsScan();
+    const bool scan = shownSeriesIsScan();
     const int total = m_loadedSeries ? int(data.size()) : std::max(s.schedule.total, int(data.size()));
     auto frac = [total](int i) { return total > 1 ? double(i) / (total - 1) : 1.0; };
     m_timeName = m_loadedSeries ? m_loadedName : s.name;
@@ -3147,7 +3259,7 @@ void MainWindow::onSpectrum() {
     const ScanParams sp = m_session.params();   // the whole range on the axis while the scan fills in
     if (!s.meta.contains("start_nm")) s.meta["start_nm"] = sp.startNm;
     if (!s.meta.contains("end_nm")) s.meta["end_nm"] = sp.endNm;
-    if (m_mode == 1 && seriesIsScan()) m_plot->setSpectra(s, {});
+    if (m_mode == 1 && shownSeriesIsScan()) m_plot->setSpectra(s, {});
     else if (m_mode == 0) showSingles(&s);
     else m_plot->setSpectra(s, m_current);
     m_wheel->setSpectrum(s);
@@ -3204,6 +3316,7 @@ void MainWindow::showSingles(const Spectrum* live) {
     m_plot->setMainColour(th.series(int(list.size())));
     m_plot->setSpectra(main, {});
     m_styleBar->showAutoValue(m_plot->autoStackOffset());
+    refreshAtPlot();
 }
 
 void MainWindow::applyPlotStyle() {
@@ -3218,11 +3331,26 @@ void MainWindow::updateReadout() {
     Q_UNUSED(th);
     Q_UNUSED(lm);
     Q_UNUSED(am);
-    if (m_current.ordinate == kAbs)   // λmax and its absorbance are on the plot itself
-        m_readout->setText(QStringLiteral("%1–%2 nm%3").arg(std::min(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
+    if (m_current.ordinate == kAbs) {   // λmax and its absorbance are on the plot itself
+        // mostly negative A: more light through the sample than through the blank (sample in the reference beam?)
+        int neg = 0;
+        double lo = 0;
+        for (double y : m_current.y) {
+            neg += y < -0.01;
+            lo = std::min(lo, y);
+        }
+        const bool negative = m_current.size() > 5 && neg > m_current.size() / 2 && lo < -0.02;
+        m_readout->setText(QStringLiteral("%1–%2 nm%3%4").arg(std::min(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
                                .arg(std::max(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
-                               .arg(m_readout->property("saved").toBool() ? " · saved" : ""));
-    else
+                               .arg(m_readout->property("saved").toBool() ? " · saved" : "")
+                               .arg(negative ? QStringLiteral(" · <span style='color:%1'>negative A: sample in the reference beam (B)?</span>")
+                                                   .arg(th.accentHover.name())
+                                             : QString()));
+        m_readout->setToolTip(negative ? "Most of the spectrum is below zero: more light passed the sample than the blank. "
+                                         "Usual causes: the sample in the reference position (B) instead of the sample position (A), "
+                                         "or the blank and sample cuvettes swapped. Swap them and measure again."
+                                       : QString());
+    } else
         m_readout->setText(QStringLiteral("%1 points · %2").arg(m_current.size()).arg(m_current.ordinate));
 }
 
@@ -3334,11 +3462,23 @@ void MainWindow::onActivity() {
             m_tickJob = job;
             auto drv = makeDriver(m_session.kind());
             m_tickEstimate = drv && job != "autozero" ? drv->estimateScanSeconds(m_session.params()) : NAN;
+            m_tickFirstS = NAN;
+            m_tickPhase.clear();
+        }
+        const QString phase = st["job_step"].toString();
+        if (phase != m_tickPhase) {
+            m_tickPhase = phase;
+            m_tickPhaseClock.start();
         }
         if (!scanning) m_tickClock.invalidate();
         const QString step = st["connect_step"].toString();
-        m_tick->setVisible(scanning || !step.isEmpty());
+        const bool reading = job == "read_at" && !st["job_step"].toString().isEmpty();
+        m_tick->setVisible(scanning || !step.isEmpty() || reading);
         if (!scanning && !step.isEmpty()) m_tick->setText(QStringLiteral("Connecting  ·  ") + step);
+        if (reading) {
+            const QString t = st["job_step"].toString();
+            m_tick->setText(t.left(1).toUpper() + t.mid(1));
+        }
         auto mmss = [](int s) {
             return s >= 60 ? QStringLiteral("%1 min %2 s").arg(s / 60).arg(s % 60, 2, 10, QChar('0'))
                            : QStringLiteral("%1 s").arg(s);
@@ -3361,16 +3501,31 @@ void MainWindow::onActivity() {
                 where = QStringLiteral("%1 nm · %2 %3").arg(s.x[i], 0, 'f', 1)
                             .arg(y, 0, 'f', unit == kRaw ? 4 : 3).arg(unit == kRaw ? QStringLiteral("(energy)") : unit);
             }
-            // countdown: the scan-time estimate until points arrive, then the measured rate
+            // Before the scan (0 %T calibration, moving to the start) and after it (returning): the phase and how long
+            // it has taken. While points arrive: the scan's own estimate, then the measured rate from the first point.
             const double el = m_tickClock.elapsed() / 1000.0;
-            double left = NAN;
-            if (done > 3 && total > 0) left = el / done * (total - done);
-            else if (std::isfinite(m_tickEstimate)) left = std::max(0.0, m_tickEstimate - el);
-            const QString l = std::isfinite(left) ? QStringLiteral("  ·  about %1 left").arg(mmss(int(left))) : QString();
-            const QString pts = total > 0 ? QStringLiteral("  ·  %1 of %2 points").arg(done).arg(total) : QString();
-            m_tick->setText(QStringLiteral("%1  %2%3%4")
-                                .arg(job == "baseline" ? QStringLiteral("Blank") : QStringLiteral("Scanning"),
-                                     s.isEmpty() ? QStringLiteral("setting up the instrument") : where, pts, l));
+            if (done > 0 && !std::isfinite(m_tickFirstS)) {
+                m_tickFirstS = el;
+                m_tickFirstDone = done;
+            }
+            const bool pointsCome = done > 0 && done < total;
+            const bool before = done == 0 && phase != "scanning";
+            const QString what = job == "baseline" ? QStringLiteral("Blank") : QStringLiteral("Scanning");
+            const int phaseS = int(m_tickPhaseClock.elapsed() / 1000);
+            QString text;
+            if (before) {
+                text = QStringLiteral("%1  ·  %2  ·  %3").arg(what, phase.isEmpty() ? QStringLiteral("setting up the instrument") : phase, mmss(phaseS));
+                if (std::isfinite(m_tickEstimate)) text += QStringLiteral("  ·  then the scan, about %1").arg(mmss(int(m_tickEstimate)));
+            } else if (pointsCome || (done == 0 && phase == "scanning")) {
+                double left = NAN;
+                if (done - m_tickFirstDone > 3) left = (el - m_tickFirstS) / (done - m_tickFirstDone) * (total - done);
+                else if (std::isfinite(m_tickEstimate)) left = std::max(0.0, m_tickEstimate - (std::isfinite(m_tickFirstS) ? el - m_tickFirstS : phaseS));
+                text = QStringLiteral("%1  %2  ·  %3 of %4 points").arg(what, s.isEmpty() ? QStringLiteral("starting") : where).arg(done).arg(total);
+                if (std::isfinite(left)) text += QStringLiteral("  ·  about %1 left").arg(mmss(int(left)));
+            } else {   // all points in: the instrument goes back to the start wavelength, then the result is saved
+                text = QStringLiteral("%1  ·  %2  ·  %3").arg(what, phase.isEmpty() || phase == "scanning" ? QStringLiteral("finishing") : phase, mmss(phaseS));
+            }
+            m_tick->setText(text);
         }
     }
     static const QHash<QString, QString> jobs{{"connect", "Connecting to the instrument"},
@@ -3584,7 +3739,11 @@ void MainWindow::updateSeriesSummary() {
         begin.setTime(m_atTime->time());
         if (begin < QDateTime::currentDateTime()) begin = begin.addDays(1);
     }
-    m_seriesSummary->setText("Estimated finish: " + begin.addSecs(total).toString("HH:mm"));
+    auto human = [](double x) {
+        return x < 90 ? QStringLiteral("%1 s").arg(int(std::ceil(x))) : QStringLiteral("%1 min %2 s").arg(int(x) / 60).arg(int(x) % 60);
+    };
+    m_seriesSummary->setText((need > 0 ? QStringLiteral("Each point about %1  ·  ").arg(human(need)) : QString()) +
+                             "Estimated finish: " + begin.addSecs(total).toString("HH:mm"));
     m_seriesSummary->setVisible(true);
 }
 

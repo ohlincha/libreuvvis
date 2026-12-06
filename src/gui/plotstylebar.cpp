@@ -4,6 +4,8 @@
 
 #include <QDoubleSpinBox>
 #include <QHBoxLayout>
+#include <QResizeEvent>
+#include <QVBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -13,17 +15,26 @@
 using namespace uvvis;
 
 namespace {
-const char* const kStyleKeys[] = {"overlay", "stacked", "heatmap"};
+const char* const kStyleKeys[] = {"overlay", "stacked", "heatmap", "at_wavelength"};
 }
 
 PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidget(parent), m_settings(settings) {
-    auto* h = new QHBoxLayout(this);
+    auto* rows = new QVBoxLayout(this);
+    rows->setContentsMargins(0, 0, 0, 0);
+    rows->setSpacing(6);
+    m_row1 = new QHBoxLayout;
+    m_row2 = new QHBoxLayout;
+    m_row2->setContentsMargins(0, 0, 0, 0);
+    rows->addLayout(m_row1);
+    rows->addLayout(m_row2);
+    auto* h = m_row1;
     h->setContentsMargins(0, 0, 0, 0);
     h->setSpacing(6);
-    const QStringList names{"Overlay", "Stacked", "Heat map"};
+    const QStringList names{"Overlay", "Stacked", "Heat map", "At λ"};
     const QStringList tips{"All spectra on one axis", "Each spectrum a step higher; with an angle, also shifted sideways",
-                           "Spectra against wavelength, absorbance as colour; the first spectrum at the bottom"};
-    for (int i = 0; i < 3; ++i) {
+                           "Spectra against wavelength, absorbance as colour; the first spectrum at the bottom",
+                           "The absorbance at one wavelength in each spectrum shown (right-click the plot to pick it)"};
+    for (int i = 0; i < 4; ++i) {
         auto* b = new QPushButton(names[i]);
         b->setProperty("chip", true);
         b->setProperty("small", true);
@@ -41,21 +52,21 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
     auto* ol = new QLabel("Offset");
     ol->setProperty("role", "muted");
     sh->addWidget(ol);
-    m_offset = new QDoubleSpinBox;
-    m_offset->setRange(0, 10);
-    m_offset->setDecimals(2);
-    m_offset->setSingleStep(0.05);
-    m_offset->setSuffix(" A");
-    m_offset->setKeyboardTracking(false);
+    m_offset = new QSlider(Qt::Horizontal);
+    m_offset->setRange(0, 300);   // 0 to 3 A
+    m_offset->setFixedWidth(100);
     m_offset->setToolTip("Vertical step between stacked spectra");
-    m_offset->setFixedSize(84, 28);
-    m_offset->setStyleSheet("QDoubleSpinBox { min-height: 0; padding: 0 6px; }");
-    connect(m_offset, &QDoubleSpinBox::valueChanged, this, [this] {
+    m_offsetText = new QLabel("0.20 A");
+    m_offsetText->setProperty("role", "mono");
+    m_offsetText->setMinimumWidth(54);
+    connect(m_offset, &QSlider::valueChanged, this, [this] {
+        m_offsetText->setText(QStringLiteral("%1 A").arg(m_offset->value() / 100.0, 0, 'f', 2));
         if (m_loading) return;
         m_auto->setChecked(false);
         save();
     });
     sh->addWidget(m_offset);
+    sh->addWidget(m_offsetText);
     m_auto = new QPushButton("Auto");
     m_auto->setProperty("chip", true);
     m_auto->setProperty("small", true);
@@ -70,7 +81,7 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
     sh->addWidget(al);
     m_angle = new QSlider(Qt::Horizontal);
     m_angle->setRange(-60, 60);
-    m_angle->setFixedWidth(130);
+    m_angle->setFixedWidth(100);
     m_angle->setToolTip("Shift each spectrum sideways (waterfall); 0° is a plain stack");
     connect(m_angle, &QSlider::valueChanged, this, [this] {
         m_angleText->setText(QStringLiteral("%1°").arg(m_angle->value()));
@@ -82,14 +93,42 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
     m_angleText->setMinimumWidth(36);
     sh->addWidget(m_angleText);
     h->addWidget(m_stackBox);
+    m_atBox = new QWidget;
+    auto* ah = new QHBoxLayout(m_atBox);
+    ah->setContentsMargins(10, 0, 0, 0);
+    ah->setSpacing(6);
+    auto* wl = new QLabel("Wavelength");
+    wl->setProperty("role", "muted");
+    ah->addWidget(wl);
+    m_atNm = new QDoubleSpinBox;
+    m_atNm->setRange(175, 3300);
+    m_atNm->setDecimals(1);
+    m_atNm->setSuffix(" nm");
+    m_atNm->setKeyboardTracking(false);
+    m_atNm->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    m_atNm->setFixedSize(96, 28);
+    m_atNm->setStyleSheet("QDoubleSpinBox { min-height: 0; padding: 0 6px; }");
+    m_atNm->setToolTip("The wavelength read in each spectrum (right-click the plot to pick one)");
+    connect(m_atNm, &QDoubleSpinBox::valueChanged, this, [this] {
+        if (m_loading) return;
+        m_settings->setValue("gui/at_nm", m_atNm->value());
+        emit changed();
+    });
+    ah->addWidget(m_atNm);
+    h->addWidget(m_atBox);
     h->addStretch(1);
-    setFixedHeight(32);   // the same height with or without the Stacked settings
+    m_row2->addStretch(1);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);   // never widens the window: the settings wrap instead
+    for (QWidget* b : {m_stackBox, m_atBox}) b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+
 
     m_loading = true;
     const QString st = settings->value("gui/plot_style", "overlay").toString();
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
         if (st == kStyleKeys[i]) m_style = i;
-    m_offset->setValue(settings->value("gui/stack_offset", 0.2).toDouble());
+    m_offset->setValue(int(std::lround(settings->value("gui/stack_offset", 0.2).toDouble() * 100)));
+    m_offsetText->setText(QStringLiteral("%1 A").arg(m_offset->value() / 100.0, 0, 'f', 2));
+    m_atNm->setValue(settings->value("gui/at_nm", 520).toDouble());
     m_auto->setChecked(settings->value("gui/stack_auto", true).toBool());
     m_angle->setValue(settings->value("gui/stack_angle", 0).toInt());
     m_angleText->setText(QStringLiteral("%1°").arg(m_angle->value()));
@@ -98,17 +137,25 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
 }
 
 bool PlotStyleBar::autoOffset() const { return m_auto->isChecked(); }
-double PlotStyleBar::offset() const { return m_auto->isChecked() ? NAN : m_offset->value(); }
+double PlotStyleBar::offset() const { return m_auto->isChecked() ? NAN : m_offset->value() / 100.0; }
+double PlotStyleBar::atNm() const { return m_atNm->value(); }
+bool PlotStyleBar::atNmSet() const { return m_settings->value("gui/at_nm").isValid(); }
+void PlotStyleBar::setAtNm(double nm) {
+    m_loading = true;
+    m_atNm->setValue(nm);
+    m_loading = false;
+    m_settings->setValue("gui/at_nm", m_atNm->value());
+}
 int PlotStyleBar::angle() const { return m_angle->value(); }
 
 void PlotStyleBar::setStyle(int style) {
-    m_style = std::clamp(style, 0, 2);
+    m_style = std::clamp(style, 0, 3);
     save();
 }
 
 void PlotStyleBar::setOffset(double a) {
     m_loading = true;
-    m_offset->setValue(a);
+    m_offset->setValue(int(std::lround(a * 100)));
     m_loading = false;
     m_auto->setChecked(false);
     save();
@@ -124,20 +171,45 @@ void PlotStyleBar::setAngle(int degrees) { m_angle->setValue(degrees); }
 void PlotStyleBar::showAutoValue(double a) {
     if (!m_auto->isChecked() || !std::isfinite(a)) return;
     m_loading = true;
-    m_offset->setValue(a);
+    m_offset->setValue(int(std::lround(a * 100)));
+    m_offsetText->setText(QStringLiteral("%1 A").arg(a, 0, 'f', 2));
     m_loading = false;
+}
+
+void PlotStyleBar::resizeEvent(QResizeEvent* e) {
+    QWidget::resizeEvent(e);
+    place();
+}
+
+void PlotStyleBar::place() {
+    int chips = 0;
+    for (QPushButton* b : m_styles) chips += b->sizeHint().width() + 6;
+    QWidget* box = m_style == 1 ? m_stackBox : m_style == kAtWavelength ? m_atBox : nullptr;
+    const bool below = box && chips + box->sizeHint().width() > width();
+    for (QWidget* b : {m_stackBox, m_atBox}) {
+        const int want = below ? 1 : 0;   // 0: row 1 before its stretch, 1: row 2
+        if ((m_row2->indexOf(b) >= 0) != bool(want)) {
+            (want ? m_row1 : m_row2)->removeWidget(b);
+            if (want) m_row2->insertWidget(0, b);
+            else m_row1->insertWidget(m_row1->count() - 1, b);
+            b->setContentsMargins(0, 0, 0, 0);
+        }
+    }
+    setFixedHeight(below ? 66 : 32);
 }
 
 void PlotStyleBar::save() {
     m_settings->setValue("gui/plot_style", kStyleKeys[m_style]);
     m_settings->setValue("gui/stack_auto", m_auto->isChecked());
-    if (!m_auto->isChecked()) m_settings->setValue("gui/stack_offset", m_offset->value());
+    if (!m_auto->isChecked()) m_settings->setValue("gui/stack_offset", m_offset->value() / 100.0);
     m_settings->setValue("gui/stack_angle", m_angle->value());
     sync();
     emit changed();
 }
 
 void PlotStyleBar::sync() {
-    for (int i = 0; i < 3; ++i) m_styles[i]->setChecked(i == m_style);
+    for (int i = 0; i < 4; ++i) m_styles[i]->setChecked(i == m_style);
     m_stackBox->setVisible(m_style == 1);
+    m_atBox->setVisible(m_style == kAtWavelength);
+    place();
 }
