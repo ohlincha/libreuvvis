@@ -66,6 +66,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* e) override;
+    void resizeEvent(QResizeEvent* e) override;
 
 private:
     QWidget* buildHeader();
@@ -228,6 +229,8 @@ private:
     void restoreSeriesForm();
     QComboBox *m_everyUnit = nullptr, *m_forUnit = nullptr;
     QRadioButton *m_whatScan = nullptr, *m_whatWl = nullptr;
+    QWidget *m_stepPair = nullptr, *m_stepSlitRow = nullptr;
+    QLabel *m_slitTag = nullptr, *m_stepSlitLabel = nullptr;
     QCheckBox* m_whenAt = nullptr;   // a delayed start; unticked: Start series starts it
     QLineEdit* m_wavelengths = nullptr;
     QTimeEdit* m_atTime = nullptr;

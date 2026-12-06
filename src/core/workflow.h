@@ -166,6 +166,7 @@ public:
     int nextNumber() const;
     BlankInfo blank() const { return m_blank; }
     QString blankReason() const;   // "" if the blank is still good
+    QString readBlankReason(const QVector<double>& nms) const;   // the same, for readings at these wavelengths
     QList<QJsonObject> today(bool allOperators = false) const;
 
     struct SeriesPoint { double t; QDateTime time; QVector<double> values; QString file; };   // file: the spectrum (full scans)
@@ -280,7 +281,6 @@ private:
     QJsonObject withBlank(const QString& reason, const QString& sample, bool prompt, const QString& blankName,
                           ContinueFn then, const QString& thenText, bool skippable = false,
                           const QVector<double>& readNms = {});
-    QString readBlankReason(const QVector<double>& nms) const;
     void clearPrompt();
 
     // calibration
