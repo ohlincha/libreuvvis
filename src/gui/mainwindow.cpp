@@ -773,6 +773,7 @@ QWidget* MainWindow::buildMain() {
     m_promptBlank->setPlaceholderText("blank");
     m_promptBlank->setToolTip("What the blank is (e.g. water, buffer)");
     m_promptBlank->setMaximumWidth(170);
+    m_promptBlank->setMinimumWidth(70);
     m_promptBlankLabel = label("Blank", "muted");
     prl->addWidget(m_promptBlankLabel);
     prl->addWidget(m_promptBlank);
@@ -783,12 +784,14 @@ QWidget* MainWindow::buildMain() {
     connect(m_promptGo, &QPushButton::clicked, this, &MainWindow::onEnter);
     auto* cancel = ghost("Cancel");
     connect(cancel, &QPushButton::clicked, this, [this] { run({{"cmd", "cancel"}}); });
-    m_promptSkip = ghost("Scan without a blank");
+    m_promptSkip = new QPushButton("Scan without a blank");   // a link on its own line: the answer row fits a narrow window
+    m_promptSkip->setProperty("link", true);
+    m_promptSkip->setCursor(Qt::PointingHandCursor);
     m_promptSkip->setToolTip("The files record that the blank was skipped.");
     connect(m_promptSkip, &QPushButton::clicked, this, [this] { run({{"cmd", "skip_blank"}}); });
     prl->addWidget(m_promptGo);
-    prl->addWidget(m_promptSkip);
     prl->addWidget(cancel);
+    pv->addWidget(m_promptSkip, 0, Qt::AlignLeft);
     m_prompt->setVisible(false);
     v->addWidget(m_prompt);
 
@@ -811,9 +814,12 @@ QWidget* MainWindow::buildMain() {
     m_readout = new QLabel;
     m_readout->setProperty("role", "mono");
     m_readout->setTextFormat(Qt::RichText);
+    m_readout->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);   // a long readout is cut, the window stays
+    m_readout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_lastName->setMinimumWidth(60);
+    m_lastName->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     head->addWidget(m_lastName);
-    head->addStretch(1);
-    head->addWidget(m_readout);
+    head->addWidget(m_readout, 1);
     m_unitA = chip("A");
     m_unitT = chip("%T");
     for (QPushButton* b : {m_unitA, m_unitT}) {
@@ -1282,6 +1288,10 @@ QWidget* MainWindow::buildSamplesBox() {
         const QJsonObject r = run({{"cmd", "samples_export"}, {"path", f}});
         if (r["ok"].toBool()) message("Saved " + QFileInfo(f).fileName());
     });
+    exp->setText("Export");
+    exp->setToolTip("Save the table as a CSV file");
+    fresh->setText("New");
+    for (QPushButton* b : {m_samplesToggle, m_samplesRepeat, m_samplesDelete, fresh, exp}) b->setProperty("small", true);
     for (QPushButton* b : {m_samplesRepeat, m_samplesDelete, fresh, exp}) top->addWidget(b);
     tv->addLayout(top);
     m_samplesTable = new QTableWidget(0, 6);
@@ -1605,8 +1615,16 @@ QWidget* MainWindow::buildCalibPage() {
     nmL->addWidget(m_calNm, 1);
     nmL->addWidget(m_calLmax);
     m_calNmRow = nmRow;   // in the spectral settings (right panel, buildPanel)
-    f->addRow(label("Path length", "muted"), m_calPath);
-    f->addRow(label("Unit", "muted"), m_calUnit);
+    {   // path length and unit on one line: the panel fits a low window
+        auto* row = new QWidget;
+        auto* rl = new QHBoxLayout(row);
+        rl->setContentsMargins(0, 0, 0, 0);
+        rl->setSpacing(6);
+        rl->addWidget(m_calPath, 1);
+        rl->addWidget(m_calUnit, 1);
+        m_calUnit->setToolTip("The concentration unit");
+        f->addRow(label("Path, unit", "muted"), row);
+    }
     f->addRow(label("Measure by", "muted"), m_calBy);
     f->setRowVisible(m_calBy, false);   // the right panel's Spectrum / Single wavelength switch
     f->addRow(new QLabel, m_calZero);
@@ -1656,6 +1674,9 @@ QWidget* MainWindow::buildCalibPage() {
     rem->setProperty("small", true);
     rem->setToolTip("Remove the selected standard");
     stdHead->addWidget(rem);
+    auto* fresh = ghost("New");   // on the heading line: the panel fits a low window
+    fresh->setProperty("small", true);
+    stdHead->addWidget(fresh);
     v->addLayout(stdHead);
     auto* add = new QHBoxLayout;
     add->setSpacing(6);
@@ -1687,9 +1708,8 @@ QWidget* MainWindow::buildCalibPage() {
         const int r = m_calStd->currentRow();
         if (r >= 0) run({{"cmd", "calib_remove"}, {"kind", "standard"}, {"index", r}});
     });
-    auto* fresh = ghost("New calibration");
     m_calNew = fresh;
-    fresh->setToolTip("Start again with no standards. This calibration stays saved.");
+    fresh->setToolTip("New calibration: start again with no standards. This calibration stays saved.");
     connect(fresh, &QPushButton::clicked, this, [this] {
         const Workflow::Calibration& cal = m_wf->calibration();
         const QString old = cal.number;
@@ -1705,7 +1725,6 @@ QWidget* MainWindow::buildCalibPage() {
         if (!old.isEmpty()) message(QStringLiteral("New calibration started; %1 stays saved.").arg(old));
     });
     connect(m_calStd, &QTableWidget::itemSelectionChanged, this, [this] { m_calRemove->setEnabled(m_calStd->currentRow() >= 0 && !m_calStd->selectedItems().isEmpty()); });
-    v->addWidget(fresh);
     v->addStretch(1);
 
     // under the plot (buildMain): the line, then the unknowns (Measure reads one)
@@ -1817,8 +1836,8 @@ void MainWindow::refreshCalib() {
         up << CalibrationPlot::Point{o["name"].toString(), o["conc"].toDouble(NAN), o["A"].toDouble(NAN), true};
     }
     m_calSync = false;
-    for (QTableWidget* t : {m_calStd, m_calUnk})   // as tall as their rows (up to six), so the page stays short
-        t->setFixedHeight(t->horizontalHeader()->sizeHint().height() + 26 * std::clamp(t->rowCount(), 1, 6) + 4);
+    for (QTableWidget* t : {m_calStd, m_calUnk})   // as tall as their rows (up to six; three in a low window), so the page stays short
+        t->setFixedHeight(t->horizontalHeader()->sizeHint().height() + 26 * std::clamp(t->rowCount(), 1, height() < 760 ? 2 : 6) + 4);
     const QJsonObject fit = c["fit"].toObject();
     const Theme& th = Theme::current();
     if (fit["ok"].toBool()) {
@@ -1833,15 +1852,15 @@ void MainWindow::refreshCalib() {
                         .arg(std::isfinite(r2) ? QString::number(r2, 'f', 4) : QStringLiteral("–"))
                         .arg(fit["n"].toInt());
         if (std::isfinite(eps))
-            t += QStringLiteral("  ·  <b style='color:%1'>%2 = %3 %4</b>")
+            t += QStringLiteral("<br><b style='color:%1'>%2 = %3 %4</b>")
                      .arg(th.accent.name(), unitRaw == "mg/L" ? QStringLiteral("a") : QStringLiteral("ε"))
                      .arg(eps, 0, 'g', 4)
                      .arg(unitRaw == "mg/L" ? QStringLiteral("L mg⁻¹ cm⁻¹") : QStringLiteral("L mol⁻¹ cm⁻¹"));
-        if (std::isfinite(syx))
-            t += QStringLiteral("<br><span style='color:%1; font-size:small'>s(y/x) %2  ·  s(slope) %3%4</span>")
-                     .arg(th.muted.name()).arg(syx, 0, 'g', 2).arg(fit["s_slope"].toDouble(NAN), 0, 'g', 2)
-                     .arg(fit["through_zero"].toBool() ? QString()
-                                                       : QStringLiteral("  ·  s(intercept) %1").arg(fit["s_intercept"].toDouble(NAN), 0, 'g', 2));
+        m_calFit->setToolTip(std::isfinite(syx)
+                                 ? QStringLiteral("s(y/x) %1 · s(slope) %2%3").arg(syx, 0, 'g', 2).arg(fit["s_slope"].toDouble(NAN), 0, 'g', 2)
+                                       .arg(fit["through_zero"].toBool() ? QString()
+                                                                         : QStringLiteral(" · s(intercept) %1").arg(fit["s_intercept"].toDouble(NAN), 0, 'g', 2))
+                                 : QString());
         if (std::isfinite(r2) && r2 < 0.99)
             t += QStringLiteral("<br><span style='color:%1'>R² below 0.99: check the standards</span>").arg(th.accentHover.name());
         m_calFit->setText(t);
@@ -2643,6 +2662,7 @@ void MainWindow::pasteQueue() {
 void MainWindow::resizeEvent(QResizeEvent* e) {
     QMainWindow::resizeEvent(e);
     m_activity->setFixedHeight((height() < 760 ? 2 : 3) * m_activity->fontMetrics().lineSpacing() + 14);
+    if (m_scanHead) m_scanHead->setVisible(height() >= 700);   // the instrument is named at the top; room for the settings
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {

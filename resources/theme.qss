@@ -55,6 +55,7 @@ QPushButton[chip="true"]:checked:disabled { color: {{muted}}; border: 1px solid 
 QPushButton[unrecorded="true"]:disabled { border: 1px dashed {{border2}}; }
 
 QPushButton[ghost="true"] { background: transparent; }
+QPushButton[ghost="true"][small="true"] { min-height: 30px; max-height: 30px; padding: 0 10px; font-size: 13px; }
 QPushButton[link="true"] { background: transparent; border: 0; color: {{accent}}; padding: 0; min-height: 22px;
                            font-size: 14px; text-align: left; }
 QPushButton[link="true"]:hover { color: {{accentHover}}; text-decoration: underline; }
