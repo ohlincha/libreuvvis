@@ -24,7 +24,7 @@ PlotWidget::PlotWidget(QWidget* parent) : QWidget(parent) {
     m_clickTimer = new QTimer(this);   // a single click picks a wavelength unless it turns into a double-click
     m_clickTimer->setSingleShot(true);
     connect(m_clickTimer, &QTimer::timeout, this, [this] { emit wavelengthClicked(m_pendingPick); });
-    setMinimumSize(360, 240);
+    setMinimumSize(300, 180);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 

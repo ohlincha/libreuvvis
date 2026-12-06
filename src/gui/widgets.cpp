@@ -109,7 +109,7 @@ int FlowLayout::doLayout(const QRect& rect, bool testOnly) const {
 // ---------------------------------------------------------------- A(t)
 
 SeriesPlot::SeriesPlot(QWidget* parent) : QWidget(parent) {
-    setMinimumSize(360, 220);
+    setMinimumSize(300, 150);   // fits a 1229 x 660 window (1536 x 864 at 125 %)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
@@ -280,7 +280,7 @@ void SeriesPlot::paintEvent(QPaintEvent*) {
 // ---------------------------------------------------------------- calibration plot
 
 CalibrationPlot::CalibrationPlot(QWidget* parent) : QWidget(parent) {
-    setMinimumSize(360, 220);
+    setMinimumSize(300, 130);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
