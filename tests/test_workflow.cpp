@@ -362,6 +362,28 @@ private slots:
         // the wavelength can't change under existing standards
         QVERIFY(!rig.h({{"cmd", "calib_set"}, {"nm", 450}})["ok"].toBool());
     }
+    void calibrationBySpectrumChangesWavelength() {   // spectra are read again at the new wavelength
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        rig.h({{"cmd", "blank"}, {"name", "water"}});
+        rig.h({{"cmd", "calib_set"}, {"nm", 450}, {"by", "scan"}});
+        rig.h({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
+        for (double c : {0.2, 0.5, 1.0}) {
+            rig.h({{"cmd", "sim"}, {"key", "concentration"}, {"value", c}});
+            const QJsonObject r = rig.h({{"cmd", "calib_standard"}, {"conc", c}, {"prompt", false}});
+            QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        }
+        auto lastA = [&] {
+            const QJsonArray st = rig.h({{"cmd", "calib_status"}})["calibration"].toObject()["standards"].toArray();
+            return st.last().toObject()["A"].toDouble();
+        };
+        const double at450 = lastA();
+        const QJsonObject r = rig.h({{"cmd", "calib_set"}, {"nm", 520}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        const double at520 = lastA();
+        QVERIFY2(at520 > at450 * 1.5, qPrintable(QStringLiteral("%1 %2").arg(at450).arg(at520)));   // the dye peaks near 520 nm
+        QVERIFY(r["calibration"].toObject()["fit"].toObject()["ok"].toBool());
+    }
 
     // ---------------------------------------------------------------- measure, blank, autosave
     void lambdaMeasureAsksForBlankThenMeasures() {   // Banshee, 2026-12-02: Measure without a blank

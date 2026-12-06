@@ -185,7 +185,7 @@ public:
     };
     const Series& series() const { return m_series; }
 
-    struct CalPoint { QString name; double conc = NAN, a = NAN; QString file; bool use = true; QDateTime time; };
+    struct CalPoint { QString name; double conc = NAN, a = NAN; QString file; bool use = true; QDateTime time; Spectrum spectrum; };
     struct Calibration {
         double nm = NAN, pathCm = 1.0;
         QString unit = "mM";
