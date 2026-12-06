@@ -96,7 +96,8 @@ public:
     void setData(const QVector<double>& t, const QVector<QVector<double>>& values, const QStringList& labels,
                  double plannedS, const QVector<QColor>& colours = {});
     // A per sample (Single wavelength): points with ±SD bars, the sample number along the axis
-    void setSamples(const QStringList& names, const QVector<double>& a, const QVector<double>& sd);
+    void setSamples(const QStringList& names, const QVector<double>& a, const QVector<double>& sd,
+                    const QString& xLabel = "Sample", const QString& yLabel = "A");
     QSize sizeHint() const override { return {900, 280}; }
 
 protected:
@@ -111,5 +112,6 @@ private:
     bool m_samples = false;
     QStringList m_names;
     QVector<double> m_a, m_sd;
+    QString m_xLabel = "Sample", m_yLabel = "A";
     void paintSamples(QPainter& p);
 };

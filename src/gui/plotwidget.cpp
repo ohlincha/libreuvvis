@@ -4,6 +4,7 @@
 #include "gui/theme.h"
 
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QTimer>
 #include <QImage>
 #include <QMouseEvent>
@@ -240,6 +241,17 @@ QVector<const Spectrum*> PlotWidget::layers() const {
         if (!o.isEmpty()) out << &o;
     if (!m_main.isEmpty()) out << &m_main;
     return out;
+}
+
+QVector<Spectrum> PlotWidget::shownSpectra() const {
+    QVector<Spectrum> out;
+    for (const Spectrum* s : layers()) out << *s;
+    return out;
+}
+
+void PlotWidget::contextMenuEvent(QContextMenuEvent* e) {
+    if (!plotRect().contains(e->pos()) || m_main.isEmpty()) return;
+    emit wavelengthMenu(std::round(fromPx(e->pos().x()) * 2) / 2, e->globalPos());
 }
 
 QVector<QColor> PlotWidget::layerColours() const {

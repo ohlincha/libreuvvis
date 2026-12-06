@@ -36,12 +36,14 @@ public:
     int style() const { return m_style; }
     void setStack(double offset, int angleDeg);   // offset in the plot's unit; NaN = automatic
     double autoStackOffset() const;               // 40 % of the largest spectrum's range
+    QVector<uvvis::Spectrum> shownSpectra() const;   // the overlay, then the main spectrum (non-empty ones)
 
     QSize sizeHint() const override { return {900, 400}; }
     static QColor wavelengthColor(double nm);   // the colour of light at nm (black outside 380–750)
 
 signals:
     void wavelengthClicked(double nm);
+    void wavelengthMenu(double nm, const QPoint& global);   // right click on the plot
 
 public:
 
@@ -54,6 +56,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
+    void contextMenuEvent(QContextMenuEvent*) override;
     bool event(QEvent*) override;
 
 private:

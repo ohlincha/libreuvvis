@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -149,7 +150,7 @@ LineFit fitLine(const QVector<double>& c, const QVector<double>& a, bool through
     for (int i = 0; i < f.n; ++i) {
         const double e = y[i] - (f.slope * x[i] + f.intercept);
         ssr += e * e;
-        sst += (y[i] - my) * (y[i] - my);
+        sst += throughZero ? y[i] * y[i] : (y[i] - my) * (y[i] - my);   // through zero: about zero, not the mean
     }
     f.r2 = sst > 0 ? 1 - ssr / sst : NAN;
     f.ok = true;
@@ -408,7 +409,7 @@ QJsonObject Workflow::help() const {
         {"settings", "[data_root=] [blank_max_age_min=] [autozero_each=] [nickname_lambda750=] [nickname_uv2101pc=]"},
         {"workflow", "the workflow state (also in state.workflow)"},
         {"calib_set", "[nm=] [path_cm=1] [unit=mM|M|uM|mg/L] [through_zero=false] [by=reading|scan]: the calibration's set-up"},
-        {"calib_standard", "conc=<concentration> [name=]: measure a standard (asks for the blank first if needed)"},
+        {"calib_standard", "conc=<concentration> [name=]: measure a standard (asks for the blank first if needed); sim_conc=true: the simulator holds that concentration"},
         {"calib_unknown", "[name=]: measure an unknown; its concentration comes from the calibration line"},
         {"calib_use", "index=<standard> use=true|false: include or leave out a standard in the fit"},
         {"calib_remove", "kind=standard|unknown index=: remove a point"},
@@ -1101,7 +1102,7 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
         return ok({{"calibration", calibJson()}});
     }
     if (cmd == "calib_standard" || cmd == "calib_unknown") {
-        if (!std::isfinite(c.nm)) return err("set the wavelength first (calib_set nm=)");
+        if (!std::isfinite(c.nm)) return err("Set the wavelength first (calib_set nm=).");
         if (m_series.running) return err("a time series is running (series_stop first)");
         if (m_queueRunning) return err("the queue is running");
         const QString why = checkReady();
@@ -1114,16 +1115,27 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
         QString name = standard ? r["name"].toString() : m_sampleName;
         if (name.isEmpty())
             name = QStringLiteral("std_%1%2").arg(QString::number(conc, 'g', 6), QString(c.unit).remove('/'));
-        return measureCalPoint(name, standard, conc, r["prompt"].toBool(true), r["blank"].toString());
+        // sim_conc=true (the GUI with the simulator): the simulated cuvette holds this standard, or an unknown in range
+        return measureCalPoint(name, standard, conc, r["prompt"].toBool(true), r["blank"].toString(), r["sim_conc"].toBool(false));
     }
     return err("unknown calibration command " + cmd);
 }
 
 QJsonObject Workflow::measureCalPoint(const QString& name, bool standard, double conc, bool prompt,
-                                      const QString& blankName) {
+                                      const QString& blankName, bool simConc) {
     const QVector<double> nms{m_cal.nm};
-    auto then = [this, name, standard, conc, nms] {
+    auto then = [this, name, standard, conc, nms, simConc] {
         QString e;
+        if (simConc && m_session->isSimulated()) {   // the simulator's cuvette holds this standard (an unknown: within the standards)
+            double c = conc;
+            if (!standard) {
+                double hi = 0;
+                for (const CalPoint& p : m_cal.standards) hi = std::max(hi, p.conc);
+                c = (hi > 0 ? hi : 1.0) * (0.3 + 0.4 * QRandomGenerator::global()->generateDouble());
+            }
+            m_session->handle({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
+            m_session->handle({{"cmd", "sim"}, {"key", "concentration"}, {"value", c}});
+        }
         auto end = [this, name, standard, conc](bool good, const QString& er) {
             calPointDone(good, er, name, standard, conc);
         };

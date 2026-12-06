@@ -193,7 +193,7 @@ QJsonObject Session::state() const {
     o["job"] = m_job;
     o["progress"] = QJsonObject{{"done", m_done}, {"total", m_total}};
     o["scan_armed"] = m_scanArmed;
-    if (!m_connectStep.isEmpty()) o["connect_step"] = m_connectStep;   // what connect is doing now
+    if (!m_connectStep.isEmpty()) o[m_job == "connect" ? "connect_step" : "job_step"] = m_connectStep;   // what the job is doing now
     {
         QJsonObject in{{"needed", m_needsInit}, {"running", m_initRunning}, {"steps", QJsonArray::fromStringList(m_initSteps)}};
         if (m_initStartMs) {
@@ -557,7 +557,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         });
         driver->setConnectStep([this](const QString& text) {
             QMutexLocker l(&m_mutex);
-            if (m_job == "connect") m_connectStep = text;
+            if (!m_job.isEmpty()) m_connectStep = text;   // what the job is doing now (connect, scan, blank)
         });
         driver->setCancel(&m_stop);
         std::unique_ptr<Transport> io;
@@ -756,11 +756,20 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                     st = m_status;
                 }
                 const bool there = std::isfinite(m_atNm) && std::abs(m_atNm - nm) < 1e-6;
+                auto step = [this](const QString& t) {   // shown under the plot while it reads
+                    QMutexLocker l(&m_mutex);
+                    m_connectStep = t;
+                };
                 if (!there) {
+                    step(QStringLiteral("moving to %1 nm").arg(nm, 0, 'g', 6));
                     if (!m_driver->gotoWavelength(nm, e)) return false;
                     m_atNm = nm;
                 }
+                if (zero) step(QStringLiteral("auto zero at %1 nm").arg(nm, 0, 'g', 6));
                 if (zero && !m_driver->autoZero(e)) return false;
+                step(QStringLiteral("reading at %1 nm").arg(nm, 0, 'g', 6));
+                int count = 0;
+                double sum = 0;
                 const double scale = m_simulated ? m_simScale : 1.0;
                 QElapsedTimer clock;
                 clock.start();
@@ -802,10 +811,18 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                         }
                     }
                     out.append(o);
+                    if (o["A"].isDouble()) {
+                        ++count;
+                        sum += o["A"].toDouble();
+                    }
                     {
                         QMutexLocker l(&m_mutex);
                         m_status = st;
                         m_statusTime = nowEpoch();
+                        QString t = QStringLiteral("reading at %1 nm").arg(nm, 0, 'g', 6);
+                        if (count) t += QStringLiteral("  ·  A %1 (mean of %2)").arg(sum / count, 0, 'f', 4).arg(count);
+                        if (forS > 0) t += QStringLiteral("  ·  %1 of %2 s").arg(std::min(forS, clock.elapsed() / 1000.0 / scale), 0, 'f', 0).arg(forS, 0, 'g', 3);
+                        m_connectStep = t;
                     }
                     first = false;
                 }
@@ -888,6 +905,7 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
     {
         QMutexLocker l(&m_mutex);
         m_job = job;
+        m_connectStep.clear();
         m_done = m_total = 0;
         m_partial = {};
     }
@@ -917,6 +935,7 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
         m_lastOk = r;
         m_lastError = e;
         m_job.clear();
+        m_connectStep.clear();
         m_partial = {};
         if (job == "connect" && !r) {
             m_connected = false;

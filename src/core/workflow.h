@@ -286,7 +286,8 @@ private:
     // calibration
     QJsonObject cmdCalib(const QString& cmd, const QJsonObject& r);
     QJsonObject calibJson() const;
-    QJsonObject measureCalPoint(const QString& name, bool standard, double conc, bool prompt, const QString& blankName);
+    QJsonObject measureCalPoint(const QString& name, bool standard, double conc, bool prompt, const QString& blankName,
+                                bool simConc = false);
     void calPointDone(bool good, const QString& error, const QString& name, bool standard, double conc);
     void refitAndSaveCal();
 

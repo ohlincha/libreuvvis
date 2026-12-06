@@ -752,10 +752,12 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     }
     constexpr int kEn = 90000;   // :EN blocks until the hardware has arrived (17 s seen for 1000 nm)
     // The vendor program runs the 0 %T calibration before every scan, blank and sample alike (2026-12-03); so does this.
+    connectStep("0 %T calibration");
     if (!set("REG:0TCAL:MOD MEASURE", 5000, error) || !set("REG:0TCAL:EN", kEn, error) ||
         !set("REG:0TCAL:SAVE", 30000, error))
         return false;
     const int n = pointCount(p.startNm, p.endNm, p.stepNm);
+    connectStep(QStringLiteral("moving to %1 nm").arg(p.startNm, 0, 'g', 6));
     if (!set("REG:SCAN:MODE MONO", 5000, error) || !set("REG:SCAN:STA " + fmt6(p.startNm), 5000, error) ||
         !set("REG:SCAN:INT " + fmt6(p.stepNm), 5000, error) || !set("REG:SCAN:END " + fmt6(p.endNm), 5000, error) ||
         !set("REG:SCAN:EN", kEn, error))
@@ -768,8 +770,10 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
         return false;
     }
     // then the settings that changed since they were last sent, as the vendor program at Start (2026-12-04)
+    connectStep("sending the settings");
     if (!sendChanged(p, kEn, error)) return false;
     if (!ask("REG:SCAN:RUN", &a, 10000, error)) return false;
+    connectStep("scanning");
     ErrorLine runErr;
     if (!a.startsWith("OK:") && parseError(a, &runErr) && runErr.code == 140) {
         // a scan left armed earlier: clear it once (SYST:STOP), set up again, and try once more
@@ -867,6 +871,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     *out = s;
     QString e2;   // park at the start, as the vendor software did after every finished scan (not after a Stop:
                   // there a second ERROR 111 could arrive and be taken as MONO:EN's answer; Banshee 14:23)
+    if (!stopped) connectStep(QStringLiteral("returning to %1 nm").arg(p.startNm, 0, 'g', 6));
     if (!stopped && (!set("REG:MONO:POS " + fmt6(p.startNm), 5000, &e2) || !set("REG:MONO:EN", kEn, &e2)))
         m_io->note("parking at the start wavelength failed: " + e2);
     if (stopped) {
