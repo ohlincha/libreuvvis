@@ -88,6 +88,9 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 
 ## Design rules (GUI)
 
+Shared principles: `../knowledge/design/gui-guidelines.md` (one control per action, key buttons fixed, short direct
+text). Project-specific:
+
 - **The window never needs scrolling** at the smallest supported screen (1536×864, 125 % scaling). Measurement
   buttons and immediate settings stay on the permanent panels; secondary set-up goes behind a button or a small
   dialog ("Set up series…", calibration "Set up…"); long lists and logs may scroll inside their own box. The colour

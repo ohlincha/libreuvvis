@@ -393,9 +393,10 @@ QJsonObject Workflow::help() const {
         {"series_start", "every=30s (for=2h | count=240) (wavelengths=273,350 | scan=true) [start=now|15:30] [name=]; "
                          "every=fast: each point as soon as the last is done; until_stop=true: until series_stop"},
         {"series_stop", "stop the time series (a point in progress finishes)"},
+        {"series_change", "a running series: every=30s|fast and/or for=2h | count=240 | until_stop=true (the next point keeps its time)"},
         {"series_status", "progress, next point, data"},
         {"queue_set", "names=[...] or text=\"a\\nb\\nc\" [fresh=true]: the samples to measure (unchanged ones keep their status)"},
-        {"queue_run", "start the queue: it asks for each cuvette in turn (continue = Enter)"},
+        {"queue_run", "[nm=520]: start the queue: it asks for each cuvette in turn (continue = Enter); with nm, a reading instead of a scan"},
         {"queue_skip", "skip the current sample"},
         {"queue_status", "the queue and each sample's status"},
         {"log_today", "[date=yyyy-mm-dd] [all=true]: the day's log (this operator, or everyone)"},
@@ -503,6 +504,7 @@ bool Workflow::handle(const QJsonObject& r, QJsonObject* out) {
     else if (cmd == "sample_read") *out = cmdSampleRead(r);
     else if (cmd == "samples" || cmd.startsWith("samples_")) *out = cmdSamples(cmd, r);
     else if (cmd == "series_stop") *out = cmdSeriesStop();
+    else if (cmd == "series_change") *out = cmdSeriesChange(r);
     else if (cmd == "series_status" || cmd == "series") {
         QJsonObject s = seriesJson();
         QJsonArray data;
@@ -1343,6 +1345,54 @@ QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
                      QStringLiteral("Blank done. Insert %1 and press Enter to start the series.").arg(name), false, readNms);
 }
 
+// A running (or waiting) series' interval and end, changed: the next point keeps its time, the ones after it follow
+// the new interval; "for" counts from the series' start.
+QJsonObject Workflow::cmdSeriesChange(const QJsonObject& r) {
+    Series& s = m_series;
+    if (!s.running && !s.waitingToStart) return err("no time series is running");
+    bool cont = s.continuous;
+    double every = s.schedule.everyS;
+    if (r.contains("every") || r.contains("continuous")) {
+        const QString ev = r["every"].toString().trimmed().toLower();
+        cont = r["continuous"].toBool(false) || ev == "fast" || ev == "asap" || ev == "as fast as possible";
+        if (cont) every = 1;
+        else if (r["every"].isDouble()) every = r["every"].toDouble();
+        else if (!parseDuration(r["every"].toString(), &every)) return err("every=<interval>, e.g. every=30s, or every=fast");
+        if (every <= 0) return err("every must be more than 0 s");
+    }
+    const QDateTime t = now();
+    QDateTime nextAt = s.continuous ? t : s.schedule.due(std::min(s.next, s.schedule.total - 1));
+    if (s.waitingToStart && !s.running) nextAt = s.schedule.start;
+    const QDateTime first = s.started.isValid() ? s.started : s.schedule.start;
+    int total = s.schedule.total;
+    bool untilStop = s.untilStop;
+    if (r["until_stop"].toBool(false)) {
+        untilStop = true;
+        total = 1000000;
+    } else if (r.contains("count")) {
+        untilStop = false;
+        total = r["count"].isDouble() ? r["count"].toInt() : r["count"].toString().toInt();
+    } else if (r.contains("for")) {
+        untilStop = false;
+        double dur = 0;
+        if (r["for"].isDouble()) dur = r["for"].toDouble();
+        else if (!parseDuration(r["for"].toString(), &dur)) return err("for=<duration> (e.g. 2h) or count=<points>");
+        const double left = nextAt.msecsTo(first.addMSecs(qint64(dur * 1000))) / 1000.0;
+        total = left < 0 ? s.next : s.next + int(std::floor(left / every + 1e-9)) + 1;
+    }
+    if (total < 1) return err("the series needs at least one point");
+    s.continuous = cont;
+    s.untilStop = untilStop;
+    s.schedule.everyS = every;
+    s.schedule.total = std::max(total, s.next);
+    s.schedule.start = nextAt.addMSecs(-qint64(std::llround(s.next * every * 1000)));
+    m_session->log()->note(QStringLiteral("time series changed: %1, %2").arg(
+        cont ? QStringLiteral("as fast as possible") : QStringLiteral("every %1 s").arg(every),
+        untilStop ? QStringLiteral("until Stop") : QStringLiteral("%1 points").arg(s.schedule.total)));
+    emit changed();
+    return ok({{"series", seriesJson()}});
+}
+
 void Workflow::beginSeries() {
     Series& s = m_series;
     DataStore::Saved saved;
@@ -1754,12 +1804,15 @@ QJsonObject Workflow::cmdQueueSet(const QJsonObject& r) {
     return ok({{"queue", queueJson()}});
 }
 
-QJsonObject Workflow::cmdQueueRun(const QJsonObject&) {
+QJsonObject Workflow::cmdQueueRun(const QJsonObject& r) {
     if (m_queue.isEmpty()) return err("the queue is empty (queue_set names=...)");
     if (m_queueRunning) return err("the queue is already running");
     if (m_series.running) return err("a time series is running");
     const QString why = checkReady();
     if (!why.isEmpty()) return err(why);
+    m_queueNms.clear();
+    if (r.contains("nm") && !parseWavelengths(r["nm"].toVariant().toString(), &m_queueNms))
+        return err("nm: a wavelength in nm, e.g. 520");
     m_queueIndex = 0;
     while (m_queueIndex < m_queue.size() && (m_queue[m_queueIndex].status == "done" || m_queue[m_queueIndex].status == "skipped"))
         ++m_queueIndex;
@@ -1780,17 +1833,19 @@ void Workflow::promptQueueItem() {
     }
     const int i = m_queueIndex;
     const QString name = m_queue[i].name;
-    const QString reason = blankReason();
+    const QVector<double> nms = m_queueNms;
+    const QString reason = nms.isEmpty() ? blankReason() : readBlankReason(nms);
     if (!reason.isEmpty()) {
         const QString b = m_settings.lastBlankName();
         if (!m_queue[i].status.startsWith("failed")) m_queue[i].status = "waiting";
         setPrompt("blank", QStringLiteral("Blank needed (%1). Insert the blank (%2) and press Enter.").arg(reason, b), b,
-                  [this, b] {
+                  [this, b, nms] {
                       QString e;
-                      const bool r = startBlank(b, [this](bool, const QString& er) {
+                      EndFn after = [this](bool, const QString& er) {
                           if (!er.isEmpty()) m_lastResultError = er;
                           promptQueueItem();
-                      }, &e);
+                      };
+                      const bool r = nms.isEmpty() ? startBlank(b, after, &e) : startReadBlank(nms, b, after, &e);
                       if (!r) promptQueueItem();
                       return r ? started("blank") : err(e);
                   });
@@ -1804,7 +1859,7 @@ void Workflow::promptQueueItem() {
     setPrompt("queue", text, name, [this, i, name] {
         m_queue[i].status = "measuring";
         QString e;
-        const bool r = startMeasure(name, "spectrum", [this, i](bool good, const QString& er) {
+        EndFn end = [this, i](bool good, const QString& er) {
             if (good) {
                 m_queue[i].status = "done";
                 m_queue[i].file = m_lastMeasurement["name"].toString();
@@ -1817,7 +1872,8 @@ void Workflow::promptQueueItem() {
                 // the connection may have dropped: connect again, then ask for the same sample
                 tryReconnect([this](bool) { promptQueueItem(); });
             }
-        }, &e);
+        };
+        const bool r = m_queueNms.isEmpty() ? startMeasure(name, "spectrum", end, &e) : startRead(m_queueNms, name, true, end, &e);
         if (!r) {
             m_queue[i].status = "failed: " + e;
             m_queue[i].error = e;

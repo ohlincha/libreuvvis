@@ -89,6 +89,9 @@ QPlainTextEdit#trafficLog { font-family: "{{mono}}"; font-size: 12px; border: 0;
 QCheckBox { spacing: 8px; font-size: 14px; }
 QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid {{border2}}; background: {{panel2}}; }
 QCheckBox::indicator:checked { background: {{accent}}; border-color: {{accent}}; image: url(:/check.png); }
+QRadioButton { spacing: 8px; font-size: 14px; }
+QRadioButton::indicator { width: 16px; height: 16px; border-radius: 9px; border: 1px solid {{border2}}; background: {{panel2}}; }
+QRadioButton::indicator:checked { width: 8px; height: 8px; background: {{accent}}; border: 5px solid {{panel2}}; }
 
 QScrollArea { background: transparent; border: 0; }
 QScrollArea > QWidget > QWidget { background: transparent; }
@@ -130,7 +133,7 @@ QWidget#sidePanel { background: {{panel}}; }
 QWidget#todayPanel { background: {{bg}}; border-left: 1px solid {{border}}; }
 QLabel[role="section"] { color: {{muted}}; font-size: 11px; font-weight: 600; }
 QPushButton[chip="true"][small="true"] { min-height: 26px; max-height: 26px; padding: 0 10px; border-radius: 13px; font-size: 13px; }
-QWidget#sidePanel QDoubleSpinBox, QWidget#sidePanel QComboBox, QWidget#sidePanel QLineEdit { min-height: 30px; }
+QWidget#sidePanel QDoubleSpinBox, QWidget#sidePanel QSpinBox, QWidget#sidePanel QComboBox, QWidget#sidePanel QLineEdit { min-height: 30px; }
 QWidget#sidePanel QPushButton[ghost="true"] { min-height: 30px; }
 QFrame#lampBox { border: 1px solid transparent; border-radius: 8px; }
 QFrame#lampBox:hover { border-color: {{accent}}; }

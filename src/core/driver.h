@@ -95,6 +95,11 @@ public:
     void setAllowInitialise(bool on) { m_allowInit = on; }
     using InitFn = std::function<void(int step, int total, const QString& text)>;
     void setInitProgress(InitFn f) { m_initProgress = std::move(f); }
+    // What connect is doing now, in words for the operator ("Waiting for the instrument to answer · 12 s").
+    using StepFn = std::function<void(const QString& text)>;
+    void setConnectStep(StepFn f) { m_connectStep = std::move(f); }
+    // Set by Stop: a connect that waits (for an instrument starting up) gives up.
+    void setCancel(const std::atomic_bool* c) { m_cancel = c; }
     virtual bool status(InstrumentStatus* st, QString* error) = 0;
     virtual bool validate(const ScanParams& p, QString* error) const = 0;
     // About how long a scan with these parameters takes (s), from the recordings; NaN if not known.
@@ -122,6 +127,10 @@ protected:
     Transport* m_io = nullptr;
     bool m_allowInit = false;
     InitFn m_initProgress;
+    StepFn m_connectStep;
+    const std::atomic_bool* m_cancel = nullptr;
+    void connectStep(const QString& text) { if (m_connectStep) m_connectStep(text); }
+    bool cancelled() const { return m_cancel && *m_cancel; }
 };
 
 QStringList driverKinds();                                     // {"lambda750", "uv2101pc"}
