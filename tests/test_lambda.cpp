@@ -1,4 +1,5 @@
 // Lambda 750/900: parsers, allowlist, and the driver against the simulator.
+#include <QElapsedTimer>
 #include "core/lambda.h"
 #include "core/recording.h"
 #include "core/trafficlog.h"
@@ -125,6 +126,48 @@ private slots:
         QVERIFY(d.applySettings(other, nullptr, &e));
     }
 
+    void connectWaitsForStartUp() {   // just switched on: silent, then Poweron ... Ready; connect waits and says so
+        TrafficLog log;
+        auto simu = std::make_unique<LambdaSimulator>();
+        simu->setTimeScale(0.1);
+        QString e;
+        QVERIFY(simu->setOption("cold", true, &e));
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        LambdaDriver d;
+        d.setTransport(&io);
+        QStringList steps;
+        d.setConnectStep([&](const QString& t) { steps << t; });
+        QJsonObject id;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        QCOMPARE(id["phase"].toString(), QStringLiteral("Ready"));
+        QVERIFY(steps.first().startsWith("Waiting for the instrument to answer"));
+        QVERIFY(steps.join('|').contains("The instrument is starting up: Slit calibration"));
+        QVERIFY(steps.join('|').contains("Sending the start-up settings · 1 of"));
+        QString notes;
+        for (const auto& en : log.since(0, 100000)) if (en.kind == "note") notes += en.text + '\n';
+        QVERIFY2(notes.contains("the instrument is ready"), qPrintable(notes));
+        QVERIFY(!notes.contains("no answer to"));   // waiting is not an error
+    }
+    void connectCancelled() {   // Stop while waiting for an instrument that never answers
+        auto simu = std::make_unique<LambdaSimulator>();
+        QString e;
+        QVERIFY(simu->setOption("cold", true, &e));   // silent for its first 6 s
+        SimTransport io(std::move(simu), false);
+        QVERIFY(io.open(nullptr));
+        LambdaDriver d;
+        d.setTransport(&io);
+        std::atomic_bool cancel{false};
+        d.setCancel(&cancel);
+        d.setConnectStep([&](const QString& t) { if (t.contains("· 3 s")) cancel = true; });
+        QJsonObject id;
+        QElapsedTimer t;
+        t.start();
+        QVERIFY(!d.connectInstrument(&id, &e));
+        QVERIFY2(e.contains("stopped"), qPrintable(e));
+        QVERIFY(t.elapsed() < 15000);
+    }
     void uvLampOffAndOn() {   // exactly the lines the vendor program sent (2026-12-04)
         TrafficLog log;
         auto simu = std::make_unique<LambdaSimulator>();

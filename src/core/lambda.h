@@ -63,6 +63,9 @@ public:
 
 private:
     bool readLine(QByteArray* line, int timeoutMs);
+    // SYST:STAT? without logging a timeout as an error (connect waits for an instrument that is starting up).
+    // 1: a status, 0: no answer within timeoutMs, -1: the port failed (*error says why).
+    int pollStatus(int timeoutMs, QString* phase, QString* activity, QString* error);
     // A Stop pressed during a scan ends any wait for an answer, except while the stop sequence itself runs.
     const std::atomic_bool* m_stopFlag = nullptr;
     int m_stopPaused = 0;
@@ -89,6 +92,8 @@ public:
     QString kind() const override { return QStringLiteral("lambda750"); }
     double energyAt(double nm, bool withSample) const;
     // "armed": a scan left armed (as after a stop between EN and RUN); "stuck": SYST:STOP does not clear it either
+    // "cold": just switched on: silent for 6 s, then Poweron, Slit calibration and 0T calibration (about 50 s at
+    // time scale 1) before Ready, as in the recordings
     bool setOption(const QString& key, const QJsonValue& value, QString* error) override;
 
 protected:
@@ -96,6 +101,7 @@ protected:
 
 private:
     void handle(const QByteArray& line);
+    double m_onAt = -1;   // simulated time the instrument was switched on ("cold"); -1: long ago
     void answer(const QByteArray& line, double delay);
     QByteArray m_buf;
     double m_mono = 800, m_slit = 2.0, m_aver = 0.2;

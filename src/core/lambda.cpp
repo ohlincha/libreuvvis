@@ -3,6 +3,7 @@
 #include "core/trafficlog.h"
 
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -452,6 +453,31 @@ bool LambdaDriver::set(const QByteArray& cmd, int timeoutMs, QString* error) {
     return false;
 }
 
+int LambdaDriver::pollStatus(int timeoutMs, QString* phase, QString* activity, QString* error) {
+    QString why;
+    if (!checkLine("SYST:STAT?", &why)) {
+        if (error) *error = "refused to send SYST:STAT?: " + why;
+        return -1;
+    }
+    if (!m_io->send("SYST:STAT?\n")) {
+        if (error)
+            *error = "could not write to the port within 2 s (flow control holding it?): unplug the adapter, plug it "
+                     "back in, and connect again";
+        return -1;
+    }
+    QDeadlineTimer dl(timeoutMs);
+    QByteArray l;
+    while (readLine(&l, int(std::max<qint64>(0, dl.remainingTime())))) {
+        if (parseStatus(l, phase, activity)) return 1;
+        m_io->note("not a status, skipped: " + TrafficLog::render(l));   // a late reply, or noise at power-on
+    }
+    if (!m_io->fault().isEmpty()) {
+        if (error) *error = m_io->fault();
+        return -1;
+    }
+    return 0;
+}
+
 bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
     m_cfg.remove("uv_lamp");   // not known after a new connection: the normal lamp table goes out
     // whatever the instrument still had to say from before (an aborted job, a late OK) is not for us
@@ -464,14 +490,68 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
         if (!stale.isEmpty())
             m_io->note(QStringLiteral("discarded %1 stale bytes: %2").arg(stale.size()).arg(TrafficLog::render(stale.left(200))));
     }
-    QByteArray a;
-    if (!ask("SYST:STAT?", &a, 3000, error)) return false;
+    // An instrument that was just switched on is silent at first, then initialises (Poweron, Slit calibration,
+    // 0T calibration: about a minute) before Ready. Wait for it, saying what it is doing, instead of failing.
+    QElapsedTimer waited;
+    waited.start();
+    auto secs = [&] { return int(waited.elapsed() / 1000); };
+    constexpr int kAnswerS = 120, kReadyS = 360, kStillS = 120;
     QString phase, activity;
-    if (!parseStatus(a, &phase, &activity)) {
-        m_io->note("unexpected status answer: " + TrafficLog::render(a));
-        if (error) *error = "no valid answer from the instrument. Check the cable and the instrument chosen.";
-        return false;
+    connectStep(QStringLiteral("Waiting for the instrument to answer"));
+    for (;;) {
+        const int r = pollStatus(3000, &phase, &activity, error);
+        if (r < 0) return false;
+        if (r > 0) break;
+        if (cancelled()) {
+            if (error) *error = QStringLiteral("stopped while waiting for the instrument");
+            return false;
+        }
+        if (secs() >= kAnswerS) {
+            if (error)
+                *error = QStringLiteral("no answer from the instrument within %1 min. Check that it is switched on, the "
+                                        "cable, and the port chosen.").arg(kAnswerS / 60);
+            return false;
+        }
+        connectStep(QStringLiteral("Waiting for the instrument to answer · %1 s (is it switched on?)").arg(secs()));
     }
+    m_io->note(QStringLiteral("the instrument answered (%1 s): %2, %3").arg(secs()).arg(phase, activity));
+    if (phase != "Ready") {
+        // As the vendor program: SYST:STAT? until Ready. A phase and activity that stay the same for 2 min are taken
+        // as the instrument's state and the connection goes on (as before 0.6.33).
+        QString last = phase + ", " + activity;
+        QElapsedTimer still;
+        still.start();
+        while (phase != "Ready") {
+            if (cancelled()) {
+                if (error) *error = QStringLiteral("stopped while the instrument was starting up (%1)").arg(last);
+                return false;
+            }
+            if (secs() >= kReadyS) {
+                if (error)
+                    *error = QStringLiteral("the instrument was not ready after %1 min (%2). Switch it off and on, "
+                                            "then connect again.").arg(kReadyS / 60).arg(last);
+                return false;
+            }
+            if (still.elapsed() / 1000 >= kStillS) {
+                m_io->note(QStringLiteral("no change for %1 s (%2): connecting anyway").arg(kStillS).arg(last));
+                break;
+            }
+            connectStep(QStringLiteral("The instrument is starting up: %1 · %2 s").arg(last).arg(secs()));
+            QThread::msleep(500);
+            const int r = pollStatus(3000, &phase, &activity, error);
+            if (r < 0) return false;
+            if (r == 0) continue;   // a busy instrument may skip an answer
+            const QString now = phase + ", " + activity;
+            if (now != last) {
+                m_io->note(QStringLiteral("starting up: %1").arg(now));
+                last = now;
+                still.restart();
+            }
+        }
+        m_io->note(QStringLiteral("the instrument is ready (%1 s)").arg(secs()));
+    }
+    QByteArray a;
+    connectStep(QStringLiteral("Reading the instrument's identity"));
     (*id)["phase"] = phase;
     if (!ask("SYST:ID?", &a, 3000, error)) return false;
     (*id)["id"] = QString::fromLatin1(a);
@@ -499,11 +579,15 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
         "REG:DET:MOD auto", "REG:DET:DEP:NUM 2", "REG:DET:DEP:WAV[1]  3350.000000", "REG:DET:DEP:POS[1]  PBS",
         "REG:DET:DEP:WAV[2]  860.800000", "REG:DET:DEP:POS[2]  PMT", "REG:DET:EN",
         "REG:PBS:MOD fix", "REG:PBS:GAIN 1", "REG:PBS:EN", "REG:SAMP:POS front", "REG:SAMP:EN"};
-    for (const QByteArray& c : setup)
-        if (!set(c, c.endsWith(":EN") ? 30000 : 5000, error)) return false;
+    QList<QByteArray> lines = setup;
     for (const QString& sub : {QStringLiteral("LAMP"), QStringLiteral("GRAT")})   // the changeover tables
-        for (const QString& l : subsystemLines(sub, {}, m_cfg))
-            if (!set(l.toLatin1(), l.endsWith(":EN") ? 30000 : 5000, error)) return false;
+        for (const QString& l : subsystemLines(sub, {}, m_cfg)) lines << l.toLatin1();
+    m_io->note(QStringLiteral("sending the start-up settings (%1 commands)").arg(lines.size()));
+    for (int i = 0; i < lines.size(); ++i) {
+        connectStep(QStringLiteral("Sending the start-up settings · %1 of %2").arg(i + 1).arg(lines.size()));
+        if (!set(lines[i], lines[i].endsWith(":EN") ? 30000 : 5000, error)) return false;
+    }
+    connectStep(QStringLiteral("Reading the lamps"));
     // what the instrument now has; the first measurement sends whatever differs (the slit, response and filters too)
     m_sent.clear();
     for (const QString& sub : {"DET", "BEAM", "MPLIER", "CBM", "RBATT", "SBATT", "PBS", "SAMP"})
@@ -841,6 +925,10 @@ bool LambdaSimulator::setOption(const QString& key, const QJsonValue& value, QSt
         answer(value.toString().toLatin1(), 0.01);
         return true;
     }
+    if (key == "cold") {
+        m_onAt = value.toBool() ? now() : -1;
+        return true;
+    }
     if (key == "stuck") {   // nothing clears it, and DATA? is not answered (as Banshee at 13:05)
         m_armed = m_stale = m_stuck = m_silent = value.toBool();
         return true;
@@ -852,7 +940,17 @@ void LambdaSimulator::handle(const QByteArray& l) {
     std::normal_distribution<double> noise(0, 0.00015);
     auto num2 = [](double v) { return QByteArray::number(v, 'f', 2); };
     auto valueAfter = [](const QByteArray& line) { return line.mid(line.lastIndexOf(' ') + 1).toDouble(); };
-    if (l == "SYST:STAT?") return answer("Ready,Ready", 0.12);
+    if (l == "SYST:STAT?") {
+        const double t = m_onAt < 0 ? 1e9 : now() - m_onAt;
+        if (t < 6) return;   // still booting: no answer
+        static const struct { double until; const char* s; } kBoot[] = {
+            {8, "Poweron,Setup parameters"}, {10, "Poweron,Change grating"}, {12, "Poweron,Change lamp"},
+            {14, "Poweron,Goto (650.00)"}, {30, "Slit calibration,Search for slit maximum"},
+            {46, "Slit calibration,Run slit calibration"}, {52, "0T calibration,0%T Calibration"}};
+        for (const auto& b : kBoot)
+            if (t < b.until) return answer(b.s, 0.12);
+        return answer("Ready,Ready", 0.12);
+    }
     if (l == "SYST:ID?") return answer("Lambda 900 UV/VIS/NIR", 0.12);
     if (l == "SYST:VERS?") return answer("1.61.00 Lambda 900", 0.12);
     if (l == "SERV:INST:SERN?") return answer("750L0000000", 0.1);   // synthetic

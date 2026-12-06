@@ -50,6 +50,8 @@ public:
     uvvis::Session* session() { return &m_session; }
     uvvis::Workflow* workflow() { return m_wf.get(); }
     void setMode(int mode);   // 0 single, 1 time series, 2 queue
+    void setReadWl(bool wl);
+    void applyReadWl();
     // Screenshots and demos: connect to a simulator, measure a blank and a few samples, then show `mode`.
     void runDemo(const QString& kind, const QString& mode);
     void setTheme(const QString& name, bool save);   // "light", "dark" or "system"; applied at once
@@ -93,7 +95,8 @@ private:
     void refreshQueue();
     void refreshSeries(bool force = false);
     void updateView();                 // which plots show (mode, series kind, tabs, split view)
-    bool seriesIsScan() const;         // the series shown takes whole spectra
+    bool seriesIsScan() const;
+    bool readsOneWavelength() const;   // Measure reads at one wavelength: no scan range         // the series shown takes whole spectra
     void addPick(double nm);           // a wavelength clicked on the series spectra
     QColor pickColour(int i) const;
     void loadSeriesSpectra();
@@ -221,9 +224,11 @@ private:
     // series
     QDoubleSpinBox* m_everyN = nullptr;
     QSpinBox* m_forN = nullptr;
-    QPushButton* m_kineticsBtn = nullptr;
+    QLabel* m_seriesWarn = nullptr;   // the interval is shorter than a point takes
+    void restoreSeriesForm();
     QComboBox *m_everyUnit = nullptr, *m_forUnit = nullptr;
-    QRadioButton *m_whatScan = nullptr, *m_whatWl = nullptr, *m_whenNow = nullptr, *m_whenAt = nullptr;
+    QRadioButton *m_whatScan = nullptr, *m_whatWl = nullptr;
+    QCheckBox* m_whenAt = nullptr;   // a delayed start; unticked: Start series starts it
     QLineEdit* m_wavelengths = nullptr;
     QTimeEdit* m_atTime = nullptr;
     QLabel* m_seriesSummary = nullptr;
@@ -254,17 +259,25 @@ private:
     QString m_samplesKey;
     QLayout *m_rangeRow = nullptr, *m_presetRow = nullptr;
     QLabel *m_swValue = nullptr, *m_swInfo = nullptr;
-    QDialog *m_seriesDlg = nullptr, *m_calDlg = nullptr;
-    QPushButton* m_seriesSetup = nullptr;
-    QLabel *m_calSummary = nullptr, *m_seriesDlgSummary = nullptr;
+    QLineEdit* m_calPlan = nullptr;   // the standards' concentrations, planned
     QWidget* m_wheelBox = nullptr;
     void updateSeriesSummary();
+    void updateWheel();
+    QWidget *m_wlForm = nullptr, *m_calNmRow = nullptr;   // the wavelength rows of the spectral settings (right)
+    QWidget *m_calResults = nullptr, *m_seriesResults = nullptr, *m_swResults = nullptr;   // under the plot
+    class QFormLayout* m_seriesProg = nullptr;
+    QLabel *m_spPoints = nullptr, *m_spNext = nullptr, *m_spEnds = nullptr, *m_spFile = nullptr;
+    QLabel* m_modeHead = nullptr;               // the mode's name over its settings (right panel)
+    class QVBoxLayout* m_modePanelLayout = nullptr;
     QLabel *m_seriesStatus = nullptr, *m_seriesTiming = nullptr, *m_seriesLegend = nullptr;
     SeriesPlot* m_seriesPlot = nullptr;
     int m_seriesShownPoints = -1;
 
     // queue
     QTableWidget* m_queue = nullptr;
+    QLabel* m_queueHint = nullptr;
+    QPushButton *m_whatSpec = nullptr, *m_whatOneWl = nullptr;   // right panel: Spectrum / Single wavelength
+    bool m_readWl = false;
     bool m_queueSync = false;
 
     // today

@@ -133,6 +133,7 @@ private:
     bool m_needsInit = false, m_initRunning = false;
     bool m_scanArmed = false;   // the instrument refused RUN (ERROR 140): Stop clears it
     QStringList m_initSteps;
+    QString m_connectStep;   // what connect is doing now (empty when not connecting)
     qint64 m_initStartMs = 0, m_initLastStepMs = 0;
     qint64 m_jobStartMs = 0;
     ScanParams m_params;

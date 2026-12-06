@@ -193,6 +193,7 @@ QJsonObject Session::state() const {
     o["job"] = m_job;
     o["progress"] = QJsonObject{{"done", m_done}, {"total", m_total}};
     o["scan_armed"] = m_scanArmed;
+    if (!m_connectStep.isEmpty()) o["connect_step"] = m_connectStep;   // what connect is doing now
     {
         QJsonObject in{{"needed", m_needsInit}, {"running", m_initRunning}, {"steps", QJsonArray::fromStringList(m_initSteps)}};
         if (m_initStartMs) {
@@ -554,10 +555,18 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             }
             setProgress(step, total, {});
         });
+        driver->setConnectStep([this](const QString& text) {
+            QMutexLocker l(&m_mutex);
+            if (m_job == "connect") m_connectStep = text;
+        });
+        driver->setCancel(&m_stop);
         std::unique_ptr<Transport> io;
+        Simulator* simulator = nullptr;
         if (sim) {
             auto s = makeSimulator(kind);
-            s->setTimeScale(scale);
+            // connecting runs fast (the setup's waits are not worth watching); measurements keep the chosen scale
+            s->setTimeScale(std::min(scale, 0.02));
+            simulator = s.get();
             if (simCold) s->setOption("cold", true, e);   // simulate a photometer that is not initialised
             io = std::make_unique<SimTransport>(std::move(s), dryRun);
         } else {
@@ -568,7 +577,13 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         driver->setTransport(io.get());
         QJsonObject id;
         m_log.note("connecting: " + driver->displayName() + " on " + io->describe());
-        if (!driver->connectInstrument(&id, e)) {
+        const bool connected = driver->connectInstrument(&id, e);
+        {
+            QMutexLocker l(&m_mutex);
+            m_connectStep.clear();
+        }
+        if (simulator) simulator->setTimeScale(scale);
+        if (!connected) {
             if (!io->fault().isEmpty()) *e = io->fault();
             io->close();
             return false;

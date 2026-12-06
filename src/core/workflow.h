@@ -237,6 +237,7 @@ private:
     bool writeSamplesCsv(const QString& path, QString* error) const;
     void concentrationFor(SampleRow* row) const;
     QJsonObject cmdSeriesStop();
+    QJsonObject cmdSeriesChange(const QJsonObject& r);
     QJsonObject cmdQueueSet(const QJsonObject& r);
     QJsonObject cmdQueueRun(const QJsonObject& r);
     QJsonObject cmdPreset(const QJsonObject& r);
@@ -337,6 +338,7 @@ private:
     Calibration m_cal;
     QVector<QueueItem> m_queue;
     bool m_queueRunning = false;
+    QVector<double> m_queueNms;   // queue_run nm=: readings at these wavelengths instead of scans
     int m_queueIndex = -1;
 };
 
