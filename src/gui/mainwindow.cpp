@@ -709,6 +709,7 @@ QWidget* MainWindow::buildRun() {
         run({{"cmd", "stop"}});
     });
     auto* clear = new QPushButton("Clear");
+    m_clearBtn = clear;
     clear->setObjectName("clear");
     clear->setCursor(Qt::PointingHandCursor);
     clear->setToolTip("Empty the plot. Saved measurements are not touched.");
@@ -725,9 +726,11 @@ QWidget* MainWindow::buildRun() {
     });
     auto* mrow = new QHBoxLayout;
     mrow->setSpacing(8);
-    mrow->addWidget(m_measure, 2);
-    mrow->addWidget(clear, 1);
-    mrow->addWidget(m_stop, 1);
+    mrow->addWidget(m_measure, 1);
+    clear->setFixedWidth(78);
+    m_stop->setFixedWidth(78);
+    mrow->addWidget(clear);
+    mrow->addWidget(m_stop);
     v->addLayout(mrow);
 
 
@@ -834,7 +837,8 @@ QWidget* MainWindow::buildMain() {
         updateView();
     });
     tr->addWidget(m_viewTabs);
-    m_pickHint = label("Click a wavelength on the spectra to follow it over time", "muted");
+    m_pickHint = label("", "muted");   // (a click on the spectra adds a wavelength tab)
+    m_pickHint->setVisible(false);
     tr->addWidget(m_pickHint);
     tr->addStretch(1);
     m_calTabs = new QTabBar;
@@ -879,7 +883,7 @@ QWidget* MainWindow::buildMain() {
     m_timeTitle->setTextFormat(Qt::RichText);
     th->addWidget(m_timeTitle);
     th->addStretch(1);
-    auto* save = ghost("Save as CSV");
+    auto* save = ghost("Export CSV");
     save->setToolTip("Save the absorbance against time shown here as a CSV file");
     connect(save, &QPushButton::clicked, this, &MainWindow::saveTimeCsv);
     th->addWidget(save);
@@ -1322,7 +1326,9 @@ void MainWindow::refreshSamples(bool force) {
     if (conc) head << "c (" + m_wf->concUnit() + ")" << "± SE";
     m_samplesTable->setColumnCount(head.size());
     m_samplesTable->setHorizontalHeaderLabels(head);
+    const bool grew = m_samplesTable->rowCount() < rows.size();
     m_samplesTable->setRowCount(rows.size());
+    if (grew) QTimer::singleShot(0, m_samplesTable, [t = m_samplesTable] { t->scrollToBottom(); });
     QStringList names;
     QVector<double> a, sd;
     auto fx = [](double v, int d) { return std::isfinite(v) ? QString::number(v, 'f', d) : QStringLiteral("–"); };
@@ -1642,6 +1648,9 @@ QWidget* MainWindow::buildCalibPage() {
     add->addWidget(m_calConcUnit);
     add->addWidget(measStd);
     v->addLayout(add);
+    // one Measure (right): it measures the next concentration of the list, then unknowns; the row stays as its holder
+    for (QWidget* w : {static_cast<QWidget*>(m_calConc), static_cast<QWidget*>(m_calConcUnit), static_cast<QWidget*>(measStd)})
+        w->setVisible(false);
     m_calStd = table({"Conc.", "A", "Use"});
     connect(m_calStd, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* it) {
         if (m_calSync || it->column() != 2) return;
@@ -1777,8 +1786,11 @@ void MainWindow::refreshCalib() {
             t += QStringLiteral("<br><span style='color:%1'>R² below 0.99: check the standards</span>").arg(th.accentHover.name());
         m_calFit->setText(t.replace("<br>", "  ·  "));   // one or two lines under the plot
     } else {
-        m_calFit->setText(hasStd ? QStringLiteral("One more standard is needed for a line.")
-                                 : QStringLiteral("No standards yet."));
+        m_calFit->setText(hasStd ? QStringLiteral("Measure one more standard.") : QString());
+    }
+    if (!m_calConc->text().trimmed().isEmpty()) {   // what Measure takes next
+        const QString n = QStringLiteral("Next standard: %1 %2").arg(m_calConc->text().trimmed(), unit);
+        m_calFit->setText(m_calFit->text().isEmpty() || m_calFit->text().startsWith("Measure one") ? n : m_calFit->text() + "  ·  " + n);
     }
     m_calPlot->setData(sp, up, fit["slope"].toDouble(NAN), fit["intercept"].toDouble(0), fit["ok"].toBool(), unit,
                        c["nm"].toDouble(NAN));
@@ -1813,8 +1825,7 @@ QWidget* MainWindow::buildQueuePage() {
     m_queue->setMinimumHeight(84);
     m_queue->setMaximumHeight(170);   // about four names; more scroll in the list
     v->addWidget(m_queue);
-    m_queueHint = label("No samples in the queue. Paste a list of names (one per line) or add them one by one; "
-                        "Run queue measures them in order.", "muted");
+    m_queueHint = label("Add or paste sample names.", "muted");
     m_queueHint->setWordWrap(true);
     v->addWidget(m_queueHint);
     auto* row = new QGridLayout;
@@ -1832,6 +1843,7 @@ QWidget* MainWindow::buildQueuePage() {
         m_queue->editItem(m_queue->item(m_queue->rowCount() - 1, 1));
     });
     auto* remove = ghost("Remove");
+    m_queueRemove = remove;
     connect(remove, &QPushButton::clicked, this, [this] {
         const int r = m_queue->currentRow();
         if (r < 0) return;
@@ -1841,6 +1853,7 @@ QWidget* MainWindow::buildQueuePage() {
         run({{"cmd", "queue_set"}, {"names", names}});
     });
     auto* clearQ = ghost("Clear list");
+    m_queueClear = clearQ;
     connect(clearQ, &QPushButton::clicked, this, [this] { run({{"cmd", "queue_set"}, {"names", QJsonArray()}, {"fresh", true}}); });
     row->addWidget(paste, 0, 0);
     row->addWidget(add, 0, 1);
@@ -2115,8 +2128,8 @@ void MainWindow::updateView() {
     const bool series = isSeriesMode(), scan = series && seriesIsScan(), calib = m_mode == 3;
     const bool samples = m_mode == kModeSingleWl;
     m_samplesBox->setVisible(samples);
-    m_unitA->setVisible(!samples);
-    m_unitT->setVisible(!samples);
+    m_unitA->setVisible(false);   // A or %T is chosen once, with Ordinate (right panel)
+    m_unitT->setVisible(false);
     if (m_styleBar) {   // the plot style: Spectrum and Series spectra; the other views draw one spectrum over another
         const bool styled = m_mode == 0 || scan;
         m_styleBar->setVisible(styled);
@@ -2134,7 +2147,7 @@ void MainWindow::updateView() {
     m_viewTabs->setVisible(scan);
     m_calTabs->setVisible(calib);
     m_splitBtn->setVisible((scan && !m_picks.isEmpty()) || calib);
-    m_pickHint->setVisible(scan && m_picks.isEmpty());
+    m_pickHint->setVisible(false);
     m_plot->setPicking(scan);
     m_calPlot->setVisible(calib && (m_splitBtn->isChecked() || m_calTabs->currentIndex() == 0));
     if (calib) {
@@ -2424,7 +2437,9 @@ void MainWindow::onBigButton() {
         run({{"cmd", "measure"}, {"prompt", true}});
     } else if (m_mode == 3) {
         m_wf->setSampleName(m_sample->text());
-        run({{"cmd", "calib_unknown"}, {"prompt", true}});
+        const QString next = m_calConc->text().trimmed();
+        if (!next.isEmpty()) run({{"cmd", "calib_standard"}, {"conc", next}, {"prompt", true}});
+        else run({{"cmd", "calib_unknown"}, {"prompt", true}});
     } else if (m_mode == kModeSingleWl) {
         m_wf->settings().setValue("gui/single_nm", m_swNm->value());
         m_wf->settings().setValue("gui/single_s", m_swSeconds->value());
@@ -2549,6 +2564,9 @@ void MainWindow::refresh() {
         const QString what = wf["procedure"].toString(st["job"].toString());
         state = what.isEmpty() ? QStringLiteral("busy") : doing.value(what, what) + "…";
     }
+    else if (m_wf->series().running) state = "series running";
+    else if (m_wf->series().waitingToStart) state = "series waiting";
+    else if (m_wf->queueRunning()) state = "queue running";
     else if (warm == "warming up") state = "warming up";
     else if (warm == "not ready") state = "not ready";
     else state = "ready";
@@ -2665,8 +2683,19 @@ void MainWindow::refresh() {
     } else if (m_mode == 2) {
         big = m_wf->queueRunning() ? "Next  (Enter)" : "Run queue";
         if (m_wf->queueRunning()) enable = prompt && !busy;
+        else if (m_wf->queue().isEmpty()) enable = false;
     } else if (m_mode == 3) {
-        m_measure->setToolTip("Measure an unknown: its concentration comes from the calibration line.");
+        const Workflow::Calibration& cal = m_wf->calibration();
+        const QString next = m_calConc->text().trimmed();
+        if (!next.isEmpty()) {
+            big = "Measure standard";
+            m_measure->setToolTip(QStringLiteral("Standard %1 %2").arg(next, cal.unit));
+        } else {
+            big = "Measure unknown";
+            m_measure->setToolTip("");
+            if (!cal.fit.ok) enable = false;   // no line yet: type the concentrations
+        }
+        if (!cal.scan && !std::isfinite(cal.nm)) enable = false;   // readings need the wavelength
     }
     if (prompt && !(isSeriesMode() && stop)) { big = "Continue"; enable = !busy; }
     if (busy && !stop) big = !connected ? QStringLiteral("Connecting…") : (m_mode == 0 || m_mode == 3 || m_mode == kModeSingleWl ? QStringLiteral("Measuring…") : big);
@@ -2684,7 +2713,7 @@ void MainWindow::refresh() {
         m_form->setRowVisible(m_rangeRow, !sw);
         m_form->setRowVisible(m_presetRow, !sw);
         m_form->setRowVisible(m_stepBox->parentWidget(), !sw);
-        m_form->setRowVisible(m_estimate, !sw);
+        m_form->setRowVisible(m_estimate, false);   // the scan time is in Speed
     }
     {
         const bool wl = m_mode == 2 ? m_readWl : readsOneWavelength();
@@ -2694,13 +2723,22 @@ void MainWindow::refresh() {
         m_whatSpec->setEnabled(!locked);
         m_whatOneWl->setEnabled(!locked);
     }
-    m_measure->setText("  " + big);
+    {   // a long label gets a smaller font and no symbol, so Clear and Stop keep their size and place
+        const bool lng = big.size() > 13;
+        if (m_measure->property("long").toBool() != lng) {
+            m_measure->setProperty("long", lng);
+            repolish(m_measure);
+        }
+        m_measure->setIconSize(lng ? QSize(0, 0) : QSize(20, 20));
+    }
+    m_measure->setText(big.size() > 13 ? big : "  " + big);
     m_measure->setEnabled(enable);
     if (m_samplesRepeat) {
         const bool row = m_samplesTable->currentRow() >= 0 && !m_wf->samples().isEmpty();
         m_samplesRepeat->setEnabled(row && connected && !busy);
         m_samplesDelete->setEnabled(row && !busy);
     }
+    m_clearBtn->setEnabled(!busy && !s.running && !s.waitingToStart && !m_wf->queueRunning());
     m_stop->setEnabled(connected && (busy || s.running || s.waitingToStart || st["scan_armed"].toBool()));
     m_stop->setToolTip(st["scan_armed"].toBool() ? "Clear the scan left on the instrument."
                                                  : "Stop the scan, reading or series that is running now.");
@@ -2887,6 +2925,8 @@ void MainWindow::refreshQueue() {
     if (m_queue->rowCount() != q.size()) m_queue->setRowCount(q.size());
     m_queue->setVisible(!q.isEmpty());
     m_queueHint->setVisible(q.isEmpty());
+    m_queueRemove->setEnabled(!q.isEmpty() && !m_wf->queueRunning());
+    m_queueClear->setEnabled(!q.isEmpty() && !m_wf->queueRunning());
     for (int i = 0; i < q.size(); ++i) {
         auto set = [&](int col, const QString& text, bool editable) {
             QTableWidgetItem* it = m_queue->item(i, col);
@@ -2966,6 +3006,7 @@ void MainWindow::refreshSeries(bool force) {
     {   // a running series: interval and stop after stay editable; when and what it measures do not
         const bool on = s.running || s.waitingToStart;
         if (on && !m_seriesSummary->isHidden()) updateSeriesSummary();
+        if (auto* fl = qobject_cast<QFormLayout*>(m_seriesForm->layout())) fl->setRowVisible(m_whenAt->parentWidget(), !on);
         m_whenAt->setEnabled(!on);
         m_atTime->setEnabled(!on && m_whenAt->isChecked());
         m_whatScan->setEnabled(!on);
@@ -3020,7 +3061,7 @@ void MainWindow::refreshSeries(bool force) {
         m_timeTitle->setText(m_picks.isEmpty() ? QString() : "A at " + m_timeLabels[which]);
         if (m_mode == 1 && m_session.state()["job"].toString() != "scan" && !m_seriesSpec.isEmpty()) {
             m_lastName->setText(m_timeName);
-            m_readout->setText(QStringLiteral("%1 spectra · latest %2").arg(m_seriesSpec.size())
+            m_readout->setText(QStringLiteral("%1 %2 · latest %3").arg(m_seriesSpec.size()).arg(m_seriesSpec.size() == 1 ? "spectrum" : "spectra")
                                    .arg(QFileInfo(data.value(m_seriesSpec.size() - 1).file).completeBaseName()));
         }
     } else {
