@@ -14,6 +14,7 @@
 #include "core/zipwriter.h"
 
 #include <QApplication>
+#include <QResizeEvent>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -480,17 +481,17 @@ QWidget* MainWindow::buildPanel() {
     auto* blankBox = new QWidget;
     auto* bv = new QVBoxLayout(blankBox);
     bv->setContentsMargins(0, 0, 0, 0);
-    bv->setSpacing(10);
-    bv->addWidget(section("Blank"));
-    auto* bz = new QHBoxLayout;
+    bv->setSpacing(6);
+    auto* bz = new QHBoxLayout;   // the heading and New blank on one line: the panel fits a 1280 x 800 Mac screen
     bz->setSpacing(8);
+    bz->addWidget(section("Blank"), 1);
     m_newBlank = ghost("New blank");
     m_newBlank->setToolTip("Measure a new blank (solvent only).");
     connect(m_newBlank, &QPushButton::clicked, this, [this] { run(blankRequest()); });
     m_autoZero = ghost("Auto zero");
     connect(m_autoZero, &QPushButton::clicked, this, [this] { run({{"cmd", "autozero"}}); });
-    bz->addWidget(m_newBlank, 1);
-    bz->addWidget(m_autoZero, 1);
+    bz->addWidget(m_newBlank);
+    bz->addWidget(m_autoZero);
     bv->addLayout(bz);
     bv->addWidget(m_blankLabel);
 
@@ -498,7 +499,7 @@ QWidget* MainWindow::buildPanel() {
     m_scanBox = new QWidget;
     auto* sv = new QVBoxLayout(m_scanBox);
     sv->setContentsMargins(0, 0, 0, 0);
-    sv->setSpacing(10);
+    sv->setSpacing(8);
     auto* scanHead = section("Scan settings");
     m_scanHead = scanHead;
     {   // what Measure, a series, the queue and calibration measure: a spectrum or a reading at one wavelength
@@ -592,8 +593,20 @@ QWidget* MainWindow::buildPanel() {
         l->addWidget(b, 1);
         return w;
     };
-    form->addRow(label("Step", "muted"), pair(m_stepBox, m_step));
-    form->addRow(label("Slit", "muted"), pair(m_slitBox, m_slit));
+    {   // step and slit on one line (one of each pair shows); a reading at one wavelength shows the slit only
+        auto* w = new QWidget;
+        auto* l = new QHBoxLayout(w);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(6);
+        m_stepPair = pair(m_stepBox, m_step);
+        m_slitTag = label("Slit", "muted");
+        l->addWidget(m_stepPair, 1);
+        l->addWidget(m_slitTag);
+        l->addWidget(pair(m_slitBox, m_slit), 1);
+        m_stepSlitLabel = label("Step", "muted");
+        form->addRow(m_stepSlitLabel, w);
+        m_stepSlitRow = w;
+    }
     form->addRow(label("Speed", "muted"), m_speed);
     m_avgBox = new QComboBox;
     m_avgBox->addItem("Fast (0.04 s per point)", 0.04);
@@ -646,7 +659,6 @@ QWidget* MainWindow::buildPanel() {
     m_form = form;
     sv->addLayout(form);
     v->addWidget(m_scanBox);
-    v->addSpacing(6);
     v->addWidget(blankBox);
     for (QWidget* f : m_scanBox->findChildren<QWidget*>())
         if (qobject_cast<QAbstractSpinBox*>(f) || qobject_cast<QComboBox*>(f) || qobject_cast<QLineEdit*>(f))
@@ -2520,6 +2532,12 @@ void MainWindow::pasteQueue() {
     refreshQueue();
 }
 
+// A low window (a 1280 x 800 Mac screen): the activity shows two lines instead of three, so the right panel fits.
+void MainWindow::resizeEvent(QResizeEvent* e) {
+    QMainWindow::resizeEvent(e);
+    m_activity->setFixedHeight((height() < 760 ? 2 : 3) * m_activity->fontMetrics().lineSpacing() + 14);
+}
+
 void MainWindow::closeEvent(QCloseEvent* e) {
     if (m_wf->series().running &&
         QMessageBox::question(this, "Quit", "Quit? The time series stops; the points so far are saved.") != QMessageBox::Yes) {
@@ -2619,31 +2637,43 @@ void MainWindow::refresh() {
                                                           : w["detail"].toString()) +
                         (d2off ? QStringLiteral("\nThe UV lamp is off: little light in the UV.") : QString()) +
                         QStringLiteral("\nClick to switch a lamp."));
+    // the blank (guideline 11c): when and at what it was measured, and plainly whether it still fits the settings
     const QJsonObject b = wf["blank"].toObject();
     QString bt;
     if (b["valid"].toBool()) {
-        bt = esc(b["name"].toString()) + ", " + ago(QDateTime::fromString(b["time"].toString(), Qt::ISODate), now);
-        bool needed = b["needed"].toBool();
+        bt = QStringLiteral("<b style='color:%1'>%2</b>, %3")
+                 .arg(th.text.name(), esc(b["name"].toString()), ago(QDateTime::fromString(b["time"].toString(), Qt::ISODate), now));
         const QJsonArray at = b["at_nm"].toArray();
-        if (!at.isEmpty()) {   // read at its wavelength(s) only
-            QStringList w;
-            bool here = false;
-            for (const QJsonValue& x : at) {
-                w << QString::number(x.toDouble(), 'g', 6);
-                here = here || std::abs(x.toDouble() - m_swNm->value()) < 0.01;
-            }
-            bt += ", at " + w.join(", ") + " nm";
-            if (m_mode == kModeSingleWl) needed = !here;
-            else if (m_mode == 1 && m_whatWl->isChecked()) needed = false;
-        }
-        if (needed) bt += QStringLiteral(" <span style='color:%1'>· new one needed</span>").arg(th.accentHover.name());
+        const QJsonObject bp = b["params"].toObject();
+        QStringList nms, more;   // the range (or wavelengths) on the line, the rest in the tooltip
+        for (const QJsonValue& x : at) nms << QString::number(x.toDouble(), 'g', 6);
+        const QString range = !nms.isEmpty() ? nms.join(", ")
+                                             : QStringLiteral("%1–%2").arg(bp["start"].toDouble(), 0, 'g', 6).arg(bp["end"].toDouble(), 0, 'g', 6);
+        if (bp["slit"].isDouble()) more << QStringLiteral("slit %1 nm").arg(bp["slit"].toDouble(), 0, 'g', 4);
+        if (nms.isEmpty() && bp["step"].isDouble()) more << QStringLiteral("step %1 nm").arg(bp["step"].toDouble(), 0, 'g', 4);
+        if (bp["speed"].isString()) more << bp["speed"].toString();
+        bt += ", at " + esc(range) + " nm";
+        // readings use the blank at their wavelength(s); scans need the same scan settings
+        QString reason = b["reason"].toString();
+        if (m_mode == kModeSingleWl || (m_mode == 2 && m_readWl)) reason = m_wf->readBlankReason({m_swNm->value()});
+        else if (m_mode == 1 && m_whatWl->isChecked()) reason = m_wf->series().running ? QString() : [&] {
+                QVector<double> nms;
+                return parseWavelengths(m_wavelengths->text(), &nms) ? m_wf->readBlankReason(nms) : QString();
+            }();
+        else if (m_mode == 3 && !m_wf->calibration().scan && std::isfinite(m_wf->calibration().nm))
+            reason = m_wf->readBlankReason({m_wf->calibration().nm});
+        if (!reason.isEmpty())
+            bt += QStringLiteral("<br><span style='color:%1'>Does not fit: %2</span>")
+                      .arg(th.accentHover.name(), esc(reason));
+        const QString detail = "Measured at " + range + " nm" + (more.isEmpty() ? QString() : ", " + more.join(", ")) + ".\n";
+        m_blankLabel->setToolTip(detail + (reason.isEmpty() ? "Fits the settings. Reused until the scan settings change or it is older than " +
+                                                        QString::number(b["max_age_min"].toInt()) + " min."
+                                                  : "A new blank is needed: " + reason + "."));
     } else {
-        bt = "none yet";
+        bt = QStringLiteral("<b style='color:%1'>None yet</b>").arg(th.text.name());
+        m_blankLabel->setToolTip("Measure a blank (solvent only) before the samples.");
     }
-    m_blankLabel->setText(QStringLiteral("Current: <b style='color:%1'>%2</b>").arg(th.text.name(), bt));
-    m_blankLabel->setToolTip(b["needed"].toBool() ? "A new blank is needed: " + b["reason"].toString()
-                                                  : "The blank is reused until the scan settings change or it is older than " +
-                                                        QString::number(b["max_age_min"].toInt()) + " min");
+    m_blankLabel->setText(bt);
     const QString folder = wf["folder"].toString();
     const QString root = wf["data_root"].toString();
     QString rel = folder;
@@ -2717,7 +2747,9 @@ void MainWindow::refresh() {
         const bool sw = readsOneWavelength();
         m_form->setRowVisible(m_rangeRow, !sw);
         m_form->setRowVisible(m_presetRow, !sw);
-        m_form->setRowVisible(m_stepBox->parentWidget(), !sw);
+        m_stepPair->setVisible(!sw);
+        m_slitTag->setVisible(!sw);
+        m_stepSlitLabel->setText(sw ? "Slit" : "Step");
         m_form->setRowVisible(m_estimate, false);   // the scan time is in Speed
     }
     {
