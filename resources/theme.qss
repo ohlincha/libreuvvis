@@ -43,6 +43,7 @@ QPushButton#measure:hover { background: {{accentHover}}; color: {{onAccent}}; }
 QPushButton#measure:pressed { background: {{accent}}; }
 QPushButton#measure:disabled { background: {{border2}}; color: {{muted}}; }
 QPushButton#measure[stop="true"] { background: {{panel2}}; color: {{accentHover}}; border: 2px solid {{accent}}; }
+QPushButton#measure[long="true"] { font-size: 16px; }
 
 QPushButton[chip="true"] { min-height: 38px; max-height: 38px; padding: 0 16px; border-radius: 19px;
                            background: {{panel2}}; border: 1px solid {{border2}}; color: {{text}}; }
@@ -50,6 +51,7 @@ QPushButton[chip="true"]:hover { border-color: {{accent}}; }
 QPushButton[chip="true"]:checked { background: {{accentSoft}}; border: 1px solid {{accent}}; color: {{accentHover}};
                                    font-weight: 600; }
 QPushButton[chip="true"]:disabled { color: {{faint}}; border: 1px solid {{border}}; background: transparent; }
+QPushButton[chip="true"]:checked:disabled { color: {{muted}}; border: 1px solid {{border2}}; background: {{panel2}}; }
 QPushButton[unrecorded="true"]:disabled { border: 1px dashed {{border2}}; }
 
 QPushButton[ghost="true"] { background: transparent; }

@@ -276,6 +276,7 @@ private:
     // queue
     QTableWidget* m_queue = nullptr;
     QLabel* m_queueHint = nullptr;
+    QPushButton *m_queueRemove = nullptr, *m_queueClear = nullptr, *m_clearBtn = nullptr;
     QPushButton *m_whatSpec = nullptr, *m_whatOneWl = nullptr;   // right panel: Spectrum / Single wavelength
     bool m_readWl = false;
     bool m_queueSync = false;
