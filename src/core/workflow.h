@@ -157,6 +157,12 @@ public:
     QJsonObject pendingInstrumentSettings() const { return m_pendingInst; }
     // A signed-in user: the operator name in the files, and the user's own folder (<root>/<folder>/<date>)
     void setUser(const QString& name, const QString& folder) {
+        if (folder != m_userFolder) {   // another user: the open table and calibration file are not theirs
+            m_samples.clear();
+            m_samplesFile.clear();
+            m_cal = Calibration{};
+            m_userFolder = folder;
+        }
         m_store.setFolderName(name, folder);
         m_settings.setCurrentOperator(name);
         emit changed();
@@ -305,6 +311,7 @@ private:
     WorkflowSettings m_settings;
     DataStore m_store;
     QJsonObject m_pendingInst;   // instrument settings of a loaded method, not sent yet
+    QString m_pendingInstKind;                       // the instrument m_pendingInst is for
     QJsonObject m_method;        // the method loaded: name, path, shared, settings
     std::function<QDateTime()> m_clock;
     QTimer* m_timer = nullptr;
@@ -336,6 +343,7 @@ private:
     Series m_series;
     QVector<SampleRow> m_samples;
     QString m_samplesFile;
+    QString m_userFolder;                             // setUser(): whose table and calibration these are
     Calibration m_cal;
     QVector<QueueItem> m_queue;
     bool m_queueRunning = false;

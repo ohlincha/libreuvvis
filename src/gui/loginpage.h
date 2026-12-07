@@ -16,13 +16,13 @@ public:
     explicit LoginPage(QWidget* parent = nullptr);
     void reload(const QString& dataRoot, const QString& instrument);   // the list, the last user and their notes
     bool eventFilter(QObject* o, QEvent* e) override;
+    void start();                                      // sign in the selected user (Start, or Enter)
 
 signals:
     void signIn(const uvvis::User& user);
 
 private:
     void filter();
-    void start();
     void newUser();
     QString m_root;
     uvvis::UserStore m_store{QString()};

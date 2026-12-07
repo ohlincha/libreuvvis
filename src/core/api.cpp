@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <utility>
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -33,8 +34,9 @@ ApiServer::ApiServer(Session* session, QObject* parent) : QObject(parent), m_ses
                 QJsonObject o = waitResult();
                 o["ok"] = false;
                 o["error"] = "still busy (wait timed out)";
-                reply(m_waiters[i].socket, o);
-                m_waiters.removeAt(i);
+                const Waiter w = m_waiters.takeAt(i);   // before reply(): a disconnect there edits m_waiters
+                reply(w.socket, o);
+                if (i > m_waiters.size()) i = m_waiters.size();
             }
     });
     t->start(500);
@@ -87,8 +89,8 @@ QJsonObject ApiServer::waitResult() const {
 
 void ApiServer::onJobFinished() {
     const QJsonObject o = waitResult();
-    for (const Waiter& w : m_waiters) reply(w.socket, o);
-    m_waiters.clear();
+    const auto waiters = std::exchange(m_waiters, {});   // reply() may edit m_waiters (a disconnect)
+    for (const Waiter& w : waiters) reply(w.socket, o);
 }
 
 void ApiServer::onReadyRead(QLocalSocket* s) {

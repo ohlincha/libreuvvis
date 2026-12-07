@@ -307,7 +307,35 @@ private slots:
         r = rig.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 700}, {"end", 300}});
         QVERIFY(r["ok"].toBool());
         QCOMPARE(r["preset"].toString(), QStringLiteral("custom"));
+        Rig lambda("lambda750");                       // the ordinate goes through a custom preset too
+        r = lambda.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 700}, {"end", 300}, {"ordinate", "%T"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(lambda.session.params().ordinate, QStringLiteral("%T"));
     }
+
+    void strictBooleans() {
+        // 1 or "true" must not be read as false: a lamp switched off, or a real port instead of a dry run
+        Rig rig("uv2101pc");
+        QJsonObject r = rig.h({{"cmd", "lamp"}, {"name", "d2_lamp"}, {"on", 1}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY(r["error"].toString().contains("on=true|false"));
+        rig.h({{"cmd", "disconnect"}});
+        r = rig.h({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "/dev/ttyS0"}, {"dry_run", "true"}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY(r["error"].toString().contains("dry_run"));
+    }
+
+    void methodFromOtherInstrument() {
+        // a method saved on the Lambda 750 does not send its instrument settings to the UV-2101PC
+        Rig rig("uv2101pc");
+        QString e;
+        QVERIFY(rig.wf->applyMethodSettings(
+            {{"instrument", "lambda750"}, {"instrument_settings", QJsonObject{{"detector_change_nm", 790.0}}}}, &e));
+        QVERIFY(!rig.wf->pendingInstrumentSettings().contains("detector_change_nm"));
+        QVERIFY(!rig.session.state()["instrument_settings"].toObject().contains("detector_change_nm") ||
+                rig.session.state()["instrument_settings"].toObject()["detector_change_nm"].toDouble() != 790.0);
+    }
+
 
     // ---------------------------------------------------------------- calibration
     void lineFit() {

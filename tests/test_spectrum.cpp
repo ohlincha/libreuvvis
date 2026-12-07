@@ -134,6 +134,11 @@ private slots:
         Spectrum t;
         QVERIFY(s.convertedTo(kPercentT, &t));
         QVERIFY(QString::fromUtf8(toJcamp(t)).contains("##YUNITS=TRANSMITTANCE"));
+        s.meta["zeroed"] = true;                       // booleans as true/false, not 0
+        s.meta["nothing"] = QJsonValue();
+        const QString b = QString::fromUtf8(toJcamp(s));
+        QVERIFY(b.contains("##$ZEROED=true"));
+        QVERIFY(!b.contains("##$NOTHING"));
     }
 
     void ordinates() {
