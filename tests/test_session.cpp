@@ -2,6 +2,7 @@
 // its own, safety (nothing sent without approval; dry run), and (Linux/macOS) a real serial port on a pseudo-terminal.
 #include "core/api.h"
 #include "core/session.h"
+#include "core/lambda.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -186,6 +187,10 @@ private slots:
         QCOMPARE(s.state()["identity"].toObject()["module"].toString(), QStringLiteral("2d"));
         QCOMPARE(s.state()["identity"].toObject()["accessories"].toString(),
                  QStringLiteral("RBeamAtt,SBeamAtt,uv/vis/nir detector"));
+        QCOMPARE(s.state()["identity"].toObject()["d2_hours"].toDouble(), 2704.1);   // lamp hours, read only
+        QCOMPARE(s.state()["identity"].toObject()["wi_hours"].toDouble(), 4111.1);
+        QVERIFY(lambda::checkLine("SERV:UVLA:LIFET?", nullptr) && lambda::checkLine("REG:FILT:DEP:WAV? STA", nullptr));
+        QVERIFY(!lambda::checkLine("SERV:IICB:READ?", nullptr));
         s.handle({{"cmd", "disconnect"}});
         QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}, {"sim_module", "sphere"}})["ok"].toBool());
         QVERIFY(waitJob(s));

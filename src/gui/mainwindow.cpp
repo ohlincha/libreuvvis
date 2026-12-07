@@ -1140,6 +1140,19 @@ QWidget* MainWindow::buildModePanel() {
 }
 
 // The colour wheel: for spectra (Spectrum and Queue), when the panel is tall enough for it.
+// Lamp hours as the instrument counts them (Lambda 750), with a plain verdict for the UV lamp: deuterium lamps
+// usually last about 2000 h; past that a noisy or weak UV signal points to the lamp.
+static QString lampHoursText(const QJsonObject& idn) {
+    if (!idn.contains("d2_hours") && !idn.contains("wi_hours")) return {};
+    QStringList parts;
+    if (idn.contains("d2_hours")) parts << QStringLiteral("UV %1 h").arg(qRound(idn["d2_hours"].toDouble()));
+    if (idn.contains("wi_hours")) parts << QStringLiteral("visible %1 h").arg(qRound(idn["wi_hours"].toDouble()));
+    QString t = QStringLiteral("\nLamp hours: ") + parts.join(QStringLiteral(", ")) + QLatin1Char('.');
+    if (idn["d2_hours"].toDouble() > 2000)
+        t += QStringLiteral("\nThe UV lamp is past the usual 2000 h: if the UV signal is noisy or weak, it is due for replacement.");
+    return t;
+}
+
 void MainWindow::updateWheel() {   // the colour of the spectrum shown: Spectrum only
     if (m_wheelBox) m_wheelBox->setVisible(m_mode == 0);
 }
@@ -2785,7 +2798,7 @@ void MainWindow::refresh() {
     m_lamps->setToolTip((w["detail"].toString().isEmpty() ? QStringLiteral("Visible = tungsten lamp, UV = deuterium lamp.")
                                                           : w["detail"].toString()) +
                         (d2off ? QStringLiteral("\nThe UV lamp is off: little light in the UV.") : QString()) +
-                        QStringLiteral("\nClick to switch a lamp."));
+                        lampHoursText(idn) + QStringLiteral("\nClick to switch a lamp."));
     // the blank (guideline 11c): when and at what it was measured, and plainly whether it still fits the settings
     const QJsonObject b = wf["blank"].toObject();
     QString bt;
