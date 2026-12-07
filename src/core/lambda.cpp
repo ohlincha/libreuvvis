@@ -75,6 +75,9 @@ bool checkLine(const QByteArray& line, QString* why) {
         "SYST:STOP", "SYST:STAT?", "SYST:ID?", "SYST:VERS?", "SERV:INST:SERN?", "DIAG:ACC:NAM?",
         "DIAG:MONO:POS?", "DIAG:SLIT:POS?", "DIAG:CBM:POS?", "DIAG:SAMP:POS?", "DIAG:IDLE:DATA?",
         "REG:UVLA:STAT? STA", "REG:VISLA:STAT? STA",   // lamp state, read only (the vendor program at connect)
+        // read only, seen from the vendor program (2026-12-07); allowed by the user 2026-12-07: lamp hours, filter state
+        "SERV:UVLA:LIFET?", "SERV:VISLA:LIFET?", "REG:FILT:MOD? STA", "REG:FILT:POS? STA", "REG:FILT:DEP:NUM? STA",
+        "REG:FILT:DEP:WAV? STA", "REG:FILT:DEP:POS? STA",
         "DIAG:0TCAL?", "DIAG:SLITCAL?", "DIAG:UVVISCAL?", "DIAG:NIRCAL?",
         "REG:SCAN:MODE MONO", "REG:SCAN:EN", "REG:SCAN:RUN", "REG:SCAN:DATA?", "REG:MONO:EN",
         "REG:0TCAL:MOD MEASURE", "REG:0TCAL:EN", "REG:0TCAL:SAVE",
@@ -604,6 +607,17 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
         if (ask(q, &a, 3000, &e)) {
             const QByteArray v = a.trimmed().toLower();
             if (v == "on" || v == "off") (*id)[key] = QString::fromLatin1(v);
+        }
+    }
+    // the lamps' hours (read only; a missing answer leaves them out)
+    for (const auto& [q, key] : {std::pair<const char*, const char*>{"SERV:UVLA:LIFET?", "d2_hours"},
+                                 std::pair<const char*, const char*>{"SERV:VISLA:LIFET?", "wi_hours"}}) {
+        QByteArray a;
+        QString e;
+        bool ok = false;
+        if (ask(q, &a, 3000, &e)) {
+            const double h = a.trimmed().toDouble(&ok);
+            if (ok && h >= 0) (*id)[key] = h;
         }
     }
     return true;

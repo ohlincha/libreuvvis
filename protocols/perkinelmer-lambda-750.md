@@ -368,7 +368,8 @@ All captures from 2026-11-29 to 2026-12-03 were made with the 60 mm sphere fitte
   beryllium; MSLambdaServer.exe on COM1, 9600 8N1, XON/XOFF; attached after the connect). Checked line by line
   against LibreUVVis's allow-list: every measurement command passes. Refused, as intended: the clock
   (`SYST:TIME:*`, `SYST:DATE:*`), raw I2C (`SERV:IICB:*`) and `REG:VISLA:EN`. Not on the list but read-only:
-  `SERV:UVLA:LIFET?`, `SERV:VISLA:LIFET?`, `REG:FILT:*? STA`; and `REG:MONO:IN` (meaning not known).
+  `SERV:UVLA:LIFET?`, `SERV:VISLA:LIFET?`, `REG:FILT:*? STA` (allowed since 0.7.9; LibreUVVis reads the lamp
+  hours at connect); and `REG:MONO:IN` (meaning not known).
 - The accessories (variable-angle solid holder, thermostatted cell holder, fibre coupler, dip probe) are passive.
 
 ## Recording notes
