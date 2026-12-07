@@ -361,9 +361,14 @@ All captures from 2026-11-29 to 2026-12-03 were made with the 60 mm sphere fitte
   same as with the sphere: they come from the method, not the module.
 - UV WinLab connects only when a method is opened. Its first `REG:LAMP:EN` got `ERROR 111` ("Manual stop") and
   was simply sent again.
-- Seen for the first time: `DIAG:0TCAL?`, `DIAG:SLITCAL?`, `DIAG:UVVISCAL?`, `DIAG:NIRCAL?` (calibration records),
+- Also seen: `DIAG:0TCAL?`, `DIAG:SLITCAL?`, `DIAG:UVVISCAL?`, `DIAG:NIRCAL?` (calibration records),
   `REG:AVER:DEP` (0.2 s), `REG:FILT:DEP:*?` (a 10-point filter table), `SYST:TIME`/`SYST:DATE` (UV WinLab sets the
-  instrument's clock). Not yet in LibreUVVis's allow-list.
+  instrument's clock).
+- Tick recorded the same session on the PE PC (Windows 7; `~/work/instruments/20261207-133702-chem-b6-i64` on
+  beryllium; MSLambdaServer.exe on COM1, 9600 8N1, XON/XOFF; attached after the connect). Checked line by line
+  against LibreUVVis's allow-list: every measurement command passes. Refused, as intended: the clock
+  (`SYST:TIME:*`, `SYST:DATE:*`), raw I2C (`SERV:IICB:*`) and `REG:VISLA:EN`. Not on the list but read-only:
+  `SERV:UVLA:LIFET?`, `SERV:VISLA:LIFET?`, `REG:FILT:*? STA`; and `REG:MONO:IN` (meaning not known).
 - The accessories (variable-angle solid holder, thermostatted cell holder, fibre coupler, dip probe) are passive.
 
 ## Recording notes
