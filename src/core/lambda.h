@@ -94,7 +94,9 @@ public:
     // "armed": a scan left armed (as after a stop between EN and RUN); "stuck": SYST:STOP does not clear it either
     // "cold": just switched on: silent for 6 s, then Poweron, Slit calibration and 0T calibration (about 50 s at
     // time scale 1) before Ready, as in the recordings
+    // "module": "2d" (standard detector module) or "sphere" (60 mm integrating sphere): what DIAG:ACC:NAM? names
     bool setOption(const QString& key, const QJsonValue& value, QString* error) override;
+    QJsonValue option(const QString& key) const override;
 
 protected:
     void onBytes(const QByteArray& bytes) override;
@@ -113,6 +115,7 @@ private:
     int m_n = 0, m_delivered = 0;
     bool m_holdFirst = false;   // the first REG:SCAN:DATA? after RUN waits for the first point (Banshee: ~4.8 s)
     std::mt19937 m_rng{750};
+    QString m_module = "2d";   // "2d": the standard detector module (Banshee since 2026-12-07); "sphere": the 60 mm sphere
     QHash<QByteArray, QByteArray> m_staged;   // emulation: "REG:X:Y" -> last staged value
 };
 
