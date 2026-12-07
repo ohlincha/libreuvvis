@@ -60,7 +60,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | command | arguments | notes |
 |---|---|---|
 | `state` | | `connected`, `instrument`, `status` (phase, wavelength, live reading, age), `warm_up` (what the instrument reports), `busy`, `job`, `progress`, `last_job`/`last_ok`/`last_error`, `params`, `capabilities` (incl. `notes`: what is unknown), `log_file`, `workflow` |
-| `connect` | `instrument` (`lambda750`, `uv2101pc`), `port` (or `sim`), `dry_run`, `yes` | a job |
+| `connect` | `instrument` (`lambda750`, `uv2101pc`), `port` (or `sim`), `dry_run`, `yes`, Lambda simulator: `sim_module` (`2d` standard detector module, default; `sphere` 60 mm integrating sphere) | a job; `state.identity.module` = `2d`, `sphere` or empty |
 | `reset` | | clear a scan left on the instrument (Lambda: SYST:STOP until ERROR 110, as the vendor's Stop). `stop` while idle does the same when `state.scan_armed` |
 | `initialise` | | UV-2101PC only, and only when the operator asks: a connect that found the photometer not initialised fails with `not initialised: …` and `state.initialise.needed`; this connects again and runs the vendor's Photometer On (12-step self-test, about 4.5 min). Progress: `state.initialise` (`steps`, `left_s`). `sim_cold=true` on connect simulates it |
 | `disconnect` | | |
@@ -82,7 +82,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `log` | `tail` or `since`, `max` | `entries`: `seq`, `time`, `kind` (out, in, note, error), `hex`, `text` (control bytes as `<ENQ>`, `<ACK>`, `\n`) |
 | `log_file` | `path` | also append the log there (LibreTap session format) |
 | `plan` | `action` (connect, scan), `instrument` | what would be sent |
-| `sim` | `key` (`sample`, `time_scale`, `kinetics` (τ, s), `concentration`, `unplugged` (a pulled cable), `adapter_unplugged` (the USB adapter pulled out), UV-2101PC: `power_on`), `value` | simulator only |
+| `sim` | `key` (`sample`, `time_scale`, `kinetics` (τ, s), `concentration`, `unplugged` (a pulled cable), `adapter_unplugged` (the USB adapter pulled out), UV-2101PC: `power_on`, Lambda: `module` (read at the next connect)), `value` | simulator only |
 | `read_at` | `nm` (a number or a list), `blank`, `zero`, `for_s` | a job: go to each wavelength (not again if already there), read; result in `readings`. `blank=true`: keep the readings as the blank for A (Lambda: energy; UV-2101PC: `zero=true` auto zeroes first at one wavelength). `for_s`: repeated readings at one wavelength for that long |
 | `poll` | `interval_ms` | idle status polling (default 1500; 0 = off) |
 

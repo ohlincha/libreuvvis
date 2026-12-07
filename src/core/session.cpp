@@ -232,7 +232,8 @@ QJsonObject Session::commandHelp() {
         {"ports", "serial ports, plus sim:lambda750 and sim:uv2101pc"},
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
         {"connect", "instrument=lambda750|uv2101pc port=<name>|sim [dry_run=true] [yes=true]  (a job). A UV-2101PC "
-                    "that is not initialised stops the connect (initialise.needed in state) [sim_cold=true simulates that]"},
+                    "that is not initialised stops the connect (initialise.needed in state) [sim_cold=true simulates that]; "
+                    "Lambda simulator: [sim_module=2d|sphere] the detector module fitted (state.identity.module)"},
         {"reset", "clear a scan left on the instrument (Lambda: SYST:STOP; UV-2101PC: nothing "
                   "to send while idle). A job"},
         {"initialise", "UV-2101PC Photometer On (12-step self-test, about 4.5 min), only when the operator asks: "
@@ -259,7 +260,8 @@ QJsonObject Session::commandHelp() {
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
         {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},
         {"plan", "action=connect|scan [instrument=...]: what would be sent"},
-        {"sim", "key=sample|time_scale|unplugged|adapter_unplugged value=...: simulator controls (simulated connections only)"},
+        {"sim", "key=sample|time_scale|unplugged|adapter_unplugged|module value=...: simulator controls (simulated connections only; "
+                "module=2d|sphere is read at the next connect)"},
         {"poll", "interval_ms=<ms>: idle status polling (0 = off)"},
     };
     QJsonObject o;
@@ -541,7 +543,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         m_initLastStepMs = 0;
     }
     const bool simCold = sim && r["sim_cold"].toBool(false);
-    startJob("connect", [this, kind, port, sim, dryRun, scale, initialise, simCold](QString* e) {
+    const QString simModule = sim ? r["sim_module"].toString() : QString();   // lambda750: 2d (default) or sphere
+    startJob("connect", [this, kind, port, sim, dryRun, scale, initialise, simCold, simModule](QString* e) {
         auto driver = makeDriver(kind);
         driver->setAllowInitialise(initialise);
         driver->setInitProgress([this](int step, int total, const QString& text) {
@@ -570,6 +573,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             s->setTimeScale(std::min(scale, 0.02));
             simulator = s.get();
             if (simCold) s->setOption("cold", true, e);   // simulate a photometer that is not initialised
+            if (!simModule.isEmpty() && !s->setOption("module", simModule, e)) return false;
             io = std::make_unique<SimTransport>(std::move(s), dryRun);
         } else {
             io = std::make_unique<SerialTransport>(port, driver->serialSettings());
@@ -681,7 +685,7 @@ QJsonObject Session::cmdInstrumentSettings(const QJsonObject& r) {
     QJsonObject values;
     for (auto it = r.begin(); it != r.end(); ++it) {
         static const QSet<QString> notSettings = {"cmd", "id", "instrument", "port", "time_scale", "yes", "dry_run",
-                                                  "sim", "wait", "timeout", "pretty"};
+                                                  "sim", "sim_module", "sim_cold", "wait", "timeout", "pretty"};
         if (notSettings.contains(it.key())) continue;
         QJsonObject def;
         for (const QJsonValue& v : schema)

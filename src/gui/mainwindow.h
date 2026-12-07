@@ -115,6 +115,7 @@ private:
     void connectDialog();
     void offerInitialise();                    // UV-2101PC not initialised: the operator decides
     void refreshInit(const QJsonObject& st);   // the Photometer On progress dialog
+    QString simModule();                       // the simulated Lambda's detector module: "2d" or "sphere"
     bool m_simCold = false;                    // simulator: a photometer that is not initialised
     class QDialog* m_initDlg = nullptr;
     QLabel *m_initHead = nullptr, *m_initSteps = nullptr, *m_initLeft = nullptr;

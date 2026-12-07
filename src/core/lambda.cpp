@@ -566,6 +566,8 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
     (*id)["model"] = a.startsWith("750") ? "Lambda 750" : "Lambda (firmware: Lambda 900)";
     if (!ask("DIAG:ACC:NAM?", &a, 3000, error)) return false;
     (*id)["accessories"] = QString::fromLatin1(a);
+    // the detector module, the third item: "60mm sphere" or "uv/vis/nir detector" (the standard 2D module)
+    (*id)["module"] = a.contains("sphere") ? "sphere" : a.contains("detector") ? "2d" : "";
     // The measuring setup the vendor program sends at start-up: double beam, PMT gain 30, beam mask and both
     // attenuators fixed at 100 %, front sample position, PbS gain 1. Without it the instrument keeps whatever it
     // had (after power-on, or UV WinLab's last settings); a gain range change mid-scan is the likely cause of a
@@ -937,11 +939,25 @@ bool LambdaSimulator::setOption(const QString& key, const QJsonValue& value, QSt
         m_onAt = value.toBool() ? now() : -1;
         return true;
     }
+    if (key == "module") {
+        const QString m = value.toString().toLower();
+        if (m != "2d" && m != "sphere") {
+            if (error) *error = "module=2d|sphere";
+            return false;
+        }
+        m_module = m;
+        return true;
+    }
     if (key == "stuck") {   // nothing clears it, and DATA? is not answered (as Banshee at 13:05)
         m_armed = m_stale = m_stuck = m_silent = value.toBool();
         return true;
     }
     return Simulator::setOption(key, value, error);
+}
+
+QJsonValue LambdaSimulator::option(const QString& key) const {
+    if (key == "module") return m_module;
+    return Simulator::option(key);
 }
 
 void LambdaSimulator::handle(const QByteArray& l) {
@@ -962,7 +978,8 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l == "SYST:ID?") return answer("Lambda 900 UV/VIS/NIR", 0.12);
     if (l == "SYST:VERS?") return answer("1.61.00 Lambda 900", 0.12);
     if (l == "SERV:INST:SERN?") return answer("750L0000000", 0.1);   // synthetic
-    if (l == "DIAG:ACC:NAM?") return answer("RBeamAtt,SBeamAtt,60mm sphere", 0.12);
+    if (l == "DIAG:ACC:NAM?")   // both answers seen on Banshee (sphere until 2026-12-03, 2D module 2026-12-07)
+        return answer(m_module == "sphere" ? "RBeamAtt,SBeamAtt,60mm sphere" : "RBeamAtt,SBeamAtt,uv/vis/nir detector", 0.12);
     if (l == "DIAG:MONO:POS?") return answer(num2(m_mono), 0.15);
     if (l == "DIAG:SLIT:POS?") return answer(m_mono > 860.8 ? QByteArray("20.00") : num2(m_slit + 0.01 * (m_slit >= 2)), 0.15);
     if (l == "DIAG:CBM:POS?") return answer("100", 0.1);
@@ -986,8 +1003,8 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l.startsWith("REG:") && (l.endsWith(":NAM?") || l.endsWith(":NAM? STA")) && !l.startsWith("REG:DET:"))
         return answer("ERROR: -241, \"Hardware missing\"", 0.1);
     // EMULATION ONLY (inferred): the detector-module name. UV WinLab 6.0.4 asks it twice at connect (seen in
-    // emulation); Banshee's DIAG:ACC:NAM? lists "60mm sphere", so the module is assumed to answer that.
-    if (l == "REG:DET:NAM? STA") return answer("60mm sphere", 0.1);
+    // emulation); the module is assumed to answer the name DIAG:ACC:NAM? lists.
+    if (l == "REG:DET:NAM? STA") return answer(m_module == "sphere" ? "60mm sphere" : "uv/vis/nir detector", 0.1);
     // EMULATION ONLY (inferred, never seen on an instrument): any other "REG:X:Y? STA" read-back answers the value
     // last staged with "REG:X:Y <value>", so the vendor program can be driven through its menus. Unknown -> -113.
     if (l.startsWith("REG:") && l.endsWith("? STA")) {

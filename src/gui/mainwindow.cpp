@@ -2050,6 +2050,15 @@ void MainWindow::buildMenus() {
     raw->setCheckable(true);
     raw->setToolTip("The light reaching the detector, not the sample's spectrum");
     connect(raw, &QAction::toggled, this, [this](bool on) { m_plot->setShowRaw(on); });
+    // the simulated Lambda's detector module (read at the next connect to the simulator)
+    auto* sphere = inst->addAction("Simulator: integrating sphere fitted");
+    sphere->setCheckable(true);
+    sphere->setChecked(simModule() == "sphere");
+    sphere->setToolTip("The simulated Lambda 750 has the integrating sphere instead of the standard detector module "
+                       "(from the next connect)");
+    connect(sphere, &QAction::toggled, this, [this](bool on) {
+        m_wf->settings().setValue("gui/sim_module", on ? "sphere" : "2d");
+    });
     auto* hide = inst->addAction("Hide idle polling in the log");
     hide->setCheckable(true);
     hide->setChecked(m_logHideIdle);
@@ -2424,7 +2433,12 @@ void MainWindow::connectDialog() {
     m_wf->settings().setValue("gui/last_port", d.port());
     QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d.port()}, {"dry_run", d.dryRun()}, {"yes", true}};
     if (m_simCold && d.port().startsWith("sim")) r["sim_cold"] = true;
+    if (d.port().startsWith("sim") && m_kind == "lambda750") r["sim_module"] = simModule();
     run(r);
+}
+
+QString MainWindow::simModule() {
+    return m_wf->settings().value("gui/sim_module", "2d").toString();
 }
 
 void MainWindow::offerInitialise() {
@@ -2565,6 +2579,7 @@ void MainWindow::onConnectButton() {
     if (d.startsWith("sim:")) {
         QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d}, {"yes", true}};
         if (m_simCold) r["sim_cold"] = true;
+        if (m_kind == "lambda750") r["sim_module"] = simModule();
         run(r);
         return;
     }
@@ -2945,7 +2960,10 @@ void MainWindow::refresh() {
     if (caps.isEmpty())
         if (auto d = makeDriver(kind)) caps = d->capabilities().toJson();
     for (QPushButton* c : m_presetChips)   // NIR ranges only where the instrument reaches them (Lambda 750)
-        c->setVisible(!readsOneWavelength() && c->property("maxNm").toDouble() <= caps["max_nm"].toDouble(900) + 1e-6);
+        c->setVisible(!readsOneWavelength() && c->property("maxNm").toDouble() <= caps["max_nm"].toDouble(900) + 1e-6
+                      // %R only with the integrating sphere fitted (the instrument names its detector module)
+                      && (c->property("preset").toString() != "sphere"
+                          || st["identity"].toObject()["module"].toString() == "sphere"));
     const QJsonObject defs = caps["defaults"].toObject();
     QJsonObject par = st["params"].toObject();
     for (const char* k : {"step", "slit", "integration", "speed"})

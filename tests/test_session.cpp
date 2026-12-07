@@ -178,6 +178,24 @@ private slots:
         QCOMPARE(s.spectrum().ordinate, kRaw);
     }
 
+    void lambdaDetectorModule() {   // Banshee: 60 mm sphere until 2026-12-03, standard 2D module from 2026-12-07
+        Session s;
+        s.setSimTimeScale(0.01);
+        QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}})["ok"].toBool());
+        QVERIFY(waitJob(s));
+        QCOMPARE(s.state()["identity"].toObject()["module"].toString(), QStringLiteral("2d"));
+        QCOMPARE(s.state()["identity"].toObject()["accessories"].toString(),
+                 QStringLiteral("RBeamAtt,SBeamAtt,uv/vis/nir detector"));
+        s.handle({{"cmd", "disconnect"}});
+        QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}, {"sim_module", "sphere"}})["ok"].toBool());
+        QVERIFY(waitJob(s));
+        QCOMPARE(s.state()["identity"].toObject()["module"].toString(), QStringLiteral("sphere"));
+        QVERIFY(!s.handle({{"cmd", "sim"}, {"key", "module"}, {"value", "lid"}})["ok"].toBool());
+        s.handle({{"cmd", "disconnect"}});
+        QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}, {"sim_module", "x"}})["ok"].toBool());
+        QVERIFY(!waitJob(s) || !s.isConnected());   // an unknown module fails the connect
+    }
+
     void realPortNeedsApproval() {
         Session s;
         QJsonObject r = s.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "/dev/does-not-exist"}});

@@ -1922,6 +1922,10 @@ QJsonObject Workflow::cmdPreset(const QJsonObject& r) {
         for (const Preset& p : rangePresets()) {
             if (p.id != id) continue;
             if (!p.enabled) return err(p.tooltip);
+            // %R (sphere) needs the integrating sphere: refused while the instrument names another module
+            if (id == "sphere" && m_session->state()["connected"].toBool()
+                && m_session->state()["identity"].toObject()["module"].toString() != "sphere")
+                return err("%R needs the integrating sphere; the instrument has another detector module fitted.");
             set["start"] = p.startNm;
             set["end"] = p.endNm;
             set["step"] = p.stepNm;
