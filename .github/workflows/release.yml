@@ -270,3 +270,16 @@ jobs:
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "LibreUVVis ${tag#v}" \
               --notes "Installers for LibreUVVis ${tag#v}. Untested on real hardware."
           gh release upload "$tag" files/* -R "$GITHUB_REPOSITORY" --clobber
+
+  apt:
+    # rebuild the APT repository (ohlincha/apt) now, rather than at its next timer run
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success' }}
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start the APT rebuild
+        env:
+          GH_TOKEN: ${{ secrets.APT_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "No APT_DISPATCH_TOKEN secret: skipped"; exit 0; fi
+          gh workflow run publish.yml -R ohlincha/apt --ref main
