@@ -356,7 +356,7 @@ QJsonObject Session::handleCommand(const QJsonObject& r) {
         if (m_busy) return err("busy with " + m_job);
         if (!isConnected()) return err("not connected");
         const QString name = r["name"].toString();
-        if (!r.contains("on") || name.isEmpty()) return err("lamp name=<lamp> on=true|false");
+        if (!r["on"].isBool() || name.isEmpty()) return err("lamp name=<lamp> on=true|false");
         const bool on = r["on"].toBool();
         startJob("lamp", [this, name, on](QString* e) {
             QJsonObject state;
@@ -445,6 +445,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     auto probe = makeDriver(kind);
     if (!probe) return err("instrument=lambda750 (PerkinElmer Lambda 750/900) or instrument=uv2101pc (Shimadzu UV-2101PC)");
     QString port = r["port"].toString();
+    for (const char* k : {"dry_run", "yes", "initialise", "sim_cold"})   // 1 or "true" would read as false
+        if (r.contains(k) && !r[k].isBool()) return err(QString(k) + "=true|false");
     const bool dryRun = r["dry_run"].toBool(false);
     const bool sim = dryRun || port == "sim" || port.startsWith("sim:");
     if (!sim && port.isEmpty()) return err("port=<serial port> (see ports), or port=sim");

@@ -197,7 +197,9 @@ QByteArray toJcamp(const Spectrum& s) {
     if (!s.instrument.isEmpty()) line("##SPECTROMETER/DATA SYSTEM=" + s.instrument);
     for (auto it = s.meta.begin(); it != s.meta.end(); ++it) {
         if (it.value().isObject() || it.value().isArray()) continue;
-        const QString v = it.value().isString() ? it.value().toString() : QString::number(it.value().toDouble(), 'g', 10);
+        if (it.value().isNull() || it.value().isUndefined()) continue;
+        QString v = it.value().isString() ? it.value().toString() : QString::number(it.value().toDouble(), 'g', 10);
+        if (it.value().isBool()) v = it.value().toBool() ? "true" : "false";
         line("##$" + it.key().toUpper() + "=" + v);
     }
     line("##XUNITS=NANOMETERS");

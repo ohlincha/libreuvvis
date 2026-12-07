@@ -816,7 +816,10 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
             stopped = true;
             break;
         }
-        if (!ask("REG:SCAN:DATA?", &a, 10000, error)) return false;
+        if (!ask("REG:SCAN:DATA?", &a, 10000, error)) {
+            if (stop) continue;   // Stop while waiting for data: stop at the top, keep the points so far
+            return false;
+        }
         bool end = false;
         const int before = vals.size();
         if (!parseData(a, &vals, &end)) {

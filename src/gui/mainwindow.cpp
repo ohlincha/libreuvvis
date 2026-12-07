@@ -222,9 +222,8 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     icon.addFile(":/icon-small.png", QSize(64, 64));
     setWindowIcon(icon);
     m_session.setLogDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs");
-    // No question before connecting (the operator asked): pressing Connect is the operator's OK. Agents still
-    // need yes=true (LibreUVVisCLI), and lamp switching and Initialise keep their own questions.
-    m_session.setConfirm([](const QString&, const QString&) { return true; });
+    // No question before connecting (the operator asked): pressing Connect is the operator's OK, so the window's
+    // own connect requests carry yes=true. Remote clients still need yes=true themselves (LibreUVVisCLI).
     m_session.setApprovedPorts(m_wf->settings().value("gui/approved_ports").toStringList());
     connect(&m_session, &Session::jobFinished, this, [this](const QString& job, bool ok, const QString&) {
         if (job == "connect" && ok) m_wf->settings().setValue("gui/approved_ports", m_session.approvedPorts());
@@ -2423,7 +2422,7 @@ void MainWindow::connectDialog() {
     m_kind = d.instrument();
     m_wf->settings().setValue("gui/last_instrument", m_kind);
     m_wf->settings().setValue("gui/last_port", d.port());
-    QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d.port()}, {"dry_run", d.dryRun()}};
+    QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d.port()}, {"dry_run", d.dryRun()}, {"yes", true}};
     if (m_simCold && d.port().startsWith("sim")) r["sim_cold"] = true;
     run(r);
 }
@@ -2564,7 +2563,7 @@ void MainWindow::onConnectButton() {
         return;
     }
     if (d.startsWith("sim:")) {
-        QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d}};
+        QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d}, {"yes", true}};
         if (m_simCold) r["sim_cold"] = true;
         run(r);
         return;
@@ -2622,6 +2621,14 @@ void MainWindow::onBigButton() {
 }
 
 void MainWindow::onEnter() {
+    if (m_stack->currentWidget() == m_login) {        // signed out: Enter belongs to the sign-in page
+        m_login->start();
+        return;
+    }
+    if (auto* spin = qobject_cast<QAbstractSpinBox*>(QApplication::focusWidget())) {   // a typed value: commit it,
+        spin->interpretText();                                                           // don't measure yet
+        return;
+    }
     if (queueEditing(m_queue)) {
         m_queue->setFocus();   // commits the edit
         return;

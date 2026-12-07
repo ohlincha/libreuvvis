@@ -1915,7 +1915,7 @@ QJsonObject Workflow::cmdPreset(const QJsonObject& r) {
     const QString id = r["name"].toString(r["preset"].toString()).toLower();
     QJsonObject set{{"cmd", "set"}};
     if (id == "custom") {
-        for (const char* k : {"start", "end", "step", "slit", "integration", "speed"})
+        for (const char* k : {"start", "end", "step", "slit", "integration", "speed", "ordinate"})
             if (r.contains(k)) set[k] = r[k];
     } else {
         bool found = false;
@@ -2046,9 +2046,13 @@ bool Workflow::applyMethodSettings(const QJsonObject& s, QString* error) {
     // instrument settings: the defaults, then the method's; only those that differ from what was sent go out (a
     // default is not forced on an instrument this session has not set)
     m_pendingInst = {};
-    if (auto d = makeDriver(m_session->kind().isEmpty() ? s["instrument"].toString() : m_session->kind())) {
+    const QString target = normalizeKind(m_session->kind().isEmpty() ? s["instrument"].toString() : m_session->kind());
+    m_pendingInstKind = target;
+    if (auto d = makeDriver(target)) {
         const QJsonObject sent = m_session->state()["instrument_settings"].toObject();
-        const QJsonObject want = s["instrument_settings"].toObject();
+        // a method saved on another instrument: its instrument settings don't apply here
+        const QString from = normalizeKind(s["instrument"].toString());
+        const QJsonObject want = from.isEmpty() || from == target ? s["instrument_settings"].toObject() : QJsonObject();
         for (const QJsonValue& v : d->capabilities().settings) {
             const QString key = v.toObject()["key"].toString();
             const QJsonValue def = v.toObject()["default"];
@@ -2068,6 +2072,11 @@ bool Workflow::applyMethodSettings(const QJsonObject& s, QString* error) {
 
 void Workflow::sendPendingInstrumentSettings() {
     if (m_pendingInst.isEmpty() || !m_session->isConnected() || m_session->isActive()) return;
+    if (normalizeKind(m_session->kind()) != m_pendingInstKind) {   // staged for another instrument
+        m_session->log()->note("method instrument settings dropped: they were for another instrument");
+        m_pendingInst = {};
+        return;
+    }
     QJsonObject r = m_pendingInst;
     r["cmd"] = "instrument";
     m_pendingInst = {};
