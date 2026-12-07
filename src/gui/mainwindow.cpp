@@ -566,7 +566,7 @@ QWidget* MainWindow::buildPanel() {
     auto* presets = new QHBoxLayout;
     presets->setSpacing(6);
     for (const Preset& p : rangePresets()) {
-        if (!p.enabled) continue;   // not recorded yet (%R sphere): offered once it is
+        if (!p.enabled || p.id == "sphere") continue;   // %R: the Ordinate list (no room for a fifth chip)
         auto* b = chip(p.id == "vis" ? "Vis" : p.id == "uvvis" ? "UV–Vis" : p.id == "nir" ? "NIR"
                        : p.id == "uvvisnir" ? "UV–NIR" : p.label);
         b->setProperty("maxNm", std::max(p.startNm, p.endNm));
@@ -2963,7 +2963,8 @@ void MainWindow::refresh() {
         c->setVisible(!readsOneWavelength() && c->property("maxNm").toDouble() <= caps["max_nm"].toDouble(900) + 1e-6
                       // %R only with the integrating sphere fitted (the instrument names its detector module)
                       && (c->property("preset").toString() != "sphere"
-                          || st["identity"].toObject()["module"].toString() == "sphere"));
+                          || (kind == "lambda750"
+                              && (!connected || st["identity"].toObject()["module"].toString() == "sphere"))));
     const QJsonObject defs = caps["defaults"].toObject();
     QJsonObject par = st["params"].toObject();
     for (const char* k : {"step", "slit", "integration", "speed"})
@@ -3654,7 +3655,9 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         m_session.handle({{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}, {"sim_cold", true}});
         return;
     }
-    m_session.handle({{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}});
+    QJsonObject demo{{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}};
+    if (kind == "lambda750") demo["sim_module"] = simModule();
+    m_session.handle(demo);
     m_session.waitIdle(30000);
     m_session.handle({{"cmd", "preset_set"}, {"name", "vis"}});
     m_session.handle({{"cmd", "sample"}, {"name", "dye_A"}});

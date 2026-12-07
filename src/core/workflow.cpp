@@ -31,7 +31,7 @@ static bool same(double a, double b) { return (std::isnan(a) && std::isnan(b)) |
 
 QJsonObject Preset::toJson() const {
     return {{"id", id}, {"label", label}, {"start", startNm}, {"end", endNm}, {"step", stepNm}, {"enabled", enabled},
-            {"tooltip", tooltip}};
+            {"tooltip", tooltip}, {"ordinate", ordinate}};
 }
 
 QVector<Preset> rangePresets() {
@@ -43,14 +43,18 @@ QVector<Preset> rangePresets() {
     v.append({"nir", QStringLiteral("NIR 800–2500"), 2500, 800, 2, true, "Near infrared: 2500 → 800 nm (Lambda 750)"});
     v.append({"uvvisnir", QStringLiteral("UV–Vis–NIR 200–2500"), 2500, 200, 2, true,
               "UV, visible and near infrared: 2500 → 200 nm (Lambda 750)"});
-    v.append({"sphere", QStringLiteral("%R (sphere)"), 800, 400, 1, false,
-              "%R (sphere): reflectance with the Lambda 750's integrating sphere is not available yet."});
+    // the 60 mm integrating sphere was fitted for every Lambda 750 recording until 2026-12-03; %R is the vendor
+    // program's ordinate (double beam, as A and %T; seen)
+    v.append({"sphere", QStringLiteral("%R (sphere)"), 800, 400, 1, true,
+              "Reflectance with the integrating sphere: 800 → 400 nm, %R (Lambda 750)", "%R"});
     return v;
 }
 
 QString presetFor(const ScanParams& p) {
     for (const Preset& pr : rangePresets())
-        if (pr.enabled && same(pr.startNm, p.startNm) && same(pr.endNm, p.endNm)) return pr.id;
+        if (pr.enabled && same(pr.startNm, p.startNm) && same(pr.endNm, p.endNm)
+            && (pr.ordinate.isEmpty() ? p.ordinate != "%R" : p.ordinate == pr.ordinate))
+            return pr.id;
     return QStringLiteral("custom");
 }
 
@@ -1926,9 +1930,11 @@ QJsonObject Workflow::cmdPreset(const QJsonObject& r) {
             if (id == "sphere" && m_session->state()["connected"].toBool()
                 && m_session->state()["identity"].toObject()["module"].toString() != "sphere")
                 return err("%R needs the integrating sphere; the instrument has another detector module fitted.");
+            if (id == "sphere" && m_session->kind() != "lambda750") return err("%R (sphere): Lambda 750 only.");
             set["start"] = p.startNm;
             set["end"] = p.endNm;
             set["step"] = p.stepNm;
+            if (!p.ordinate.isEmpty()) set["ordinate"] = p.ordinate;
             found = true;
         }
         if (!found) return err("name=vis|uvvis|custom");

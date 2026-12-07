@@ -29,9 +29,10 @@ struct Preset {
     double startNm = 800, endNm = 400, stepNm = 1;
     bool enabled = true;
     QString tooltip;
+    QString ordinate;   // set with the range when not empty (%R for the sphere)
     QJsonObject toJson() const;
 };
-QVector<Preset> rangePresets();   // vis, uvvis, then sphere (%R, disabled: not recorded yet)
+QVector<Preset> rangePresets();   // vis, uvvis, nir, uvvisnir, then sphere (%R, Lambda 750 with the sphere)
 QString presetFor(const ScanParams& p);   // the preset id these parameters match, or "custom"
 
 // ---- blanks
