@@ -302,8 +302,7 @@ private slots:
         QCOMPARE(rig.session.params().endNm, 200.0);
         QCOMPARE(r["preset"].toString(), QStringLiteral("uvvis"));
         r = rig.h({{"cmd", "preset_set"}, {"name", "sphere"}});
-        QVERIFY(!r["ok"].toBool());
-        QVERIFY(r["error"].toString().contains("not available yet"));
+        QVERIFY(!r["ok"].toBool());   // Lambda 750 only
         r = rig.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 700}, {"end", 300}});
         QVERIFY(r["ok"].toBool());
         QCOMPARE(r["preset"].toString(), QStringLiteral("custom"));
@@ -311,6 +310,17 @@ private slots:
         r = lambda.h({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 700}, {"end", 300}, {"ordinate", "%T"}});
         QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
         QCOMPARE(lambda.session.params().ordinate, QStringLiteral("%T"));
+        // %R (sphere): refused with the standard detector module, offered with the sphere
+        r = lambda.h({{"cmd", "preset_set"}, {"name", "sphere"}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY(r["error"].toString().contains("integrating sphere"));
+        lambda.h({{"cmd", "disconnect"}});
+        lambda.session.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}, {"sim_module", "sphere"}});
+        QVERIFY(lambda.session.waitIdle(60000));
+        r = lambda.h({{"cmd", "preset_set"}, {"name", "sphere"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(lambda.session.params().ordinate, QStringLiteral("%R"));
+        QCOMPARE(r["preset"].toString(), QStringLiteral("sphere"));
     }
 
     void strictBooleans() {

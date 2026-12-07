@@ -139,7 +139,7 @@ LibreUVVisCLI --remote workflow                        # all of it: blank (age, 
 | `log_today` | `date`, `all`, `operator` | the day log, newest first |
 | `export_day` | `date`, `operator` | writes `<date>_all_spectra.csv` in the folder |
 | `operator_set` / `operators` | `name` | a new name is added to the list |
-| `preset_set` / `presets` | `name`, `start`, `end`, `step` | `sphere` (%R) is refused: not recorded yet |
+| `preset_set` / `presets` | `name`, `start`, `end`, `step` | `sphere`: 800 → 400 nm, %R (Lambda 750; refused when `state.identity.module` is not `sphere`) |
 | `settings` | `data_root`, `blank_max_age_min`, `autozero_each`, `nickname_lambda750`, `nickname_uv2101pc`, `operators`, `sign_in`, `auto_signout_min` | `sign_in`: the sign-in page and usage log (GUI) |
 | `methods` | | `mine`, `shared`, `dir`, `shared_dir`, `loaded` |
 | `method_save` | `name`, `note`, `shared` or `path`, `replace` | every setting as JSON |
