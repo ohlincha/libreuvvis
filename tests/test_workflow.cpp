@@ -412,6 +412,19 @@ private slots:
             QVERIFY(c.file.isEmpty());   // the opened file is never rewritten: a change makes a new one
             QCOMPARE(uvvis::openKind(cal["file"].toString(), nullptr, &e), QStringLiteral("calibration"));
         }
+        {   // one way of measuring per calibration: by readings here, so whole spectra are refused; no file is written
+            const QString f = cal["file"].toString();
+            QFile a(f);
+            QVERIFY(a.open(QIODevice::ReadOnly));
+            const QByteArray before = a.readAll();
+            a.close();
+            const QJsonObject b = rig.h({{"cmd", "calib_set"}, {"by", "scan"}});
+            QVERIFY(!b["ok"].toBool());
+            QVERIFY(b["error"].toString().contains("start a new calibration"));
+            QVERIFY(rig.h({{"cmd", "calib_set"}, {"by", "reading"}, {"unit", "mM"}})["ok"].toBool());   // unchanged
+            QVERIFY(a.open(QIODevice::ReadOnly));
+            QCOMPARE(a.readAll(), before);
+        }
         // the wavelength can't change under existing standards
         QVERIFY(!rig.h({{"cmd", "calib_set"}, {"nm", 450}})["ok"].toBool());
     }
@@ -436,6 +449,17 @@ private slots:
         const double at520 = lastA();
         QVERIFY2(at520 > at450 * 1.5, qPrintable(QStringLiteral("%1 %2").arg(at450).arg(at520)));   // the dye peaks near 520 nm
         QVERIFY(r["calibration"].toObject()["fit"].toObject()["ok"].toBool());
+        {   // the fit and the file follow the new wavelength; a refused change changes nothing
+            const QJsonObject cal = r["calibration"].toObject();
+            QFile f(cal["file"].toString());
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QVERIFY(QString::fromUtf8(f.readAll()).contains("wavelength_nm: 520"));
+            const QJsonObject bad = rig.h({{"cmd", "calib_set"}, {"nm", 450}, {"by", "reading"}});
+            QVERIFY(!bad["ok"].toBool());
+            QCOMPARE(rig.h({{"cmd", "calib_status"}})["calibration"].toObject()["nm"].toDouble(), 520.0);
+            QVERIFY(!rig.h({{"cmd", "calib_set"}, {"nm", QJsonValue()}})["ok"].toBool());   // not a wavelength
+            QCOMPARE(rig.h({{"cmd", "calib_status"}})["calibration"].toObject()["nm"].toDouble(), 520.0);
+        }
     }
 
     // ---------------------------------------------------------------- measure, blank, autosave

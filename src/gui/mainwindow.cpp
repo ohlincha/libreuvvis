@@ -46,6 +46,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
+#include <QJsonDocument>
 #include <memory>
 #include <QPointer>
 #include <QTextBrowser>
@@ -1620,9 +1621,10 @@ QWidget* MainWindow::buildCalibPage() {
             return message("No spectrum shown.", true);
         if (!lambdaMax(m_current, &lm, &am))
             return message("No absorption band in the spectrum shown.", true);
-        m_calNm->setValue(std::round(lm * 2) / 2);
-        emit m_calNm->editingFinished();
-        message(QStringLiteral("Wavelength set to λmax of %1: %2 nm").arg(m_current.title).arg(m_calNm->value()));
+        const double nm = std::round(lm * 2) / 2;
+        const QJsonObject r = run({{"cmd", "calib_set"}, {"nm", nm}});
+        refreshCalib();   // the field shows what the calibration has
+        if (r["ok"].toBool()) message(QStringLiteral("Wavelength set to λmax of %1: %2 nm").arg(m_current.title).arg(nm));
     });
     auto* nmRow = new QWidget;
     auto* nmL = new QHBoxLayout(nmRow);
@@ -1737,8 +1739,8 @@ QWidget* MainWindow::buildCalibPage() {
                                       .arg(cal.file.isEmpty() ? QStringLiteral("(none yet)") : QFileInfo(cal.file).fileName()),
                                   QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
             return;
-        run({{"cmd", "calib_new"}});
-        if (!old.isEmpty()) message(QStringLiteral("New calibration started; %1 stays saved.").arg(old));
+        if (run({{"cmd", "calib_new"}})["ok"].toBool() && !old.isEmpty())
+            message(QStringLiteral("New calibration started; %1 stays saved.").arg(old));
     });
     connect(m_calStd, &QTableWidget::itemSelectionChanged, this, [this] { m_calRemove->setEnabled(m_calStd->currentRow() >= 0 && !m_calStd->selectedItems().isEmpty()); });
     v->addStretch(1);
@@ -1767,7 +1769,10 @@ QWidget* MainWindow::buildCalibPage() {
 void MainWindow::refreshCalib() {
     if (!m_calStd) return;
     QJsonObject c = m_session.state()["workflow"].toObject()["calibration"].toObject();
-    if (m_mode == 3 && !c["nm"].isDouble()) {   // a wavelength to start from: λmax of the spectrum shown, else the single wavelength
+    const bool calBusy = m_session.isActive() || m_wf->hasPrompt();
+    for (QWidget* w : std::initializer_list<QWidget*>{m_calNm, m_calPath, m_calUnit, m_calZero, m_calLmax, m_calStd, m_calPlan})
+        if (w) w->setEnabled(!calBusy);
+    if (m_mode == 3 && !c["nm"].isDouble() && !calBusy) {   // a wavelength to start from: λmax of the spectrum shown, else the single wavelength
         double nm = m_swNm->value(), lm, am;
         if (!m_current.isEmpty() && m_current.ordinate == kAbs && lambdaMax(m_current, &lm, &am)) nm = std::round(lm * 2) / 2;
         m_session.handle({{"cmd", "calib_set"}, {"nm", nm}});
@@ -1783,8 +1788,8 @@ void MainWindow::refreshCalib() {
         m_calBy->setCurrentIndex(std::max(0, m_calBy->findData(c["by"].toString("reading"))));
     }
     const bool hasStd = !c["standards"].toArray().isEmpty();
-    m_calNew->setEnabled(hasStd || !c["unknowns"].toArray().isEmpty());   // nothing to start again from otherwise
-    m_calRemove->setEnabled(hasStd && !m_calStd->selectedItems().isEmpty());
+    m_calNew->setEnabled(!calBusy && (hasStd || !c["unknowns"].toArray().isEmpty()));   // nothing to start again from otherwise
+    m_calRemove->setEnabled(!calBusy && hasStd && !m_calStd->selectedItems().isEmpty());
     m_calConcUnit->setText(unit);
     {   // the next planned standard not yet measured goes in the concentration field
         QVector<double> plan;
@@ -2195,6 +2200,35 @@ void MainWindow::setMode(int mode) {
 
 // The right panel's Spectrum / Single wavelength switch, the same in every mode.
 void MainWindow::setReadWl(bool wl) {
+    if (m_mode == 3) {   // Calibrate: one way of measuring per calibration
+        const Workflow::Calibration& c = m_wf->calibration();
+        auto busy = [this] {
+            return m_session.isActive() || m_wf->hasPrompt() || m_wf->queueRunning() || m_wf->series().running ||
+                   m_wf->series().waitingToStart;
+        };
+        auto print = [this] {   // what the question was about: every point as it is now
+            const QJsonObject c = m_session.state()["workflow"].toObject()["calibration"].toObject();
+            return QJsonDocument(QJsonObject{{"s", c["standards"]}, {"u", c["unknowns"]}, {"n", c["name"]}, {"by", c["by"]}})
+                .toJson(QJsonDocument::Compact);
+        };
+        if (wl == !c.scan || busy()) {   // already so, or not now
+            refresh();
+            return;
+        }
+        if (!(c.standards.isEmpty() && c.unknowns.isEmpty())) {
+            const QByteArray asked = print();
+            const QString was = c.scan ? "whole spectra" : "readings", now = wl ? "readings" : "whole spectra";
+            const auto a = QMessageBox::question(
+                this, "New calibration",
+                QStringLiteral("This calibration was measured by %1. Start a new calibration measured by %2?\n\n"
+                               "The current one stays saved.").arg(was, now));
+            if (a != QMessageBox::Yes || busy() || m_mode != 3 || print() != asked) {   // the same calibration, still idle?
+                refresh();
+                return;
+            }
+            if (!run({{"cmd", "calib_new"}})["ok"].toBool()) return;
+        }
+    }
     m_readWl = wl;
     m_wf->settings().setValue("gui/read_wl", wl);
     if (m_mode == 0 || m_mode == kModeSingleWl) setMode(wl ? kModeSingleWl : 0);
@@ -2210,18 +2244,19 @@ void MainWindow::applyReadWl() {
         if ((wl ? m_whatWl : m_whatScan)->isChecked()) return;
         (wl ? m_whatWl : m_whatScan)->setChecked(true);
     } else if (m_mode == 3) {
-        const int i = m_calBy->findData(wl ? "reading" : "scan");
-        if (i >= 0 && i != m_calBy->currentIndex()) {
-            m_calBy->setCurrentIndex(i);
-            emit m_calBy->activated(i);
-        }
+        // an empty calibration takes the switch's way of measuring; one with points keeps its own (the switch shows it)
+        const Workflow::Calibration& c = m_wf->calibration();
+        const bool busy = m_session.isActive() || m_wf->hasPrompt();
+        if (c.standards.isEmpty() && c.unknowns.isEmpty() && !busy && c.scan == wl)
+            m_session.handle({{"cmd", "calib_set"}, {"by", wl ? "reading" : "scan"}});
+        m_readWl = !m_wf->calibration().scan;
     }
 }
 
 // Measure reads at one wavelength (no scan): the range, step and scan time do not apply.
 bool MainWindow::readsOneWavelength() const {
     if (m_mode == kModeSingleWl) return true;
-    if (m_mode == 3) return m_calBy && m_calBy->currentData().toString() != "scan";
+    if (m_mode == 3) return !m_wf->calibration().scan;   // the calibration says how it is measured
     if (m_mode == 1) return !seriesIsScan();
     return false;
 }
@@ -2932,7 +2967,7 @@ void MainWindow::refresh() {
         const bool wl = m_mode == 2 ? m_readWl : readsOneWavelength();
         m_whatSpec->setChecked(!wl);
         m_whatOneWl->setChecked(wl);
-        const bool locked = busy || s.running || s.waitingToStart || m_wf->queueRunning();
+        const bool locked = busy || s.running || s.waitingToStart || m_wf->queueRunning() || m_wf->hasPrompt();
         m_whatSpec->setEnabled(!locked);
         m_whatOneWl->setEnabled(!locked);
     }
@@ -4246,6 +4281,11 @@ void MainWindow::reloadModeWidgets() {
     m_unitT->setChecked(t);
     m_plot->setPercentT(t);
     m_ratioNm->setText(s.value("gui/ratio_nm", "").toString());
+    m_readWl = s.value("gui/read_wl", false).toBool();   // a method (or the defaults) says Spectrum or Single wavelength
+    QTimer::singleShot(0, this, [this] {
+        if (m_mode == 0 || m_mode == kModeSingleWl) setMode(m_readWl ? kModeSingleWl : 0);
+        else if (m_mode == 3) { applyReadWl(); refresh(); }   // an empty calibration takes the method's way
+    });
     {
         const QSignalBlocker b(m_swNm);
         m_swNm->setValue(s.value("gui/single_nm", 520.0).toDouble());
