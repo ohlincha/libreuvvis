@@ -11,6 +11,9 @@
 #include "core/workflow.h"
 
 #include <QJsonObject>
+#include <QDialog>
+#include <QHash>
+#include <QPointer>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QMainWindow>
@@ -44,6 +47,7 @@ class QTimer;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
+    void openPath(const QString& path) { openAnyFile(path); }   // File > Open, and a file named on the command line
     MainWindow(const QString& serverName, const QString& settingsFile = {}, const QString& dataRoot = {},
                QWidget* parent = nullptr);
     ~MainWindow() override;
@@ -98,6 +102,10 @@ private:
     void updateView();                 // which plots show (mode, series kind, tabs, split view)
     bool seriesIsScan() const;
     bool shownSeriesIsScan() const;
+    void openAnyFile(const QString& path);
+    void showHelp(const QString& page, const QString& title);
+    QHash<QString, QPointer<QDialog>> m_help;
+    void openSeriesFile(const QString& path, const QString& name);
     void refreshAtPlot();
     void showCalSpectra();
     bool readsOneWavelength() const;   // Measure reads at one wavelength: no scan range         // the series shown takes whole spectra

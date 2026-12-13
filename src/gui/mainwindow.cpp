@@ -1,4 +1,5 @@
 #include "gui/mainwindow.h"
+#include "core/openfile.h"
 
 #include "gui/dialogs.h"
 #include "gui/loginpage.h"
@@ -45,6 +46,8 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
+#include <QPointer>
+#include <QTextBrowser>
 #include <QSpinBox>
 #include <QTimeEdit>
 #include <QButtonGroup>
@@ -1958,10 +1961,12 @@ QWidget* MainWindow::buildQueuePage() {
 
 void MainWindow::buildMenus() {
     auto* file = menuBar()->addMenu("&File");
-    file->addAction("&Open a spectrum… (.SPC, .csv)", QKeySequence::Open, this, [this] {
-        const QString f = QFileDialog::getOpenFileName(this, "Open a spectrum", m_wf->currentFolder(),
-                                                       "Spectra (*.spc *.SPC *.csv *.txt);;All files (*)");
-        if (!f.isEmpty()) showFile(f, "file");
+    file->addAction("&Open…", QKeySequence::Open, this, [this] {
+        const QStringList fs = QFileDialog::getOpenFileNames(
+            this, "Open", m_wf->currentFolder(),
+            "Spectra, series, tables and calibrations (*.csv *.CSV *.jdx *.JDX *.dx *.DX *.spc *.SPC *.json *.JSON);;"
+            "Shimadzu spectra (*.spc *.SPC);;JCAMP-DX (*.jdx *.JDX *.dx *.DX);;All files (*)");
+        for (const QString& f : fs) openAnyFile(f);
     });
     file->addAction("Save the shown spectrum &as…", QKeySequence::SaveAs, this, [this] {
         if (m_current.isEmpty()) return message("No spectrum to save yet.", true);
@@ -2106,6 +2111,9 @@ void MainWindow::buildMenus() {
         }
     });
     auto* help = menuBar()->addMenu("&Help");
+    help->addAction("&Instructions", QKeySequence::HelpContents, this, [this] { showHelp("instructions", "Instructions"); });
+    help->addAction("&Methods and references", this, [this] { showHelp("methods", "Methods and references"); });
+    help->addSeparator();
     help->addAction("Report a problem…", this, &MainWindow::reportProblem);
     help->addSeparator();
     help->addAction("About LibreUVVis", this, [this] {
@@ -3465,45 +3473,116 @@ void MainWindow::fillRecentMenu(QMenu* menu) {
     });
 }
 
+// Help: one window per page (raised if open)
+void MainWindow::showHelp(const QString& page, const QString& title) {
+    if (QDialog* open = m_help.value(page)) {
+        open->show();
+        open->raise();
+        open->activateWindow();
+        return;
+    }
+    QFile f(QStringLiteral(":/help/%1.html").arg(page));
+    if (!f.open(QIODevice::ReadOnly)) return;
+    auto* d = new QDialog(this);
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    d->setObjectName("help-" + page);
+    d->setWindowTitle(title);
+    m_help[page] = d;
+    auto* l = new QVBoxLayout(d);
+    auto* b = new QTextBrowser;
+    b->setOpenExternalLinks(true);
+    b->setHtml(QString::fromUtf8(f.readAll()));
+    l->addWidget(b, 1);
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(bb, &QDialogButtonBox::rejected, d, &QDialog::reject);
+    l->addWidget(bb);
+    d->resize(760, std::min(780, int(height() * 0.95)));
+    d->show();
+}
+
+// File > Open: any file the program writes (and other programs' spectra), shown as when it was measured.
+void MainWindow::openAnyFile(const QString& file) {
+    QString path, e;
+    const QString kind = openKind(file, &path, &e);
+    if (kind.isEmpty()) return message(QFileInfo(file).fileName() + ": " + e, true);
+    if ((kind == "samples" || kind == "calibration") && (m_session.isBusy() || m_wf->series().running))
+        return message("Wait until the measurement is done to open " + QFileInfo(path).fileName(), true);
+    if (kind == "series") return openSeriesFile(path, QFileInfo(path).completeBaseName().remove(QRegularExpression("_series$")));
+    if (kind == "samples") {
+        if (!m_wf->openSamples(path, &e)) return message(e, true);
+        setMode(kModeSingleWl);
+        refreshSamples(true);
+        return message("Opened " + QFileInfo(path).fileName() + ": new readings are added to it");
+    }
+    if (kind == "calibration") {
+        if (!m_wf->openCalibration(path, &e)) return message(e, true);
+        setMode(3);
+        return message("Opened " + QFileInfo(path).fileName() + ": new standards and unknowns are added to it");
+    }
+    if (kind == "spectra") {
+        QList<Spectrum> v;
+        if (!readWideCsv(path, &v, &e)) return message(e, true);
+        if (m_mode != 0) setMode(0);
+        for (const Spectrum& sp : v) {
+            if (!m_current.isEmpty()) m_previous = m_current;
+            m_current = sp;
+            m_singles << sp;
+        }
+        while (m_singles.size() > kMaxSingles) m_singles.removeFirst();
+        m_plot->setSpectra(m_current, m_previous);
+        showSingles();
+        m_wheel->setSpectrum(m_current);
+        m_lastName->setText(QFileInfo(path).completeBaseName());
+        m_lastName->setProperty("shown", m_lastName->text());
+        updateReadout();
+        return message(QStringLiteral("Opened %1 spectra from %2").arg(v.size()).arg(QFileInfo(path).fileName()));
+    }
+    if (m_mode != 0 && m_mode != kModeSingleWl) setMode(0);
+    showFile(path, "file");
+}
+
+void MainWindow::openSeriesFile(const QString& path, const QString& name) {
+    if (m_wf->series().running || m_wf->series().waitingToStart) return setMode(1);
+    QFile in(path);
+    if (!in.open(QIODevice::ReadOnly)) return message("Can't open " + path, true);
+    QTextStream ts(&in);
+    QStringList header;
+    QVector<Workflow::SeriesPoint> pts;
+    QVector<double> wls;
+    while (!ts.atEnd()) {
+        const QString l = ts.readLine();
+        if (l.startsWith('#') || l.trimmed().isEmpty()) continue;
+        const QStringList c = l.split(',');
+        if (header.isEmpty()) {
+            header = c;
+            for (const QString& h : header)
+                if (h.startsWith("A_")) wls << QString(h).remove("A_").remove("nm").toDouble();
+            continue;
+        }
+        Workflow::SeriesPoint p;
+        p.t = c.value(1).toDouble();
+        for (int i = 2; i < header.size(); ++i)
+            if (header[i].startsWith("A_")) p.values << (c.value(i).isEmpty() ? NAN : c.value(i).toDouble());
+        const int fc = int(header.indexOf("file"));
+        if (fc >= 0 && !c.value(fc).isEmpty()) p.file = QFileInfo(path).absolutePath() + "/" + c.value(fc);
+        pts << p;
+    }
+    if (!header.contains("elapsed_s") || pts.isEmpty()) return message(QFileInfo(path).fileName() + ": no series points", true);
+    m_loadedPoints = pts;
+    m_loadedWavelengths = wls;
+    m_loadedScan = header.contains("file");
+    m_loadedName = name;
+    m_loadedSeries = true;
+    m_seriesSpec.clear();
+    setMode(1);
+}
+
 void MainWindow::openRow(const QJsonObject& r) {
     const QString kind = r["kind"].toString();
     const QString path = r["folder"].toString() + "/" + r["file"].toString();
-    if (kind == "series") {
-        if (m_wf->series().running) return setMode(1);
-        QFile in(path);
-        if (!in.open(QIODevice::ReadOnly)) return message("Can't open " + path, true);
-        QTextStream ts(&in);
-        QStringList header;
-        m_loadedPoints.clear();
-        m_loadedWavelengths.clear();
-        while (!ts.atEnd()) {
-            const QString l = ts.readLine();
-            if (l.startsWith('#') || l.trimmed().isEmpty()) continue;
-            const QStringList c = l.split(',');
-            if (header.isEmpty()) {
-                header = c;
-                for (const QString& h : header)
-                    if (h.startsWith("A_")) m_loadedWavelengths << QString(h).remove("A_").remove("nm").toDouble();
-                continue;
-            }
-            Workflow::SeriesPoint p;
-            p.t = c.value(1).toDouble();
-            for (int i = 2; i < header.size(); ++i)
-                if (header[i].startsWith("A_")) p.values << (c.value(i).isEmpty() ? NAN : c.value(i).toDouble());
-            const int fc = int(header.indexOf("file"));
-            if (fc >= 0 && !c.value(fc).isEmpty()) p.file = QFileInfo(path).absolutePath() + "/" + c.value(fc);
-            m_loadedPoints << p;
-        }
-        m_loadedScan = header.contains("file");
-        m_loadedName = r["name"].toString();
-        m_loadedSeries = true;
-        m_seriesSpec.clear();
-        setMode(1);
-        return;
-    }
-    if (path.endsWith(".csv")) {
-        if (m_mode == 1) setMode(0);
-        showFile(path, "file");
+    if (kind == "series") return openSeriesFile(path, r["name"].toString());
+    if (kind == "spectrum" || kind == "blank" || kind == "reading" || path.endsWith(".csv")) {
+        openAnyFile(path);   // a table or calibration opens as one, not as a spectrum
         m_readout->setProperty("saved", true);
         updateReadout();
     }

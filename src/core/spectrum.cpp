@@ -1,4 +1,5 @@
 #include "core/spectrum.h"
+#include "core/openfile.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -317,6 +318,7 @@ bool readShimadzuSpc(const QString& path, Spectrum* out, QString* error) {
 bool readSpectrumFile(const QString& path, Spectrum* out, QString* error) {
     const QString ext = QFileInfo(path).suffix().toLower();
     if (ext == "spc") return readShimadzuSpc(path, out, error);
+    if (ext == "jdx" || ext == "dx" || ext == "jcamp") return readJcamp(path, out, error);   // our own JCAMP-DX too
     return readCsv(path, out, error);
 }
 

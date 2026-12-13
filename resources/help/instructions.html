@@ -1,0 +1,79 @@
+<html><body>
+<h2>Using LibreUVVis</h2>
+<p>UV/Vis spectra and absorbance readings on the PerkinElmer Lambda 750 and the Shimadzu UV-2101PC. Both instruments
+work the same way.</p>
+
+<h3>Start</h3>
+<ul>
+<li>Type to find your name, click it, then <b>Start</b>. The first time, click <b>New user…</b>. Your files go to your
+own folder, one subfolder per day.</li>
+<li>Choose the instrument at the top and click <b>Connect</b>. The program asks once before it sends anything to the
+instrument. The UV-2101PC may first need <i>Initialise the photometer</i> (about 4.5 min) after it is switched on.</li>
+<li>To practise without an instrument, choose a simulator in the instrument list.</li>
+</ul>
+
+<h3>Measure a spectrum</h3>
+<ol>
+<li>Choose the range (Vis, UV-Vis, or <i>Custom…</i> for start, end, data interval, slit and response time), or load
+a method.</li>
+<li>Type the sample name. The next number is added by itself (<i>dye</i> → <i>dye_001</i>, <i>dye_002</i> …).</li>
+<li>Click <b>Measure</b> (or press Enter). The first time, the program asks for the blank: put the blank cuvette in and
+press Enter, then the sample and press Enter.</li>
+<li>The spectrum is shown with the previous ones behind it and λmax marked on a real band. Every spectrum is saved at
+once (CSV, JCAMP-DX and a .json with the settings, instrument, blank and time).</li>
+</ol>
+<p>The blank is used again until the range or settings change or it is older than the set time; then it is asked for
+again. <b>New blank</b> takes a new one at any time.</p>
+
+<h3>Single wavelength</h3>
+<ol>
+<li>Switch the right panel to <b>Single wavelength</b> and set the wavelength.</li>
+<li>The blank is read at that wavelength only (a few seconds).</li>
+<li>Each <b>Measure</b> reads for the set time and adds a row: sample, mean A, SD, number of readings, time, and the
+concentration if there is a calibration at the same wavelength.</li>
+<li>Rows can be repeated or deleted; the table is saved as <i>samples_NNN.csv</i>.</li>
+</ol>
+
+<h3>Series (anything over time)</h3>
+<ol>
+<li>Go to <b>Series</b>. Choose whole spectra or A at one or more wavelengths, how often (or as fast as possible), and
+for how long (a time, a number of points, or until Stop).</li>
+<li>Click <b>Start series</b>. Each point is saved as it comes in. If the connection drops, the program connects again
+and goes on; missed points are counted.</li>
+</ol>
+
+<h3>Queue</h3>
+<p>Go to <b>Queue</b>, type or paste the sample names, click <b>Run queue</b>. The program asks for each cuvette in turn
+and saves each under its own name.</p>
+
+<h3>Calibrate (Beer–Lambert)</h3>
+<ol>
+<li>Go to <b>Calibrate</b>. Set the wavelength (λmax of the shown spectrum is proposed), the unit and the path length.</li>
+<li>Type a standard's concentration and click <b>Measure standard</b>. Repeat for each standard (at least three, better
+five or more, spread over the range of the unknowns).</li>
+<li>With the concentration box empty the button reads <b>Measure unknown</b>: it measures a sample and gives its
+concentration ± s.</li>
+<li>Untick <i>Use</i> to leave a standard out of the line. The residuals plot shows points that do not fit.</li>
+</ol>
+
+<h3>Older measurements</h3>
+<ul>
+<li><b>File ▸ Open…</b> opens everything the program saves: spectra (.csv, .jdx), the day's all-spectra sheet, series,
+Single wavelength tables, calibrations, or a .json sidecar (opens its data file). Spectra from the Shimadzu software
+(.SPC) and other programs' two-column CSV files open too.</li>
+<li>An opened table or calibration goes on in its own file: new readings, standards and unknowns are added to it.</li>
+<li><b>File ▸ Recent measurements</b> lists today's; <b>Clear</b> empties the view only, never the saved files.</li>
+<li><b>File ▸ Export today as one sheet</b> writes one CSV with a wavelength column and one column per spectrum.</li>
+</ul>
+
+<h3>Good to know</h3>
+<ul>
+<li>The bar at the bottom says what the program and the instrument are doing. <b>Instrument ▸ Traffic log</b> shows
+every byte both ways.</li>
+<li>Absorbance above about 2 means less than 1 % of the light reaches the detector: dilute the sample or use a shorter
+cuvette.</li>
+<li>Lamps are switched only when you ask (the lamp status at the top, or Instrument ▸ Lamps).</li>
+<li>The program signs out by itself after the idle time set in Settings, never during a measurement.</li>
+<li>Problems: the user chip ▸ <b>Report a problem…</b>.</li>
+</ul>
+</body></html>
