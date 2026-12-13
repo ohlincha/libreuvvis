@@ -229,8 +229,10 @@ bool DataStore::saveMeasurement(const QString& dir, const QString& name0, const 
 
 // ---------------------------------------------------------------- CSV and the log
 
-QString csvField(const QString& s) {
-    if (s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r')) {
+QString csvField(const QString& s0) {
+    QString s = s0;
+    s.replace('\r', ' ').replace('\n', ' ');   // one row per line: readers split lines first
+    if (s.contains(',') || s.contains('"')) {
         QString q = s;
         q.replace('"', QStringLiteral("\"\""));
         return '"' + q + '"';

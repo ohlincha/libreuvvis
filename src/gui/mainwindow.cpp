@@ -3585,7 +3585,7 @@ void MainWindow::openSeriesFile(const QString& path, const QString& name) {
         const int fc = int(header.indexOf("file"));
         if (fc >= 0 && !c.value(fc).isEmpty()) {   // beside the series, else in the day's folder it was measured on
             p.file = QFileInfo(path).absolutePath() + "/" + c.value(fc);
-            if (!QFileInfo::exists(p.file) && p.time.isValid()) {
+            if (p.time.isValid()) {   // a scan is saved in the folder of the day it was measured
                 const QString day = QFileInfo(path).absolutePath() + "/../" + p.time.date().toString("yyyy-MM-dd") + "/" + c.value(fc);
                 if (QFileInfo::exists(day)) p.file = QFileInfo(day).absoluteFilePath();
             }
@@ -3605,7 +3605,7 @@ void MainWindow::openSeriesFile(const QString& path, const QString& name) {
 void MainWindow::openRow(const QJsonObject& r) {
     const QString kind = r["kind"].toString();
     const QString path = r["folder"].toString() + "/" + r["file"].toString();
-    if (kind == "series") return openSeriesFile(path, r["name"].toString());
+    if (kind == "series" || path.endsWith(".json")) return openAnyFile(path);   // the same checks as File > Open
     if (path.endsWith(".csv")) openAnyFile(path);   // a table or calibration opens as one, not as a spectrum
 }
 // The session's notes, reworded for the operator; bytes stay in the traffic log.
