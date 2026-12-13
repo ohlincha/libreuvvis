@@ -1,4 +1,5 @@
 #include "core/spectrum.h"
+#include "core/openfile.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -205,15 +206,16 @@ QByteArray toJcamp(const Spectrum& s) {
     line("##XUNITS=NANOMETERS");
     line(QStringLiteral("##YUNITS=") + (s.ordinate == kAbs ? "ABSORBANCE" : s.ordinate == kPercentT ? "TRANSMITTANCE" : "ARBITRARY UNITS"));
     line("##XFACTOR=1");
-    line("##YFACTOR=1");
+    line(s.ordinate == kPercentT ? "##YFACTOR=0.01" : "##YFACTOR=1");   // %T stored as percent: x 0.01 = the fraction JCAMP-DX means
     if (!s.isEmpty()) {
         line("##FIRSTX=" + QString::number(s.x.first(), 'f', 4));
         line("##LASTX=" + QString::number(s.x.last(), 'f', 4));
         double ymin = INFINITY, ymax = -INFINITY;
         for (double v : s.y) if (std::isfinite(v)) { ymin = std::min(ymin, v); ymax = std::max(ymax, v); }
         if (std::isfinite(ymin)) {
-            line("##MINY=" + QString::number(ymin, 'g', 8));
-            line("##MAXY=" + QString::number(ymax, 'g', 8));
+            const double f = s.ordinate == kPercentT ? 0.01 : 1;   // in the units YUNITS names
+            line("##MINY=" + QString::number(ymin * f, 'g', 8));
+            line("##MAXY=" + QString::number(ymax * f, 'g', 8));
         }
     }
     line("##NPOINTS=" + QString::number(s.size()));
@@ -317,6 +319,7 @@ bool readShimadzuSpc(const QString& path, Spectrum* out, QString* error) {
 bool readSpectrumFile(const QString& path, Spectrum* out, QString* error) {
     const QString ext = QFileInfo(path).suffix().toLower();
     if (ext == "spc") return readShimadzuSpc(path, out, error);
+    if (ext == "jdx" || ext == "dx" || ext == "jcamp") return readJcamp(path, out, error);   // our own JCAMP-DX too
     return readCsv(path, out, error);
 }
 
