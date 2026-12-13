@@ -2195,16 +2195,24 @@ void MainWindow::setMode(int mode) {
 
 // The right panel's Spectrum / Single wavelength switch, the same in every mode.
 void MainWindow::setReadWl(bool wl) {
-    if (m_mode == 3 && wl != m_readWl) {   // Calibrate: one way of measuring per calibration
+    if (m_mode == 3) {   // Calibrate: one way of measuring per calibration
         const Workflow::Calibration& c = m_wf->calibration();
+        auto busy = [this] { return m_session.isActive() || m_wf->hasPrompt() || m_wf->queueRunning() || m_wf->series().running; };
+        if (wl == !c.scan || busy()) {   // already so, or not now
+            refresh();
+            return;
+        }
         if (!(c.standards.isEmpty() && c.unknowns.isEmpty())) {
+            const QString number = c.number;
+            const int points = int(c.standards.size() + c.unknowns.size());
             const QString was = c.scan ? "whole spectra" : "readings", now = wl ? "readings" : "whole spectra";
             const auto a = QMessageBox::question(
                 this, "New calibration",
                 QStringLiteral("This calibration was measured by %1. Start a new calibration measured by %2?\n\n"
                                "The current one stays saved.").arg(was, now));
-            if (a != QMessageBox::Yes) {
-                applyReadWl();   // the switch back as the calibration was measured
+            const Workflow::Calibration& after = m_wf->calibration();   // the same calibration, still idle?
+            if (a != QMessageBox::Yes || busy() || after.number != number ||
+                int(after.standards.size() + after.unknowns.size()) != points) {
                 refresh();
                 return;
             }
@@ -2226,23 +2234,19 @@ void MainWindow::applyReadWl() {
         if ((wl ? m_whatWl : m_whatScan)->isChecked()) return;
         (wl ? m_whatWl : m_whatScan)->setChecked(true);
     } else if (m_mode == 3) {
+        // an empty calibration takes the switch's way of measuring; one with points keeps its own (the switch shows it)
         const Workflow::Calibration& c = m_wf->calibration();
-        if (!(c.standards.isEmpty() && c.unknowns.isEmpty())) {   // a calibration with points: the switch shows how
-            m_readWl = !c.scan;   // refresh() checks the switch from the calibration
-            return;
-        }
-        const int i = m_calBy->findData(wl ? "reading" : "scan");
-        if (i >= 0 && i != m_calBy->currentIndex()) {
-            m_calBy->setCurrentIndex(i);
-            emit m_calBy->activated(i);
-        }
+        const bool busy = m_session.isActive() || m_wf->hasPrompt();
+        if (c.standards.isEmpty() && c.unknowns.isEmpty() && !busy && c.scan == wl)
+            m_session.handle({{"cmd", "calib_set"}, {"by", wl ? "reading" : "scan"}});
+        m_readWl = !m_wf->calibration().scan;
     }
 }
 
 // Measure reads at one wavelength (no scan): the range, step and scan time do not apply.
 bool MainWindow::readsOneWavelength() const {
     if (m_mode == kModeSingleWl) return true;
-    if (m_mode == 3) return m_calBy && m_calBy->currentData().toString() != "scan";
+    if (m_mode == 3) return !m_wf->calibration().scan;   // the calibration says how it is measured
     if (m_mode == 1) return !seriesIsScan();
     return false;
 }
@@ -2953,7 +2957,7 @@ void MainWindow::refresh() {
         const bool wl = m_mode == 2 ? m_readWl : readsOneWavelength();
         m_whatSpec->setChecked(!wl);
         m_whatOneWl->setChecked(wl);
-        const bool locked = busy || s.running || s.waitingToStart || m_wf->queueRunning();
+        const bool locked = busy || s.running || s.waitingToStart || m_wf->queueRunning() || m_wf->hasPrompt();
         m_whatSpec->setEnabled(!locked);
         m_whatOneWl->setEnabled(!locked);
     }
@@ -4267,6 +4271,8 @@ void MainWindow::reloadModeWidgets() {
     m_unitT->setChecked(t);
     m_plot->setPercentT(t);
     m_ratioNm->setText(s.value("gui/ratio_nm", "").toString());
+    m_readWl = s.value("gui/read_wl", false).toBool();   // a method (or the defaults) says Spectrum or Single wavelength
+    if (m_mode == 0 || m_mode == kModeSingleWl) QTimer::singleShot(0, this, [this] { setMode(m_readWl ? kModeSingleWl : 0); });
     {
         const QSignalBlocker b(m_swNm);
         m_swNm->setValue(s.value("gui/single_nm", 520.0).toDouble());
