@@ -457,6 +457,8 @@ private slots:
             const QJsonObject bad = rig.h({{"cmd", "calib_set"}, {"nm", 450}, {"by", "reading"}});
             QVERIFY(!bad["ok"].toBool());
             QCOMPARE(rig.h({{"cmd", "calib_status"}})["calibration"].toObject()["nm"].toDouble(), 520.0);
+            QVERIFY(!rig.h({{"cmd", "calib_set"}, {"nm", QJsonValue()}})["ok"].toBool());   // not a wavelength
+            QCOMPARE(rig.h({{"cmd", "calib_status"}})["calibration"].toObject()["nm"].toDouble(), 520.0);
         }
     }
 
