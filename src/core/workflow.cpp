@@ -1070,7 +1070,11 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
         const Calibration before = c;
         if (r.contains("nm")) {
             const double nm = r["nm"].isString() ? r["nm"].toString().toDouble() : r["nm"].toDouble(NAN);
-            if (std::isfinite(c.nm) && std::abs(nm - c.nm) > 1e-9 && !(c.standards.isEmpty() && c.unknowns.isEmpty())) {
+            if (!std::isfinite(nm) || nm < 150 || nm > 3500) return err("nm=<wavelength in nm>");
+        }
+        if (r.contains("nm") && !(std::isfinite(c.nm) && std::abs(r["nm"].toDouble(r["nm"].toString().toDouble()) - c.nm) <= 1e-9)) {
+            const double nm = r["nm"].isString() ? r["nm"].toString().toDouble() : r["nm"].toDouble(NAN);
+            if (std::isfinite(c.nm) && !(c.standards.isEmpty() && c.unknowns.isEmpty())) {
                 // spectra: every point is read again at the new wavelength; readings belong to theirs
                 bool spectra = c.scan;
                 for (const QVector<CalPoint>* v : {&c.standards, &c.unknowns})
