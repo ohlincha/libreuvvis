@@ -2195,6 +2195,22 @@ void MainWindow::setMode(int mode) {
 
 // The right panel's Spectrum / Single wavelength switch, the same in every mode.
 void MainWindow::setReadWl(bool wl) {
+    if (m_mode == 3 && wl != m_readWl) {   // Calibrate: one way of measuring per calibration
+        const Workflow::Calibration& c = m_wf->calibration();
+        if (!(c.standards.isEmpty() && c.unknowns.isEmpty())) {
+            const QString was = c.scan ? "whole spectra" : "readings", now = wl ? "readings" : "whole spectra";
+            const auto a = QMessageBox::question(
+                this, "New calibration",
+                QStringLiteral("This calibration was measured by %1. Start a new calibration measured by %2?\n\n"
+                               "The current one stays saved.").arg(was, now));
+            if (a != QMessageBox::Yes) {
+                applyReadWl();   // the switch back as the calibration was measured
+                refresh();
+                return;
+            }
+            m_session.handle({{"cmd", "calib_new"}});
+        }
+    }
     m_readWl = wl;
     m_wf->settings().setValue("gui/read_wl", wl);
     if (m_mode == 0 || m_mode == kModeSingleWl) setMode(wl ? kModeSingleWl : 0);
@@ -2210,6 +2226,11 @@ void MainWindow::applyReadWl() {
         if ((wl ? m_whatWl : m_whatScan)->isChecked()) return;
         (wl ? m_whatWl : m_whatScan)->setChecked(true);
     } else if (m_mode == 3) {
+        const Workflow::Calibration& c = m_wf->calibration();
+        if (!(c.standards.isEmpty() && c.unknowns.isEmpty())) {   // a calibration with points: the switch shows how
+            m_readWl = !c.scan;   // refresh() checks the switch from the calibration
+            return;
+        }
         const int i = m_calBy->findData(wl ? "reading" : "scan");
         if (i >= 0 && i != m_calBy->currentIndex()) {
             m_calBy->setCurrentIndex(i);
