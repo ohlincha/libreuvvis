@@ -1076,10 +1076,18 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
                     for (CalPoint& q : *v)
                         if (!q.spectrum.isEmpty()) q.a = valueAt(q.spectrum, nm);
         }
+        const bool hasPoints = !(c.standards.isEmpty() && c.unknowns.isEmpty());
+        if (r.contains("by") && hasPoints && (r["by"].toString() == "scan") != c.scan)   // never two ways in one calibration
+            return err(QStringLiteral("this calibration was measured by %1: start a new calibration first")
+                           .arg(c.scan ? "whole spectra" : "readings"));
+        const Calibration before = c;
         if (r.contains("path_cm")) c.pathCm = r["path_cm"].toDouble(1);
         if (r.contains("unit")) c.unit = r["unit"].toString();
         if (r.contains("through_zero")) c.throughZero = r["through_zero"].toBool();
         if (r.contains("by")) c.scan = r["by"].toString() == "scan";
+        const bool same = before.nm == c.nm && before.pathCm == c.pathCm && before.unit == c.unit &&
+                          before.throughZero == c.throughZero && before.scan == c.scan;
+        if (same && hasPoints) return ok({{"calibration", calibJson()}});   // nothing changed: nothing written
         refitAndSaveCal();
         emit changed();
         return ok({{"calibration", calibJson()}});
