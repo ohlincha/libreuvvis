@@ -449,6 +449,15 @@ private slots:
         const double at520 = lastA();
         QVERIFY2(at520 > at450 * 1.5, qPrintable(QStringLiteral("%1 %2").arg(at450).arg(at520)));   // the dye peaks near 520 nm
         QVERIFY(r["calibration"].toObject()["fit"].toObject()["ok"].toBool());
+        {   // the fit and the file follow the new wavelength; a refused change changes nothing
+            const QJsonObject cal = r["calibration"].toObject();
+            QFile f(cal["file"].toString());
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QVERIFY(QString::fromUtf8(f.readAll()).contains("wavelength_nm: 520"));
+            const QJsonObject bad = rig.h({{"cmd", "calib_set"}, {"nm", 450}, {"by", "reading"}});
+            QVERIFY(!bad["ok"].toBool());
+            QCOMPARE(rig.h({{"cmd", "calib_status"}})["calibration"].toObject()["nm"].toDouble(), 520.0);
+        }
     }
 
     // ---------------------------------------------------------------- measure, blank, autosave

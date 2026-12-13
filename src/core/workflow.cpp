@@ -1059,7 +1059,15 @@ QJsonObject Workflow::calibJson() const {
 QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
     Calibration& c = m_cal;
     if (cmd == "calib_status" || cmd == "calibration" || cmd == "calib") return ok({{"calibration", calibJson()}});
+    if ((cmd == "calib_set" || cmd == "calib_new" || cmd == "calib_use" || cmd == "calib_remove") &&
+        (m_procActive || hasPrompt()))   // never under a point being measured (or its blank asked for)
+        return err("a measurement is running: change the calibration when it is done");
     if (cmd == "calib_set") {
+        const bool hasPoints = !(c.standards.isEmpty() && c.unknowns.isEmpty());
+        if (r.contains("by") && hasPoints && (r["by"].toString() == "scan") != c.scan)   // never two ways in one calibration
+            return err(QStringLiteral("this calibration was measured by %1: start a new calibration first")
+                           .arg(c.scan ? "whole spectra" : "readings"));
+        const Calibration before = c;
         if (r.contains("nm")) {
             const double nm = r["nm"].isString() ? r["nm"].toString().toDouble() : r["nm"].toDouble(NAN);
             if (std::isfinite(c.nm) && std::abs(nm - c.nm) > 1e-9 && !(c.standards.isEmpty() && c.unknowns.isEmpty())) {
@@ -1076,11 +1084,6 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
                     for (CalPoint& q : *v)
                         if (!q.spectrum.isEmpty()) q.a = valueAt(q.spectrum, nm);
         }
-        const bool hasPoints = !(c.standards.isEmpty() && c.unknowns.isEmpty());
-        if (r.contains("by") && hasPoints && (r["by"].toString() == "scan") != c.scan)   // never two ways in one calibration
-            return err(QStringLiteral("this calibration was measured by %1: start a new calibration first")
-                           .arg(c.scan ? "whole spectra" : "readings"));
-        const Calibration before = c;
         if (r.contains("path_cm")) c.pathCm = r["path_cm"].toDouble(1);
         if (r.contains("unit")) c.unit = r["unit"].toString();
         if (r.contains("through_zero")) c.throughZero = r["through_zero"].toBool();
@@ -1110,6 +1113,10 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
         if (i < 0 || i >= v.size()) return err("index= 0 to " + QString::number(v.size() - 1));
         if (cmd == "calib_use") v[i].use = r["use"].toBool(true);
         else v.remove(i);
+        if (c.standards.isEmpty() && c.unknowns.isEmpty()) {   // nothing left: the next point starts a new file
+            c.file.clear();
+            c.number.clear();
+        }
         refitAndSaveCal();
         emit changed();
         return ok({{"calibration", calibJson()}});
@@ -2264,7 +2271,7 @@ bool Workflow::openCalibration(const QString& path, QString* error) {
     c.fit = fitLine(x, y, c.throughZero);   // not written back: the file is as it was
     m_cal = c;
     for (SampleRow& q : m_samples) concentrationFor(&q);
-    m_session->log()->note("calibration " + c.number + " opened from " + QFileInfo(path).fileName());
+    m_session->log()->note("opened the calibration " + QFileInfo(path).fileName());
     emit changed();
     return true;
 }
