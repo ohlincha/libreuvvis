@@ -54,7 +54,9 @@ QString openKind(const QString& path0, QString* resolved, QString* error) {
         if (l.contains(" single wavelength samples")) return "samples";
         if (l.contains(" calibration ")) return "calibration";
     }
-    if (l.startsWith("wavelength_nm,") && parseCsvLine(QString::fromUtf8(l)).size() > 2) return "spectra";
+    if (l.startsWith("wavelength_nm,") &&
+        (parseCsvLine(QString::fromUtf8(l)).size() > 2 || QFileInfo(path).completeBaseName().contains("_all_spectra")))
+        return "spectra";
     if (l.startsWith("time_s,")) return "series";   // absorbance against time, saved from the plot
     return "spectrum";   // a spectrum CSV (ours or another program's two columns)
 }
@@ -65,7 +67,7 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
     Spectrum s;
     s.title = QFileInfo(path).completeBaseName();
     double xf = 1, yf = 1;
-    bool wavenumbers = false, fractionT = false;
+    bool wavenumbers = false, fractionT = false, oldOwn = false;
     enum { None, XyPoints, XyData } mode = None;
     double firstX = NAN, lastX = NAN;
     int npoints = 0;
@@ -78,6 +80,8 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             const QString val = line.mid(eq + 1).trimmed();
             mode = None;
             if (key == "TITLE" && !val.isEmpty()) s.title = val;
+            else if (key == "ORIGIN") oldOwn = val.startsWith("LibreUVVis 0.") && !val.startsWith("LibreUVVis 0.8") &&
+                                               !val.startsWith("LibreUVVis 0.9");   // %T as percent before 0.8.0
             else if (key == "SPECTROMETER/DATA SYSTEM") s.instrument = val;
             else if (key == "LONG DATE") s.time = QDateTime::fromString(val, "yyyy/MM/dd HH:mm:ss");
             else if (key == "XFACTOR") xf = val.toDouble();
@@ -97,19 +101,23 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             } else if (key.startsWith("$") && !key.isEmpty()) s.meta[key.mid(1).toLower()] = val;
             continue;
         }
-        if (line.isEmpty() || line.startsWith("$$")) continue;
+        const int cm = line.indexOf("$$");   // a comment, also at the end of a data line
+        const QString data = (cm >= 0 ? line.left(cm) : line).trimmed();
+        if (data.isEmpty()) continue;
         if (mode == XyPoints) {
-            const QStringList p = line.split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts);
-            for (int k = 0; k + 1 < p.size(); k += 2) {   // one or more x, y pairs per line
-                s.x << p[k].toDouble() * xf;
-                bool ok = false;
-                const double y = p[k + 1].toDouble(&ok);
-                s.y << (ok ? y * yf : NAN);
+            const QStringList p = data.split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts);
+            for (int k = 0; k + 1 < p.size(); k += 2) {   // one or more x, y pairs per line ("?" for a missing y)
+                bool okx = false, oky = false;
+                const double x = p[k].toDouble(&okx);
+                const double y = p[k + 1].toDouble(&oky);
+                if (!okx) break;
+                s.x << x * xf;
+                s.y << (oky ? y * yf : NAN);
             }
         } else if (mode == XyData) {
-            if (line.contains(QRegularExpression("[@A-Za-z%]")))   // SQZ/DIF/DUP compression
+            if (data.contains(QRegularExpression("[@A-Za-z%]")))   // SQZ/DIF/DUP compression
                 return setErr(error, "compressed JCAMP-DX data is not supported"), false;
-            const QStringList p = line.split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
+            const QStringList p = data.split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
             QVector<double> r;
             for (const QString& v : p) r << v.toDouble();
             if (r.size() >= 2) rows << r;
@@ -125,11 +133,8 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             }
     }
     if (s.isEmpty()) return setErr(error, "no data in " + QFileInfo(path).fileName()), false;
-    if (fractionT) {   // a fraction (0-1) as the standard has it; files before 0.8.0 held percent
-        double top = 0;
-        for (double v : s.y) if (std::isfinite(v)) top = std::max(top, v);
-        if (top <= 1.5) for (double& v : s.y) v *= 100;
-    }
+    if (fractionT && !oldOwn)   // a fraction (0-1) as the standard has it; LibreUVVis before 0.8.0 wrote percent
+        for (double& v : s.y) v *= 100;
     if (wavenumbers)
         for (double& x : s.x) x = x > 0 ? 1e7 / x : NAN;
     if (s.x.size() > 1 && s.x.first() > s.x.last()) {   // ascending wavelength
@@ -190,7 +195,7 @@ bool readOwnCsv(const QString& path, OwnCsv* out, QString* error) {
     for (const QString& l0 : QString::fromUtf8(f.readAll()).split('\n')) {
         const QString l = l0.trimmed();
         if (l.isEmpty()) continue;
-        if (l.startsWith('#')) o.header << l.mid(1).trimmed();
+        if (l.startsWith('#') && o.columns.isEmpty()) o.header << l.mid(1).trimmed();   // after the names: data ("#1_001")
         else if (o.columns.isEmpty()) o.columns = parseCsvLine(l);
         else o.rows << parseCsvLine(l);
     }

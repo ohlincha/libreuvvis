@@ -1100,6 +1100,7 @@ QJsonObject Session::cmdSave(const QJsonObject& r) {
 
 QJsonObject Session::cmdOpen(const QJsonObject& r) {
     const QString path = r["path"].toString();
+    if (isActive()) return err("a measurement is running: open it when it is done");
     Spectrum s;
     QString e;
     if (!readSpectrumFile(path, &s, &e)) return err(e);

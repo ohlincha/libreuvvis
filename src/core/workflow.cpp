@@ -1951,6 +1951,12 @@ QJsonObject Workflow::cmdPreset(const QJsonObject& r) {
 QJsonObject Workflow::cmdOperator(const QJsonObject& r) {
     const QString name = r["name"].toString(r["operator"].toString()).trimmed();
     if (name.isEmpty()) return ok({{"operator", m_settings.currentOperator()}, {"folder", currentFolder()}});
+    if (name != m_settings.currentOperator()) {   // another operator: the open table and calibration are not theirs
+        if (m_procActive || hasPrompt()) return err("busy: finish or stop the measurement first");
+        m_samples.clear();
+        m_samplesFile.clear();
+        m_cal = Calibration{};
+    }
     m_settings.setCurrentOperator(name);
     emit changed();
     return ok({{"operator", name}, {"folder", currentFolder()}});
@@ -2151,13 +2157,17 @@ double num(const QString& t) {
 QString besideTable(const QString& table, const QString& file, const QDateTime& when = {}) {
     if (file.isEmpty() || QFileInfo(file).isAbsolute()) return file;
     const QString here = QFileInfo(table).absolutePath() + "/" + file;
-    if (QFileInfo::exists(here) || !when.isValid()) return here;
+    if (!when.isValid()) return here;
     const QString day = QFileInfo(table).absolutePath() + "/../" + when.date().toString("yyyy-MM-dd") + "/" + file;
-    return QFileInfo::exists(day) ? QFileInfo(day).absoluteFilePath() : here;
+    return QFileInfo::exists(day) ? QFileInfo(day).absoluteFilePath() : here;   // the day it was measured first
 }
 }  // namespace
 
 bool Workflow::openSamples(const QString& path, QString* error) {
+    if (m_procActive || hasPrompt() || m_session->isActive() || m_queueRunning || m_series.running || m_series.waitingToStart) {
+        if (error) *error = "a measurement is running: open it when it is done";
+        return false;
+    }
     OwnCsv t;
     if (!readOwnCsv(path, &t, error)) return false;
     auto col = [&t](const QString& n) { return int(t.columns.indexOf(n)); };
@@ -2181,10 +2191,6 @@ bool Workflow::openSamples(const QString& path, QString* error) {
         if (cSe >= 0) q.concSe = num(r.value(cSe));
         if (!q.name.isEmpty()) rows << q;
     }
-    if (m_procActive || hasPrompt()) {
-        if (error) *error = "busy with " + m_procName;
-        return false;
-    }
     if (rows.isEmpty()) {
         if (error) *error = "no samples in " + QFileInfo(path).fileName();
         return false;
@@ -2193,7 +2199,7 @@ bool Workflow::openSamples(const QString& path, QString* error) {
     QString unit;
     if (cConc >= 0) unit = t.columns[cConc].mid(5);
     if (!unit.isEmpty() && m_cal.standards.isEmpty()) m_cal.unit = unit;
-    if (m_cal.fit.ok || unit != m_cal.unit)
+    if (!unit.isEmpty() && unit != m_cal.unit)   // shown in the calibration's unit: worked out again (or left out)
         for (SampleRow& q : rows) concentrationFor(&q);
     m_samples = rows;
     m_samplesFile.clear();   // the opened file is kept as it is: new rows make a new table in today's folder
@@ -2203,6 +2209,10 @@ bool Workflow::openSamples(const QString& path, QString* error) {
 }
 
 bool Workflow::openCalibration(const QString& path, QString* error) {
+    if (m_procActive || hasPrompt() || m_session->isActive() || m_queueRunning || m_series.running || m_series.waitingToStart) {
+        if (error) *error = "a measurement is running: open it when it is done";
+        return false;
+    }
     OwnCsv t;
     if (!readOwnCsv(path, &t, error)) return false;
     Calibration c;
@@ -2235,10 +2245,6 @@ bool Workflow::openCalibration(const QString& path, QString* error) {
         } else if (kind == "unknown") {
             c.unknowns << p;
         }
-    }
-    if (m_procActive || hasPrompt()) {
-        if (error) *error = "busy with " + m_procName;
-        return false;
     }
     if (c.standards.isEmpty() && c.unknowns.isEmpty()) {
         if (error) *error = "no standards in " + QFileInfo(path).fileName();

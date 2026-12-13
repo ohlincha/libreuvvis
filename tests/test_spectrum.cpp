@@ -34,6 +34,27 @@ private slots:
         QCOMPARE(b.x[10], 500.0);
         QVERIFY(qFuzzyCompare(b.y[7], 0.7));
         QVERIFY(std::isnan(b.y[3]));
+        {   // %T round trip (written as a fraction), and another program's file: comments, several pairs a line, 1/cm
+            Spectrum t = s;
+            t.ordinate = kPercentT;
+            for (double& v : t.y) v = 50;
+            QVERIFY(saveSpectrumFile(t, d.filePath("t.jdx"), &e));
+            Spectrum tb;
+            QVERIFY2(readSpectrumFile(d.filePath("t.jdx"), &tb, &e), qPrintable(e));
+            QCOMPARE(tb.ordinate, kPercentT);
+            QVERIFY(qFuzzyCompare(tb.y[0], 50.0));
+            QFile o(d.filePath("other.jdx"));
+            QVERIFY(o.open(QIODevice::WriteOnly));
+            o.write("##TITLE=x\r\n##JCAMP-DX=4.24\r\n##XUNITS=1/CM\r\n##YUNITS=TRANSMITTANCE\r\n##XYPOINTS=(XY..XY)\r\n"
+                    "25000, 0.5; 20000, 0.25 $$ two pairs\r\n$$ a comment line\r\n12500, 1\r\n##END=\r\n");
+            o.close();
+            Spectrum ob;
+            QVERIFY2(readSpectrumFile(o.fileName(), &ob, &e), qPrintable(e));
+            QCOMPARE(ob.size(), 3);
+            QVERIFY(qFuzzyCompare(ob.x[0], 400.0));   // ascending nm
+            QVERIFY(qFuzzyCompare(ob.x[2], 800.0));
+            QVERIFY(qFuzzyCompare(ob.y[1], 25.0));    // %
+        }
         // the all-spectra sheet
         Spectrum t = s;
         t.x.removeFirst();
