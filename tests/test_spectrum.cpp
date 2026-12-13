@@ -1,6 +1,7 @@
 // Spectra and files: .SPC (synthetic fixture), CSV, JCAMP-DX, A <-> %T, A from a background.
 #include "core/datastore.h"
 #include "core/spectrum.h"
+#include "core/openfile.h"
 
 #include <random>
 
@@ -14,6 +15,57 @@ using namespace uvvis;
 class TestSpectrum : public QObject {
     Q_OBJECT
 private slots:
+    void ownFilesOpenAgain() {   // File > Open: JCAMP-DX, the all-spectra sheet and a sidecar give back what was saved
+        QTemporaryDir d;
+        Spectrum s;
+        s.title = "dye_001";
+        s.ordinate = kAbs;
+        s.instrument = "uv2101pc";
+        for (int i = 0; i < 11; ++i) { s.x << 400 + 10 * i; s.y << 0.1 * i; }
+        s.y[3] = NAN;
+        QString e;
+        const QString jdx = d.filePath("dye_001.jdx");
+        QVERIFY(saveSpectrumFile(s, jdx, &e));
+        Spectrum b;
+        QVERIFY2(readSpectrumFile(jdx, &b, &e), qPrintable(e));
+        QCOMPARE(b.size(), 11);
+        QCOMPARE(b.title, QStringLiteral("dye_001"));
+        QCOMPARE(b.ordinate, kAbs);
+        QCOMPARE(b.x[10], 500.0);
+        QVERIFY(qFuzzyCompare(b.y[7], 0.7));
+        QVERIFY(std::isnan(b.y[3]));
+        // the all-spectra sheet
+        Spectrum t = s;
+        t.x.removeFirst();
+        t.y.removeFirst();
+        QFile w(d.filePath("2026-12-13_all_spectra.csv"));
+        QVERIFY(w.open(QIODevice::WriteOnly));
+        w.write(DataStore::wideCsv({s, t}, {"a", "b, two"}));
+        w.close();
+        QCOMPARE(openKind(w.fileName(), nullptr, &e), QStringLiteral("spectra"));
+        QList<Spectrum> v;
+        QVERIFY2(readWideCsv(w.fileName(), &v, &e), qPrintable(e));
+        QCOMPARE(v.size(), 2);
+        QCOMPARE(v[1].title, QStringLiteral("b, two"));
+        QCOMPARE(v[0].size(), 10);   // the missing point left out
+        QCOMPARE(v[1].x.first(), 410.0);
+        // a sidecar opens its data file
+        const QString csv = d.filePath("dye_002.csv");
+        QVERIFY(saveSpectrumFile(s, csv, &e));
+        QFile j(d.filePath("dye_002.json"));
+        QVERIFY(j.open(QIODevice::WriteOnly));
+        j.write(R"({"software": "LibreUVVis 0.7.9", "kind": "spectrum"})");
+        j.close();
+        QString path;
+        QCOMPARE(openKind(j.fileName(), &path, &e), QStringLiteral("spectrum"));
+        QCOMPARE(path, csv);
+        QFile other(d.filePath("x.json"));
+        QVERIFY(other.open(QIODevice::WriteOnly));
+        other.write("{}");
+        other.close();
+        QVERIFY(openKind(other.fileName(), nullptr, &e).isEmpty());
+    }
+
     void lambdaMaxOnlyOnABand() {
         std::mt19937 rng(7);
         std::normal_distribution<double> noise(0.0, 0.002);

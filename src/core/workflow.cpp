@@ -1,4 +1,5 @@
 #include "core/workflow.h"
+#include "core/openfile.h"
 
 #include "core/methods.h"
 
@@ -2138,4 +2139,104 @@ QJsonObject Workflow::cmdMethod(const QString& cmd, const QJsonObject& r) {
     return ok({{"path", QFileInfo(path).absoluteFilePath()}, {"method", m_method}});
 }
 
+// ---------------------------------------------------------------- opening saved files
+
+namespace {
+double num(const QString& t) {
+    bool ok = false;
+    const double v = t.toDouble(&ok);
+    return ok ? v : NAN;
+}
+// a file named in a table: as written (a full path), else next to the table
+QString besideTable(const QString& table, const QString& file) {
+    if (file.isEmpty() || QFileInfo(file).isAbsolute()) return file;
+    return QFileInfo(table).path() + "/" + file;
+}
+}  // namespace
+
+bool Workflow::openSamples(const QString& path, QString* error) {
+    OwnCsv t;
+    if (!readOwnCsv(path, &t, error)) return false;
+    auto col = [&t](const QString& n) { return int(t.columns.indexOf(n)); };
+    int cConc = -1, cSe = -1;
+    for (int k = 0; k < t.columns.size(); ++k) {
+        if (t.columns[k].startsWith("conc_SE_")) cSe = k;
+        else if (t.columns[k].startsWith("conc_")) cConc = k;
+    }
+    QVector<SampleRow> rows;
+    for (const QStringList& r : t.rows) {
+        SampleRow q;
+        q.name = r.value(col("sample"));
+        q.a = num(r.value(col("A")));
+        q.sd = num(r.value(col("SD")));
+        q.n = r.value(col("n")).toInt();
+        q.time = QDateTime::fromString(r.value(col("time")), Qt::ISODate);
+        q.nm = num(r.value(col("wavelength_nm")));
+        q.blank = r.value(col("blank"));
+        q.seconds = num(r.value(col("read_s")));
+        if (cConc >= 0) q.conc = num(r.value(cConc));
+        if (cSe >= 0) q.concSe = num(r.value(cSe));
+        if (!q.name.isEmpty()) rows << q;
+    }
+    if (rows.isEmpty()) {
+        if (error) *error = "no samples in " + QFileInfo(path).fileName();
+        return false;
+    }
+    m_samples = rows;
+    m_samplesFile = path;   // new rows go on in this table
+    m_session->log()->note("samples table opened from " + QFileInfo(path).fileName());
+    emit changed();
+    return true;
+}
+
+bool Workflow::openCalibration(const QString& path, QString* error) {
+    OwnCsv t;
+    if (!readOwnCsv(path, &t, error)) return false;
+    Calibration c;
+    c.number = QFileInfo(path).completeBaseName().remove(QRegularExpression("_calibration$"));
+    c.file = path;   // new standards and unknowns go on in this file
+    c.nm = num(t.value("wavelength_nm"));
+    c.pathCm = std::isfinite(num(t.value("path_cm"))) ? num(t.value("path_cm")) : 1.0;
+    if (!t.value("unit").isEmpty()) c.unit = t.value("unit");
+    c.throughZero = t.value("through_zero") == "yes";
+    c.scan = t.value("by") == "scan";
+    auto col = [&t](const QString& n) { return int(t.columns.indexOf(n)); };
+    int cConc = -1;
+    for (int k = 0; k < t.columns.size(); ++k)
+        if (t.columns[k].startsWith("conc_") && !t.columns[k].startsWith("conc_sd_")) {
+            cConc = k;
+            break;
+        }
+    for (const QStringList& r : t.rows) {
+        CalPoint p;
+        const QString kind = r.value(col("kind"));
+        p.name = r.value(col("name"));
+        p.a = num(r.value(col("A")));
+        p.time = QDateTime::fromString(r.value(col("time")), Qt::ISODate);
+        p.file = besideTable(path, r.value(col("file")));
+        if (!p.file.isEmpty() && QFileInfo::exists(p.file)) readSpectrumFile(p.file, &p.spectrum, nullptr);
+        if (kind == "standard") {
+            p.conc = num(r.value(cConc));
+            p.use = r.value(col("used_in_fit")) != "no";
+            c.standards << p;
+        } else if (kind == "unknown") {
+            c.unknowns << p;
+        }
+    }
+    if (c.standards.isEmpty() && c.unknowns.isEmpty()) {
+        if (error) *error = "no standards in " + QFileInfo(path).fileName();
+        return false;
+    }
+    QVector<double> x, y;
+    for (const CalPoint& p : c.standards)
+        if (p.use) x << p.conc, y << p.a;
+    c.fit = fitLine(x, y, c.throughZero);   // not written back: the file is as it was
+    m_cal = c;
+    for (SampleRow& q : m_samples) concentrationFor(&q);
+    m_session->log()->note("calibration " + c.number + " opened from " + QFileInfo(path).fileName());
+    emit changed();
+    return true;
+}
+
 }  // namespace uvvis
+
