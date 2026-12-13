@@ -409,8 +409,8 @@ private slots:
             QCOMPARE(c.fit.n, 2);
             QCOMPARE(c.nm, 520.0);
             QCOMPARE(c.unit, QStringLiteral("mM"));
-            QCOMPARE(c.file, cal["file"].toString());   // goes on in its own file
-            QCOMPARE(uvvis::openKind(c.file, nullptr, &e), QStringLiteral("calibration"));
+            QVERIFY(c.file.isEmpty());   // the opened file is never rewritten: a change makes a new one
+            QCOMPARE(uvvis::openKind(cal["file"].toString(), nullptr, &e), QStringLiteral("calibration"));
         }
         // the wavelength can't change under existing standards
         QVERIFY(!rig.h({{"cmd", "calib_set"}, {"nm", 450}})["ok"].toBool());
@@ -713,7 +713,19 @@ private slots:
             QCOMPARE(other.wf->samples()[2].name, QStringLiteral("dye_003"));
             QVERIFY(std::abs(other.wf->samples()[1].a - rows[1].a) < 1e-5);   // 5 decimals in the file
             QCOMPARE(other.wf->samples()[0].nm, 520.0);
-            QCOMPARE(other.wf->samplesFile(), file);
+            QVERIFY(other.wf->samplesFile().isEmpty());   // the opened table stays as it is
+            QFile tf(file);
+            QVERIFY(tf.open(QIODevice::ReadOnly));
+            const QByteArray before = tf.readAll();
+            tf.close();
+            other.h({{"cmd", "blank"}, {"nm", 520}});
+            const QJsonObject r2 = other.h({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 1}});
+            QVERIFY2(r2["started"].toBool(), qPrintable(r2["error"].toString()));
+            QCOMPARE(other.wf->samples().size(), 4);
+            QVERIFY(!other.wf->samplesFile().isEmpty() && other.wf->samplesFile() != file);
+            QCOMPARE(dataRows(other.wf->samplesFile()), 4);
+            QVERIFY(tf.open(QIODevice::ReadOnly));
+            QCOMPARE(tf.readAll(), before);
         }
         // delete the second row
         QJsonObject r = rig.h({{"cmd", "samples_delete"}, {"index", 2}});

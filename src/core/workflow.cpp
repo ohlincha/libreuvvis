@@ -1220,15 +1220,15 @@ void Workflow::refitAndSaveCal() {
          ",mean_conc_sd_" + cu + ",time,file\n";
     for (const CalPoint& p : c.standards)
         t += QStringLiteral("standard,%1,%2,%3,%4,%5,,,,,%6,%7\n")
-                 .arg(p.name, g(p.conc, 7), g(p.a, 7), p.use ? "yes" : "no",
+                 .arg(csvField(p.name), g(p.conc, 7), g(p.a, 7), p.use ? "yes" : "no",
                       g(c.fit.ok ? p.a - (c.fit.slope * p.conc + c.fit.intercept) : NAN, 4),
-                      p.time.toString(Qt::ISODate), p.file);
+                      p.time.toString(Qt::ISODate), csvField(p.file));
     const QVector<UnknownStat> us = unknownStats(c);
     for (int i = 0; i < c.unknowns.size(); ++i) {
         const CalPoint& p = c.unknowns[i];
         t += QStringLiteral("unknown,%1,%2,%3,,,%4,%5,%6,%7,%8,%9\n")
-                 .arg(p.name, g(us[i].conc, 7), g(p.a, 7), g(us[i].sd, 3), QString::number(us[i].replicates),
-                      g(us[i].meanConc, 7), g(us[i].meanSd, 3), p.time.toString(Qt::ISODate), p.file);
+                 .arg(csvField(p.name), g(us[i].conc, 7), g(p.a, 7), g(us[i].sd, 3), QString::number(us[i].replicates),
+                      g(us[i].meanConc, 7), g(us[i].meanSd, 3), p.time.toString(Qt::ISODate), csvField(p.file));
     }
     f.write(t.toUtf8());
 }
@@ -1488,7 +1488,7 @@ bool Workflow::appendSeriesRow(const SeriesPoint& p) {
     if (!f.open(QIODevice::WriteOnly | QIODevice::Append)) return false;
     QStringList c{p.time.toString(Qt::ISODateWithMs), QString::number(p.t, 'f', 3)};
     for (double v : p.values) c << (std::isfinite(v) ? QString::number(v, 'g', 7) : QString());
-    if (m_series.fullScan) c << m_lastSpectrum.title + ".csv";
+    if (m_series.fullScan) c << csvField(m_lastSpectrum.title + ".csv");
     f.write((c.join(',') + "\n").toUtf8());
     return true;
 }
@@ -1674,8 +1674,8 @@ bool Workflow::writeSamplesCsv(const QString& path, QString* error) const {
     t += cols.join(',') + "\n";
     auto n = [](double v, int d) { return std::isfinite(v) ? QString::number(v, 'f', d) : QString(); };
     for (const SampleRow& q : m_samples) {
-        QStringList c{q.name, n(q.a, 5), n(q.sd, 5), QString::number(q.n), q.time.toString(Qt::ISODate), nmText(q.nm),
-                      q.blank, n(q.seconds, 1)};
+        QStringList c{csvField(q.name), n(q.a, 5), n(q.sd, 5), QString::number(q.n), q.time.toString(Qt::ISODate), nmText(q.nm),
+                      csvField(q.blank), n(q.seconds, 1)};
         if (conc) c << (std::isfinite(q.conc) ? QString::number(q.conc, 'g', 6) : QString())
                     << (std::isfinite(q.concSe) ? QString::number(q.concSe, 'g', 3) : QString());
         t += c.join(',') + "\n";
@@ -2147,10 +2147,13 @@ double num(const QString& t) {
     const double v = t.toDouble(&ok);
     return ok ? v : NAN;
 }
-// a file named in a table: as written (a full path), else next to the table
-QString besideTable(const QString& table, const QString& file) {
+// a file named in a table: as written (a full path), else next to the table, else in its day's folder
+QString besideTable(const QString& table, const QString& file, const QDateTime& when = {}) {
     if (file.isEmpty() || QFileInfo(file).isAbsolute()) return file;
-    return QFileInfo(table).path() + "/" + file;
+    const QString here = QFileInfo(table).absolutePath() + "/" + file;
+    if (QFileInfo::exists(here) || !when.isValid()) return here;
+    const QString day = QFileInfo(table).absolutePath() + "/../" + when.date().toString("yyyy-MM-dd") + "/" + file;
+    return QFileInfo::exists(day) ? QFileInfo(day).absoluteFilePath() : here;
 }
 }  // namespace
 
@@ -2178,12 +2181,22 @@ bool Workflow::openSamples(const QString& path, QString* error) {
         if (cSe >= 0) q.concSe = num(r.value(cSe));
         if (!q.name.isEmpty()) rows << q;
     }
+    if (m_procActive || hasPrompt()) {
+        if (error) *error = "busy with " + m_procName;
+        return false;
+    }
     if (rows.isEmpty()) {
         if (error) *error = "no samples in " + QFileInfo(path).fileName();
         return false;
     }
+    // the unit is in the column names; concentrations follow the calibration in use, if there is one
+    QString unit;
+    if (cConc >= 0) unit = t.columns[cConc].mid(5);
+    if (!unit.isEmpty() && m_cal.standards.isEmpty()) m_cal.unit = unit;
+    if (m_cal.fit.ok || unit != m_cal.unit)
+        for (SampleRow& q : rows) concentrationFor(&q);
     m_samples = rows;
-    m_samplesFile = path;   // new rows go on in this table
+    m_samplesFile.clear();   // the opened file is kept as it is: new rows make a new table in today's folder
     m_session->log()->note("samples table opened from " + QFileInfo(path).fileName());
     emit changed();
     return true;
@@ -2193,8 +2206,8 @@ bool Workflow::openCalibration(const QString& path, QString* error) {
     OwnCsv t;
     if (!readOwnCsv(path, &t, error)) return false;
     Calibration c;
+    // its name is shown; the opened file is kept as it is: a change makes a new calibration file in today's folder
     c.number = QFileInfo(path).completeBaseName().remove(QRegularExpression("_calibration$"));
-    c.file = path;   // new standards and unknowns go on in this file
     c.nm = num(t.value("wavelength_nm"));
     c.pathCm = std::isfinite(num(t.value("path_cm"))) ? num(t.value("path_cm")) : 1.0;
     if (!t.value("unit").isEmpty()) c.unit = t.value("unit");
@@ -2213,7 +2226,7 @@ bool Workflow::openCalibration(const QString& path, QString* error) {
         p.name = r.value(col("name"));
         p.a = num(r.value(col("A")));
         p.time = QDateTime::fromString(r.value(col("time")), Qt::ISODate);
-        p.file = besideTable(path, r.value(col("file")));
+        p.file = besideTable(path, r.value(col("file")), p.time);
         if (!p.file.isEmpty() && QFileInfo::exists(p.file)) readSpectrumFile(p.file, &p.spectrum, nullptr);
         if (kind == "standard") {
             p.conc = num(r.value(cConc));
@@ -2222,6 +2235,10 @@ bool Workflow::openCalibration(const QString& path, QString* error) {
         } else if (kind == "unknown") {
             c.unknowns << p;
         }
+    }
+    if (m_procActive || hasPrompt()) {
+        if (error) *error = "busy with " + m_procName;
+        return false;
     }
     if (c.standards.isEmpty() && c.unknowns.isEmpty()) {
         if (error) *error = "no standards in " + QFileInfo(path).fileName();

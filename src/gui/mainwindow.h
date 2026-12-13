@@ -105,6 +105,7 @@ private:
     void openAnyFile(const QString& path);
     void showHelp(const QString& page, const QString& title);
     QHash<QString, QPointer<QDialog>> m_help;
+    QString m_pendingOpen;   // a file to open once someone has signed in
     void openSeriesFile(const QString& path, const QString& name);
     void refreshAtPlot();
     void showCalSpectra();

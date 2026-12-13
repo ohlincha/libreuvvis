@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <algorithm>
 #include <cmath>
 
 namespace uvvis {
@@ -40,6 +41,8 @@ QString openKind(const QString& path0, QString* resolved, QString* error) {
                 path = t;
                 break;
             }
+        if (path.isEmpty() && kind == "blank")   // the UV-2101PC's blank is the instrument's baseline: no spectrum saved
+            return setErr(error, fi.fileName() + " records a blank kept in the instrument; it has no spectrum to show"), QString();
         if (path.isEmpty()) return setErr(error, "the data file of " + fi.fileName() + " is missing"), QString();
     }
     if (resolved) *resolved = path;
@@ -51,7 +54,8 @@ QString openKind(const QString& path0, QString* resolved, QString* error) {
         if (l.contains(" single wavelength samples")) return "samples";
         if (l.contains(" calibration ")) return "calibration";
     }
-    if (l.startsWith("wavelength_nm,")) return "spectra";
+    if (l.startsWith("wavelength_nm,") && parseCsvLine(QString::fromUtf8(l)).size() > 2) return "spectra";
+    if (l.startsWith("time_s,")) return "series";   // absorbance against time, saved from the plot
     return "spectrum";   // a spectrum CSV (ours or another program's two columns)
 }
 
@@ -61,6 +65,7 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
     Spectrum s;
     s.title = QFileInfo(path).completeBaseName();
     double xf = 1, yf = 1;
+    bool wavenumbers = false, fractionT = false;
     enum { None, XyPoints, XyData } mode = None;
     double firstX = NAN, lastX = NAN;
     int npoints = 0;
@@ -80,7 +85,11 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             else if (key == "FIRSTX") firstX = val.toDouble();
             else if (key == "LASTX") lastX = val.toDouble();
             else if (key == "NPOINTS") npoints = val.toInt();
-            else if (key == "YUNITS") s.ordinate = val.toUpper().startsWith("TRANSM") ? kPercentT : val.toUpper().startsWith("ABS") ? kAbs : kRaw;
+            else if (key == "XUNITS") wavenumbers = val.toUpper().startsWith("1/CM");
+            else if (key == "YUNITS") {
+                s.ordinate = val.toUpper().startsWith("TRANSM") ? kPercentT : val.toUpper().startsWith("ABS") ? kAbs : kRaw;
+                fractionT = val.toUpper().startsWith("TRANSM");   // JCAMP-DX transmittance is a fraction (checked below)
+            }
             else if (key == "XYPOINTS") mode = XyPoints;
             else if (key == "XYDATA") {
                 if (!val.contains("X++(Y..Y)")) return setErr(error, "this JCAMP-DX data form is not supported: " + val), false;
@@ -91,11 +100,12 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
         if (line.isEmpty() || line.startsWith("$$")) continue;
         if (mode == XyPoints) {
             const QStringList p = line.split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts);
-            if (p.size() < 2) continue;
-            s.x << p[0].toDouble() * xf;
-            bool ok = false;
-            const double y = p[1].toDouble(&ok);
-            s.y << (ok ? y * yf : NAN);
+            for (int k = 0; k + 1 < p.size(); k += 2) {   // one or more x, y pairs per line
+                s.x << p[k].toDouble() * xf;
+                bool ok = false;
+                const double y = p[k + 1].toDouble(&ok);
+                s.y << (ok ? y * yf : NAN);
+            }
         } else if (mode == XyData) {
             if (line.contains(QRegularExpression("[@A-Za-z%]")))   // SQZ/DIF/DUP compression
                 return setErr(error, "compressed JCAMP-DX data is not supported"), false;
@@ -115,6 +125,17 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             }
     }
     if (s.isEmpty()) return setErr(error, "no data in " + QFileInfo(path).fileName()), false;
+    if (fractionT) {   // a fraction (0-1) as the standard has it; files before 0.8.0 held percent
+        double top = 0;
+        for (double v : s.y) if (std::isfinite(v)) top = std::max(top, v);
+        if (top <= 1.5) for (double& v : s.y) v *= 100;
+    }
+    if (wavenumbers)
+        for (double& x : s.x) x = x > 0 ? 1e7 / x : NAN;
+    if (s.x.size() > 1 && s.x.first() > s.x.last()) {   // ascending wavelength
+        std::reverse(s.x.begin(), s.x.end());
+        std::reverse(s.y.begin(), s.y.end());
+    }
     *out = s;
     return true;
 }
