@@ -46,6 +46,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
+#include <memory>
 #include <QPointer>
 #include <QTextBrowser>
 #include <QSpinBox>
@@ -3500,24 +3501,34 @@ void MainWindow::showHelp(const QString& page, const QString& title) {
     d->show();
 }
 
-// File > Open: any file the program writes (and other programs' spectra), shown as when it was measured.
+// File > Open: any file the program writes (and other programs' spectra), shown as when it was measured. Not while
+// something is measured or asked for; before sign-in the file waits for the user.
 void MainWindow::openAnyFile(const QString& file) {
+    if (!m_signedIn && signInOn()) {
+        m_pendingOpen = file;
+        return;
+    }
+    if (m_session.isActive() || m_wf->hasPrompt() || m_wf->queueRunning() || m_wf->series().running ||
+        m_wf->series().waitingToStart)
+        return message("Wait until the measurement is done to open " + QFileInfo(file).fileName(), true);
     QString path, e;
     const QString kind = openKind(file, &path, &e);
-    if (kind.isEmpty()) return message(QFileInfo(file).fileName() + ": " + e, true);
-    if ((kind == "samples" || kind == "calibration") && (m_session.isBusy() || m_wf->series().running))
-        return message("Wait until the measurement is done to open " + QFileInfo(path).fileName(), true);
-    if (kind == "series") return openSeriesFile(path, QFileInfo(path).completeBaseName().remove(QRegularExpression("_series$")));
+    if (kind.isEmpty()) return message(e, true);
+    if (kind == "series") return openSeriesFile(path, QFileInfo(path).completeBaseName().remove(QRegularExpression("_(series|time)$")));
     if (kind == "samples") {
         if (!m_wf->openSamples(path, &e)) return message(e, true);
+        const auto& rows = m_wf->samples();
+        if (!rows.isEmpty() && std::isfinite(rows.last().nm)) m_swNm->setValue(rows.last().nm);
         setMode(kModeSingleWl);
         refreshSamples(true);
-        return message("Opened " + QFileInfo(path).fileName() + ": new readings are added to it");
+        return message("Opened " + QFileInfo(path).fileName() + ": new readings make a new table, the file stays as it is");
     }
     if (kind == "calibration") {
         if (!m_wf->openCalibration(path, &e)) return message(e, true);
+        m_readWl = !m_wf->calibration().scan;   // the right panel as the calibration was made: no setting is changed
+        refreshCalib();
         setMode(3);
-        return message("Opened " + QFileInfo(path).fileName() + ": new standards and unknowns are added to it");
+        return message("Opened " + QFileInfo(path).fileName() + ": changes make a new calibration file, the file stays as it is");
     }
     if (kind == "spectra") {
         QList<Spectrum> v;
@@ -3534,40 +3545,54 @@ void MainWindow::openAnyFile(const QString& file) {
         m_wheel->setSpectrum(m_current);
         m_lastName->setText(QFileInfo(path).completeBaseName());
         m_lastName->setProperty("shown", m_lastName->text());
+        m_readout->setProperty("saved", true);
         updateReadout();
+        updateRatio();
         return message(QStringLiteral("Opened %1 spectra from %2").arg(v.size()).arg(QFileInfo(path).fileName()));
     }
     if (m_mode != 0 && m_mode != kModeSingleWl) setMode(0);
     showFile(path, "file");
+    m_readout->setProperty("saved", true);
+    updateReadout();
 }
 
 void MainWindow::openSeriesFile(const QString& path, const QString& name) {
-    if (m_wf->series().running || m_wf->series().waitingToStart) return setMode(1);
     QFile in(path);
     if (!in.open(QIODevice::ReadOnly)) return message("Can't open " + path, true);
     QTextStream ts(&in);
     QStringList header;
     QVector<Workflow::SeriesPoint> pts;
     QVector<double> wls;
+    int tCol = 1;   // a series: time, elapsed_s, A…; saved from the time plot: time_s, A…
     while (!ts.atEnd()) {
         const QString l = ts.readLine();
         if (l.startsWith('#') || l.trimmed().isEmpty()) continue;
-        const QStringList c = l.split(',');
+        const QStringList c = parseCsvLine(l.trimmed());
         if (header.isEmpty()) {
             header = c;
+            tCol = header.value(0) == "time_s" ? 0 : 1;
             for (const QString& h : header)
                 if (h.startsWith("A_")) wls << QString(h).remove("A_").remove("nm").toDouble();
             continue;
         }
         Workflow::SeriesPoint p;
-        p.t = c.value(1).toDouble();
-        for (int i = 2; i < header.size(); ++i)
+        bool ok = false;
+        p.t = c.value(tCol).toDouble(&ok);
+        if (!ok) continue;
+        if (tCol == 1) p.time = QDateTime::fromString(c.value(0), Qt::ISODateWithMs);
+        for (int i = tCol + 1; i < header.size(); ++i)
             if (header[i].startsWith("A_")) p.values << (c.value(i).isEmpty() ? NAN : c.value(i).toDouble());
         const int fc = int(header.indexOf("file"));
-        if (fc >= 0 && !c.value(fc).isEmpty()) p.file = QFileInfo(path).absolutePath() + "/" + c.value(fc);
+        if (fc >= 0 && !c.value(fc).isEmpty()) {   // beside the series, else in the day's folder it was measured on
+            p.file = QFileInfo(path).absolutePath() + "/" + c.value(fc);
+            if (!QFileInfo::exists(p.file) && p.time.isValid()) {
+                const QString day = QFileInfo(path).absolutePath() + "/../" + p.time.date().toString("yyyy-MM-dd") + "/" + c.value(fc);
+                if (QFileInfo::exists(day)) p.file = QFileInfo(day).absoluteFilePath();
+            }
+        }
         pts << p;
     }
-    if (!header.contains("elapsed_s") || pts.isEmpty()) return message(QFileInfo(path).fileName() + ": no series points", true);
+    if (pts.isEmpty()) return message(QFileInfo(path).fileName() + ": no points", true);
     m_loadedPoints = pts;
     m_loadedWavelengths = wls;
     m_loadedScan = header.contains("file");
@@ -3581,11 +3606,7 @@ void MainWindow::openRow(const QJsonObject& r) {
     const QString kind = r["kind"].toString();
     const QString path = r["folder"].toString() + "/" + r["file"].toString();
     if (kind == "series") return openSeriesFile(path, r["name"].toString());
-    if (kind == "spectrum" || kind == "blank" || kind == "reading" || path.endsWith(".csv")) {
-        openAnyFile(path);   // a table or calibration opens as one, not as a spectrum
-        m_readout->setProperty("saved", true);
-        updateReadout();
-    }
+    if (path.endsWith(".csv")) openAnyFile(path);   // a table or calibration opens as one, not as a spectrum
 }
 // The session's notes, reworded for the operator; bytes stay in the traffic log.
 void MainWindow::onActivity() {
@@ -4035,6 +4056,20 @@ void MainWindow::signIn(const User& user) {
         m_demoKind.clear();
         QTimer::singleShot(50, this, [this, k, m] { runDemo(k, m); });
     }
+    if (!m_pendingOpen.isEmpty()) {   // a file named on the command line (or opened before signing in)
+        const QString f = m_pendingOpen;
+        m_pendingOpen.clear();
+        auto* t = new QTimer(this);   // opened as soon as nothing is measured (the demo measures first), up to 2 min
+        auto tries = std::make_shared<int>(0);
+        connect(t, &QTimer::timeout, this, [this, t, f, tries] {
+            const bool busy = m_session.isActive() || m_wf->hasPrompt() || m_wf->queueRunning() ||
+                              m_wf->series().running || m_wf->series().waitingToStart;
+            if (busy && ++*tries < 240) return;
+            t->deleteLater();
+            if (m_signedIn) openAnyFile(f);
+        });
+        t->start(500);
+    }
 }
 
 bool MainWindow::signInBySlug(const QString& slug) {
@@ -4057,6 +4092,7 @@ void MainWindow::signOut(const QString& how) {
         return;
     }
     m_warn->hide();
+    m_loadedSeries = false;   // an opened series is the user's view, not the next user's
     m_recorder->signOut(how);
     m_signedIn = false;
     loadMethod({{"cmd", "method_defaults"}});

@@ -49,10 +49,10 @@ and saves each under its own name.</p>
 <h3>Calibrate (Beer–Lambert)</h3>
 <ol>
 <li>Go to <b>Calibrate</b>. Set the wavelength (λmax of the shown spectrum is proposed), the unit and the path length.</li>
-<li>Type a standard's concentration and click <b>Measure standard</b>. Repeat for each standard (at least three, better
-five or more, spread over the range of the unknowns).</li>
-<li>With the concentration box empty the button reads <b>Measure unknown</b>: it measures a sample and gives its
-concentration ± s.</li>
+<li>Type the standards' concentrations under <b>Concentrations</b> (e.g. 0.1, 0.2, 0.5, 1): at least three, better five
+or more, spread over the range of the unknowns.</li>
+<li><b>Measure standard</b> measures the next one not yet measured. When all are done the button reads <b>Measure
+unknown</b>: it measures a sample and gives its concentration ± s.</li>
 <li>Untick <i>Use</i> to leave a standard out of the line. The residuals plot shows points that do not fit.</li>
 </ol>
 
@@ -61,7 +61,8 @@ concentration ± s.</li>
 <li><b>File ▸ Open…</b> opens everything the program saves: spectra (.csv, .jdx), the day's all-spectra sheet, series,
 Single wavelength tables, calibrations, or a .json sidecar (opens its data file). Spectra from the Shimadzu software
 (.SPC) and other programs' two-column CSV files open too.</li>
-<li>An opened table or calibration goes on in its own file: new readings, standards and unknowns are added to it.</li>
+<li>An opened file is never changed. New readings, standards or unknowns added to an opened table or calibration make
+a new file in today's folder, with everything shown.</li>
 <li><b>File ▸ Recent measurements</b> lists today's; <b>Clear</b> empties the view only, never the saved files.</li>
 <li><b>File ▸ Export today as one sheet</b> writes one CSV with a wavelength column and one column per spectrum.</li>
 </ul>
