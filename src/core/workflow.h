@@ -212,6 +212,11 @@ public:
         QDateTime time;
     };
     const QVector<SampleRow>& samples() const { return m_samples; }
+    // Opening saved files again (File > Open): shown as when they were measured. The opened file is never changed:
+    // new rows, standards or unknowns make a new file in today's folder with everything shown. Not while busy.
+    // Series are opened by the GUI (shown only).
+    bool openSamples(const QString& path, QString* error);
+    bool openCalibration(const QString& path, QString* error);
     QString samplesFile() const { return m_samplesFile; }
     QString concUnit() const { return m_cal.unit; }
     double seriesRate() const;   // points per second over the last points (NaN if fewer than 2)

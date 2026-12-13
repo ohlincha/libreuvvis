@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreUVVis VERSION 0.7.9 LANGUAGES CXX)
+project(LibreUVVis VERSION 0.8.0 LANGUAGES CXX)
 
 # LibreUVVis: one program for the lab's UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC).
 # Layout:  src/core  library: drivers, simulators, traffic log, session, local API (Qt Core, SerialPort, Network)
@@ -51,7 +51,7 @@ if(LIBREUVVIS_GUI)
   file(GLOB GUI_SOURCES CONFIGURE_DEPENDS src/gui/*.cpp src/gui/*.h)
   qt_add_executable(libreuvvis-gui WIN32 MACOSX_BUNDLE ${GUI_SOURCES})
   # the icon, the stylesheet, and the bundled fonts (Inter, JetBrains Mono: SIL Open Font License 1.1)
-  qt_add_resources(libreuvvis-gui icon PREFIX "/" BASE resources FILES resources/icon.png resources/icon-small.png resources/theme.qss resources/check.png
+  qt_add_resources(libreuvvis-gui icon PREFIX "/" BASE resources FILES resources/icon.png resources/icon-small.png resources/theme.qss resources/check.png resources/help/instructions.html resources/help/methods.html
                    resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
                    resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf
                    resources/fonts/JetBrainsMono-SemiBold.ttf resources/fonts/Inter-OFL.txt

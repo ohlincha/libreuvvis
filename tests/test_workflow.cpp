@@ -5,6 +5,7 @@
 #include "core/datastore.h"
 #include "core/session.h"
 #include "core/workflow.h"
+#include "core/openfile.h"
 
 #include <QDir>
 #include <QFile>
@@ -397,6 +398,20 @@ private slots:
         // leaving a standard out refits
         r = rig.h({{"cmd", "calib_use"}, {"index", 0}, {"use", false}});
         QCOMPARE(r["calibration"].toObject()["fit"].toObject()["n"].toInt(), 2);
+        {   // opened again (File > Open) elsewhere: the same standards, unknown and fit
+            Rig other("uv2101pc");
+            QString e;
+            QVERIFY2(other.wf->openCalibration(cal["file"].toString(), &e), qPrintable(e));
+            const auto& c = other.wf->calibration();
+            QCOMPARE(c.standards.size(), 3);
+            QCOMPARE(c.unknowns.size(), 1);
+            QVERIFY(!c.standards[0].use);
+            QCOMPARE(c.fit.n, 2);
+            QCOMPARE(c.nm, 520.0);
+            QCOMPARE(c.unit, QStringLiteral("mM"));
+            QVERIFY(c.file.isEmpty());   // the opened file is never rewritten: a change makes a new one
+            QCOMPARE(uvvis::openKind(cal["file"].toString(), nullptr, &e), QStringLiteral("calibration"));
+        }
         // the wavelength can't change under existing standards
         QVERIFY(!rig.h({{"cmd", "calib_set"}, {"nm", 450}})["ok"].toBool());
     }
@@ -689,6 +704,29 @@ private slots:
         const QString file = rig.wf->samplesFile();
         QVERIFY(file.endsWith("/samples_001.csv"));
         QCOMPARE(dataRows(file), 3);
+        {   // opened again (File > Open): the same rows, and new readings go on in the same table
+            Rig other("lambda750");
+            QString e;
+            QCOMPARE(uvvis::openKind(file, nullptr, &e), QStringLiteral("samples"));
+            QVERIFY2(other.wf->openSamples(file, &e), qPrintable(e));
+            QCOMPARE(other.wf->samples().size(), 3);
+            QCOMPARE(other.wf->samples()[2].name, QStringLiteral("dye_003"));
+            QVERIFY(std::abs(other.wf->samples()[1].a - rows[1].a) < 1e-5);   // 5 decimals in the file
+            QCOMPARE(other.wf->samples()[0].nm, 520.0);
+            QVERIFY(other.wf->samplesFile().isEmpty());   // the opened table stays as it is
+            QFile tf(file);
+            QVERIFY(tf.open(QIODevice::ReadOnly));
+            const QByteArray before = tf.readAll();
+            tf.close();
+            other.h({{"cmd", "blank"}, {"nm", 520}});
+            const QJsonObject r2 = other.h({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 1}});
+            QVERIFY2(r2["started"].toBool(), qPrintable(r2["error"].toString()));
+            QCOMPARE(other.wf->samples().size(), 4);
+            QVERIFY(!other.wf->samplesFile().isEmpty() && other.wf->samplesFile() != file);
+            QCOMPARE(dataRows(other.wf->samplesFile()), 4);
+            QVERIFY(tf.open(QIODevice::ReadOnly));
+            QCOMPARE(tf.readAll(), before);
+        }
         // delete the second row
         QJsonObject r = rig.h({{"cmd", "samples_delete"}, {"index", 2}});
         QVERIFY(r["ok"].toBool());

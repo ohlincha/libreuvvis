@@ -1,0 +1,95 @@
+<html><body>
+<h2>Methods and references</h2>
+<p>What LibreUVVis calculates, how, and when to trust it. Numbers in brackets refer to the list at the end.</p>
+
+<h3>Absorbance and transmittance</h3>
+<p>Transmittance is the fraction of light that passes the sample, T = I/I<sub>0</sub>; absorbance is
+A = −log<sub>10</sub> T [1, 2]. %T = 100·10<sup>−A</sup>. Spectra are saved as measured, normally as A; the plot can
+show A as %T. The Lambda 750's energy ordinates (E1, E2), reflectance and a scan without a matching blank are saved
+as the raw signal.</p>
+<ul>
+<li><b>Lambda 750:</b> the blank is a background scan kept by the program; the sample's absorbance is
+A = log<sub>10</sub>(E<sub>blank</sub>/E<sub>sample</sub>) at each wavelength. Measure runs an auto zero (0 %T) before
+each scan, as the vendor software does.</li>
+<li><b>UV-2101PC:</b> the blank is the instrument's own baseline, followed by an auto zero with the blank in; the
+instrument returns A.</li>
+<li>Single wavelength: the blank is read at that wavelength only; a reading is the mean of the values over the set
+time, with their standard deviation (SD) and number (n).</li>
+</ul>
+<p><b>When to trust it:</b> above about A = 2 less than 1 % of the light reaches the detector, and stray light and
+noise make A too low and the line bend. Dilute, or use a shorter cuvette, to keep A roughly between 0.1 and 1.5. Below
+about 0.05 the noise of the reading is a large part of A.</p>
+
+<h3>Beer–Lambert calibration</h3>
+<p>For a dilute solution A = ε·l·c, with ε the molar absorption coefficient, l the path length and c the concentration
+[3, 4]. LibreUVVis fits a straight line A = b·c + a to the standards in use by least squares (or through zero,
+A = b·c, when chosen), and reports [5]:</p>
+<ul>
+<li>the slope b and intercept a, with their standard errors s<sub>b</sub> = s<sub>y/x</sub>/√S<sub>xx</sub> and
+s<sub>a</sub> = s<sub>y/x</sub>·√(Σc²/(n·S<sub>xx</sub>)), where S<sub>xx</sub> = Σ(c − c̄)². Through zero there is no
+intercept, and S<sub>xx</sub> = Σc²;</li>
+<li>s<sub>y/x</sub>, the residual standard deviation, √(Σ(A − Â)²/(n − 2)) (n − 1 through zero);</li>
+<li>R² (through zero: about zero, not about the mean, so it is not comparable with the usual R²);</li>
+<li>the molar absorption coefficient ε = b/l with b converted to A per mol/L (× 10³ for mM, × 10⁶ for µM), in
+L mol⁻¹ cm⁻¹; for mg/L the mass absorption coefficient, in L mg⁻¹ cm⁻¹;</li>
+<li>the residual of each standard, plotted under the line.</li>
+</ul>
+<p><b>Unknowns:</b> c<sub>0</sub> = (A<sub>0</sub> − a)/b, with the standard error of a concentration read from a
+calibration line [5]:</p>
+<p>s<sub>c0</sub> = (s<sub>y/x</sub>/|b|)·√(1/m + 1/n + (A<sub>0</sub> − Ā)²/(b²·S<sub>xx</sub>))</p>
+<p>where m is the number of replicates of the unknown (1 for a single one), n the number of standards, Ā the mean A of the
+standards. Through zero the bracket is 1/m + A<sub>0</sub>²/(b²·Σc²). Unknowns with the same name
+(<i>soil_001</i>, <i>soil_002</i> …) are pooled as replicates: their mean A gives the mean concentration with m equal to
+the number of replicates.</p>
+<p><b>When to trust it:</b> a high R² does not show that the line is straight [6]. Look at the residuals: they should
+scatter at random around zero, not curve. Use at least five standards spread over the range of the unknowns, and do not
+read unknowns outside that range. The standard error covers the scatter about the line, not errors in the standards
+themselves, in the path length or from other absorbing species. Force the line through zero only when the blank is
+right and the intercept is within about two s<sub>a</sub> of zero.</p>
+
+<h3>λmax</h3>
+<p>λmax is meant to mark a band, not the highest point. It needs at least seven points. For each point away from the
+ends of the range (the outer 1 %, at least two points, are not candidates) the program finds its prominence: its height
+above the higher of the lowest values on either side. The point with the largest prominence is λmax if that prominence
+is at least 10 times the noise and at least 0.002 A. The noise is estimated from the point-to-point scatter, as the
+median absolute second difference scaled to a standard deviation: σ = 1.4826·median|y<sub>i−1</sub> − 2y<sub>i</sub> +
+y<sub>i+1</sub>|/√6. The factor 1.4826 makes a median absolute deviation estimate the standard deviation of normal
+noise [7, 8]; √6 assumes independent noise of the same size at each point (a second difference of such noise has six
+times its variance). The thresholds are this program's choices.</p>
+<p><b>When to trust it:</b> a band whose top lies in the outer 1 % of the range, or a smooth spectrum with a single
+spike, can give a wrong mark; look at the plot. λmax is a data point, so it is no finer than the data interval: scan
+with a small interval (and a slit no wider than the band needs) when the position matters.</p>
+
+<h3>Time series</h3>
+<p>Each point is A at the chosen wavelengths (or a whole spectrum) and its time since the start. The rate shown is
+points per second over the last points. Missed points (the instrument was busy or the connection dropped) are counted,
+not filled in. No kinetic model is fitted: export the series and fit it where the model can be chosen and checked.</p>
+
+<h3>Files</h3>
+<p>Spectra are saved as CSV (wavelength, value) and JCAMP-DX 4.24 [9] (##XYPOINTS; %T is written with YFACTOR 0.01, so
+that the values mean transmittance as a fraction, as the standard has it), with a .json sidecar holding the
+settings, instrument, blank, user and time. Series, Single wavelength tables and calibrations are CSV with the
+settings in # lines at the top. All of them open again with File ▸ Open.</p>
+
+<h3>References</h3>
+<ol>
+<li>IUPAC, <i>Compendium of Chemical Terminology</i> (Gold Book), "absorbance".
+<a href="https://doi.org/10.1351/goldbook.A00028">doi:10.1351/goldbook.A00028</a></li>
+<li>IUPAC, <i>Compendium of Chemical Terminology</i> (Gold Book), "transmittance".
+<a href="https://doi.org/10.1351/goldbook.T06484">doi:10.1351/goldbook.T06484</a></li>
+<li>A. Beer, Bestimmung der Absorption des rothen Lichts in farbigen Flüssigkeiten. <i>Ann. Phys.</i> 162 (1852)
+78–88. <a href="https://doi.org/10.1002/andp.18521620505">doi:10.1002/andp.18521620505</a></li>
+<li>J. H. Lambert, <i>Photometria sive de mensura et gradibus luminis, colorum et umbrae</i>. Augsburg, 1760.</li>
+<li>J. N. Miller, J. C. Miller, <i>Statistics and Chemometrics for Analytical Chemistry</i>, 6th ed. Pearson, Harlow,
+2010, ch. 5 (calibration: regression line, errors of slope and intercept, concentrations from the line).</li>
+<li>Analytical Methods Committee, Is my calibration linear? <i>Analyst</i> 119 (1994) 2363–2366.
+<a href="https://doi.org/10.1039/AN9941902363">doi:10.1039/AN9941902363</a></li>
+<li>F. R. Hampel, The influence curve and its role in robust estimation. <i>J. Am. Stat. Assoc.</i> 69 (1974)
+383–393. <a href="https://doi.org/10.1080/01621459.1974.10482962">doi:10.1080/01621459.1974.10482962</a></li>
+<li>P. J. Rousseeuw, C. Croux, Alternatives to the median absolute deviation. <i>J. Am. Stat. Assoc.</i> 88 (1993)
+1273–1283. <a href="https://doi.org/10.1080/01621459.1993.10476408">doi:10.1080/01621459.1993.10476408</a></li>
+<li>R. S. McDonald, P. A. Wilks, JCAMP-DX: a standard form for exchange of infrared spectra in computer readable form.
+<i>Appl. Spectrosc.</i> 42 (1988) 151–162.
+<a href="https://doi.org/10.1366/0003702884428734">doi:10.1366/0003702884428734</a></li>
+</ol>
+</body></html>

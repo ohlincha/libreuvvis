@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
         w.show();
     }
     if (!cl.positionalArguments().isEmpty())
-        w.session()->handle({{"cmd", "open"}, {"path", cl.positionalArguments().first()}});
+        QTimer::singleShot(0, &w, [&w, f = cl.positionalArguments().first()] { w.openPath(f); });
     if (cl.isSet(demo))
         QTimer::singleShot(100, &w, [&w, k = cl.value(demo), m = cl.value(mode)] { w.runDemo(k, m); });
 
