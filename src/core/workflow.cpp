@@ -2064,6 +2064,13 @@ QJsonObject Workflow::methodSettings() const {
     return {{"instrument", k}, {"params", m_session->params().toJson()}, {"instrument_settings", inst}, {"mode", mode}};
 }
 
+bool Workflow::resume(const QJsonObject& state, QString* error) {
+    if (!applyMethodSettings(state["settings"].toObject(), error)) return false;
+    m_method = state["method"].toObject();
+    emit changed();
+    return true;
+}
+
 bool Workflow::applyMethodSettings(const QJsonObject& s, QString* error) {
     if (m_procActive || m_session->isBusy()) {
         if (error) *error = "busy" + (m_procName.isEmpty() ? QString() : " with " + m_procName);
