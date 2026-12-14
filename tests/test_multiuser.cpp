@@ -188,6 +188,29 @@ private slots:
         QVERIFY(wf.currentFolder().contains("/chen-wei/"));
     }
 
+    void resumeKeepsBlank() {   // after an automatic sign-out the same user's settings come back, so the blank counts
+        QTemporaryDir dir;
+        Session session;
+        session.setSimTimeScale(0.005);
+        session.setPollInterval(0);
+        Workflow wf(&session, dir.filePath("settings.ini"), dir.filePath("data"));
+        wf.setTickInterval(0);
+        wf.setUser("Anna Berg", "anna-berg");
+        session.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}});
+        QVERIFY(session.waitIdle(60000));
+        session.handle({{"cmd", "set"}, {"start", 700}, {"end", 450}, {"step", 2}});
+        session.handle({{"cmd", "blank"}, {"name", "water"}});
+        QVERIFY(session.waitIdle(60000));
+        QVERIFY2(wf.blankReason().isEmpty(), qPrintable(wf.blankReason()));
+        const QJsonObject kept = wf.resumeState();
+        QString e;
+        QVERIFY(wf.applyMethodSettings({}, &e));         // what any other sign-in does: the defaults
+        QVERIFY(!wf.blankReason().isEmpty());
+        QVERIFY2(wf.resume(kept, &e), qPrintable(e));    // the same user again
+        QVERIFY2(wf.blankReason().isEmpty(), qPrintable(wf.blankReason()));
+        QCOMPARE(session.params().endNm, 450.0);
+    }
+
     void methodRoundTripLambda() {   // the Lambda 750's ordinate and every instrument setting in a method
         QTemporaryDir dir;
         Session session;

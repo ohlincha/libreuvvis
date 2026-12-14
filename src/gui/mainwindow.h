@@ -330,6 +330,8 @@ private:
     uvvis::UsageRecorder* m_recorder = nullptr;
     uvvis::User m_user;
     bool m_signedIn = false;
+    QString m_resumeSlug;       // the user signed out automatically, and their settings (Workflow::resumeState)
+    QJsonObject m_resumeState;
     QPushButton* m_userChip = nullptr;
     QMenu* m_userMenu = nullptr;
     QList<QMenu*> m_userMenus;      // hidden on the sign-in page

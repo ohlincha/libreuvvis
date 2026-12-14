@@ -155,6 +155,10 @@ public:
     // Applies a method's settings over the defaults (an empty object: the defaults). Instrument settings that differ
     // from those sent are sent now if connected and idle, else as soon as it is (before the next measurement).
     bool applyMethodSettings(const QJsonObject& settings, QString* error);
+    // After an automatic sign-out the same user takes up where they left: every setting and the method's name, so
+    // that their blank still counts (it is kept; only its own age limit applies).
+    QJsonObject resumeState() const { return {{"settings", methodSettings()}, {"method", m_method}}; }
+    bool resume(const QJsonObject& state, QString* error);
     QJsonObject pendingInstrumentSettings() const { return m_pendingInst; }
     // A signed-in user: the operator name in the files, and the user's own folder (<root>/<folder>/<date>)
     void setUser(const QString& name, const QString& folder) {

@@ -4076,13 +4076,26 @@ void MainWindow::signIn(const User& user) {
     m_user = user;
     m_signedIn = true;
     m_wf->setUser(user.name, user.slug);
-    loadMethod({{"cmd", "method_defaults"}});   // every session starts from the defaults
+    bool resumed = false;
+    if (!m_resumeSlug.isEmpty() && m_resumeSlug == user.slug) {   // back after an automatic sign-out
+        QString e;
+        resumed = m_wf->resume(m_resumeState, &e);
+        if (resumed) {
+            reloadModeWidgets();
+            refresh();
+            syncMethodBox();
+        }
+    }
+    if (!resumed) m_loadedSeries = false;
+    m_resumeSlug.clear();
+    m_resumeState = {};
+    if (!resumed) loadMethod({{"cmd", "method_defaults"}});   // every other session starts from the defaults
     refreshMethods();
     QString e;
     if (!m_recorder->signIn(user.name, user.slug, user.group, &e)) QMessageBox::warning(this, "Usage log", e);
     m_lastInput = QDateTime::currentDateTime();
     m_stack->setCurrentWidget(m_main);
-    message({});
+    message(resumed ? QStringLiteral("Signed in again: the settings are as you left them.") : QString());
     updateForUser();
     refresh();
     refreshToday();
@@ -4127,10 +4140,16 @@ void MainWindow::signOut(const QString& how) {
         return;
     }
     m_warn->hide();
-    m_loadedSeries = false;   // an opened series is the user's view, not the next user's
+    if (how != "auto sign-out") m_loadedSeries = false;   // an opened series is the user's view, not the next user's
+    if (how == "auto sign-out") {   // the same user signing in again takes up where they left (their blank too)
+        m_resumeSlug = m_user.slug;
+        m_resumeState = m_wf->resumeState();
+    } else {
+        m_resumeSlug.clear();
+    }
     m_recorder->signOut(how);
     m_signedIn = false;
-    loadMethod({{"cmd", "method_defaults"}});
+    loadMethod({{"cmd", "method_defaults"}});   // an automatic sign-out keeps a copy for the same user (m_resumeState)
     refreshMethods();
     message({});
     if (signInOn()) {
