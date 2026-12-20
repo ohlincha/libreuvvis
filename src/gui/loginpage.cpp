@@ -5,6 +5,7 @@
 #include "gui/widgets.h"
 
 #include <QAction>
+#include <QToolTip>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -186,11 +187,16 @@ bool LoginPage::eventFilter(QObject* o, QEvent* e) {
 }
 
 void LoginPage::start() {
-    if (!m_list->currentItem()) {
-        if (m_list->count() == 1) m_list->setCurrentRow(0);
-        else return;
+    // the highlighted name (a click, the keyboard or assistive tools may set only the selection, not the current row)
+    QListWidgetItem* item = !m_list->selectedItems().isEmpty() ? m_list->selectedItems().first() : m_list->currentItem();
+    if (!item && m_list->count() == 1) item = m_list->item(0);
+    if (!item) {
+        QToolTip::showText(m_list->mapToGlobal(QPoint(12, 12)), QStringLiteral("Choose your name first."), m_list);
+        m_list->setFocus();
+        return;
     }
-    const User* u = m_store.find(m_list->currentItem()->data(Qt::UserRole).toString());
+    m_list->setCurrentItem(item);
+    const User* u = m_store.find(item->data(Qt::UserRole).toString());
     if (u) emit signIn(*u);
 }
 
