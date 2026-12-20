@@ -534,6 +534,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         m_statusError.clear();
     }
     const double scale = r.contains("time_scale") ? r["time_scale"].toDouble(1) : m_simScale;
+    m_activeSimScale = scale;
     const ScanParams p = params();
     {
         QMutexLocker l(&m_mutex);
@@ -1152,6 +1153,7 @@ QJsonObject Session::cmdSim(const QJsonObject& r) {
         now = st->simulator()->option(key);
     }, Qt::BlockingQueuedConnection);
     if (!done) return err(e);
+    if (key == "time_scale" && now.isDouble()) m_activeSimScale = now.toDouble();
     return ok({{"key", key}, {"value", now}});
 }
 

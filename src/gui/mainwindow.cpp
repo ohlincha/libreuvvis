@@ -2761,6 +2761,13 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 // ---------------------------------------------------------------- state -> widgets
 
 void MainWindow::refresh() {
+    {   // the shortest series interval follows the connection (the simulator runs faster than an instrument)
+        const QString conn = QStringLiteral("%1|%2|%3").arg(m_session.isConnected()).arg(m_session.isSimulated()).arg(m_session.simTimeScale());
+        if (conn != property("seriesConn").toString()) {
+            setProperty("seriesConn", conn);
+            updateSeriesSummary();
+        }
+    }
     {   // a series or queue that starts (also from the local API) shows its own view
         const bool series = m_wf->series().running || m_wf->series().waitingToStart, queue = m_wf->queueRunning();
         const bool started = (series && !property("seriesOn").toBool()) || (queue && !property("queueOn").toBool());
@@ -3922,8 +3929,8 @@ void MainWindow::updateSeriesSummary() {
         need = wls.size() == 1 ? 1.5 : wls.size() * 10.0;
     }
     if (!std::isfinite(need)) need = 0;
-    if (m_session.isConnected() && m_session.isSimulated()) need *= 0.1;   // the simulator runs 10x faster
-    {
+    if (m_session.isConnected() && m_session.isSimulated()) need *= m_session.simTimeScale();   // the simulator runs faster
+    if (!m_everyN->hasFocus()) {
         const QSignalBlocker block(m_everyN);
         m_everyN->setMinimum(std::ceil(need / mul[m_everyUnit->currentIndex()] * 10) / 10);
     }

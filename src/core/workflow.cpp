@@ -610,6 +610,8 @@ void Workflow::onJobFinished(const QString& job, bool r, const QString& e) {
     }
     if (job == "connect" && r && !m_pendingInst.isEmpty())
         QTimer::singleShot(0, this, [this] { sendPendingInstrumentSettings(); });
+    if (job == "connect" && r && m_series.running) sendReaction();   // a new simulator: the reaction goes on where it was
+    if (!m_procActive) endReactionIfFree();
     if (!m_procActive || m_expectJob.isEmpty() || job != m_expectJob) return;
     m_expectJob.clear();
     if (!r) {
@@ -635,6 +637,7 @@ void Workflow::endProcedure(bool r, const QString& e) {
     m_procEnd = nullptr;
     m_lastResultError = r ? QString() : e;
     if (f) f(r, e);
+    endReactionIfFree();   // before anyone waiting for idle measures again
     m_session->reportResult(name, r, e);
     emit changed();
 }
@@ -1639,7 +1642,6 @@ void Workflow::tick() {
                 m_series.retryAt = now().addMSecs(qint64(m_retryDelayS * 1000));
             } else {
                 m_series.retryAt = {};
-                sendReaction();   // a new simulator: the reaction goes on where it was
             }
             emit changed();
         });

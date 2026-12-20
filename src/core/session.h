@@ -53,7 +53,7 @@ public:
     void setPollInterval(int ms);   // idle status polling while connected (default 1500 ms, 0 = off)
     // Simulator speed for "sim" connections (1 = recorded timing). Tests use small values.
     void setSimTimeScale(double s) { m_simScale = s; }
-    double simTimeScale() const { return m_simScale; }
+    double simTimeScale() const { return m_activeSimScale; }   // the connected simulator's (connect or sim time_scale)
     // No idle status polling while readings follow one another (a time series): a poll would delay them.
     void setPollPaused(bool on) { m_pollPaused = on; }
 
@@ -153,6 +153,7 @@ private:
     double m_atNm = NAN;   // worker: the wavelength set by the last read_at (NaN: unknown)
     int m_pollMs = 1500;
     double m_simScale = 1.0;
+    std::atomic<double> m_activeSimScale{1.0};
     ConfirmFn m_confirm;
     QString m_logDir;
     TrafficLog m_log;
