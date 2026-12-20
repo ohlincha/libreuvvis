@@ -3835,8 +3835,7 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
     if (mode == "blank-prompt") {   // the range changes, so the next scan asks for a blank (skippable)
         m_session.handle({{"cmd", "preset_set"}, {"name", "uvvis"}});
         m_session.handle({{"cmd", "measure"}, {"prompt", true}});
-    } else if (mode == "series") {
-        m_session.handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", 900}});
+    } else if (mode == "series" || mode == "series-heatmap") {   // a simulated reaction (series-heatmap: as a heat map)
         m_session.handle({{"cmd", "sample"}, {"name", "dye_kinetics"}});
         m_everyN->setValue(1);
         m_everyUnit->setCurrentIndex(0);
@@ -3844,6 +3843,7 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         m_forUnit->setCurrentIndex(0);
         m_whatScan->setChecked(true);
         setMode(1);
+        if (mode == "series-heatmap") m_styleBar->setStyle(PlotWidget::HeatMap);
         onBigButton();
     } else if (mode == "wavelength") {   // Single wavelength: a blank at 520 nm, then seven samples
         m_session.handle({{"cmd", "sample"}, {"name", "dye"}});
