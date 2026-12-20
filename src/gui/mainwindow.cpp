@@ -887,11 +887,18 @@ QWidget* MainWindow::buildMain() {
     connect(m_styleBar, &PlotStyleBar::addWavelength, this, &MainWindow::addPick);
     connect(m_styleBar, &PlotStyleBar::clearWavelengths, this, &MainWindow::clearPicks);
     connect(m_styleBar, &PlotStyleBar::exportRequested, this, &MainWindow::saveTimeCsv);
-    connect(m_styleBar, &PlotStyleBar::changed, this, [this] {   // A vs t with nothing chosen yet: λmax of the newest
-        if (!m_styleBar->seriesMode() || m_styleBar->style() != PlotStyleBar::kAtWavelength || !m_picks.isEmpty()) return;
+    // A vs t chosen with nothing picked yet: λmax of the newest spectrum (only on switching to A vs t, never on a
+    // wavelength being typed)
+    connect(m_styleBar, &PlotStyleBar::changed, this, [this, prev = -1]() mutable {
+        const int style = m_styleBar->style();
+        const bool entered = style == PlotStyleBar::kAtWavelength && prev != style;
+        prev = style;
+        if (!entered || !m_styleBar->seriesMode() || !m_picks.isEmpty()) return;
         double lm = m_styleBar->atNm(), am;
         if (!m_seriesSpec.isEmpty() && lambdaMax(m_seriesSpec.last(), &lm, &am)) {}
-        QTimer::singleShot(0, this, [this, lm] { addPick(lm); });
+        QTimer::singleShot(0, this, [this, lm] {
+            if (m_picks.isEmpty()) addPick(lm);
+        });
     });
     cv->addWidget(m_styleBar);
     m_split = new QSplitter(Qt::Vertical);
@@ -2334,7 +2341,7 @@ void MainWindow::updateView() {
     bool showPlot = true, showTime = false;
     if (series && !scan) { showPlot = false; showTime = true; }
     else if (scan) {
-        if (m_splitBtn->isChecked()) showTime = true;
+        if (m_splitBtn->isChecked() && !m_picks.isEmpty()) showTime = true;
         else { showTime = m_styleBar && m_styleBar->style() == PlotStyleBar::kAtWavelength; showPlot = !showTime; }
     }
     const bool at = !scan && showPlot && m_atPlot && m_styleBar && m_styleBar->isVisibleTo(this) &&
@@ -2401,6 +2408,10 @@ void MainWindow::addPick(double nm) {
 
 void MainWindow::clearPicks() {
     m_picks.clear();
+    {   // nothing to plot against time: no split view either
+        QSignalBlocker b(m_splitBtn);
+        m_splitBtn->setChecked(false);
+    }
     m_styleBar->setPicks(m_picks);
     m_plot->setMarkers({}, {});
     refreshSeries(true);
