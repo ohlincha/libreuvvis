@@ -675,7 +675,7 @@ private slots:
         QCOMPARE(side["end_reason"].toString(), QStringLiteral("done"));
         // A at 520 nm, as a series of readings: the simulator's reaction starts without product (the fake clock does not
         // move the simulator's own time, so no rise is checked here)
-        QVERIFY2(rig.wf->series().data[0].values[0] < 0.6, qPrintable(QString::number(rig.wf->series().data[0].values[0])));
+        QVERIFY2(rig.wf->series().data[0].values[0] < 0.6 && rig.wf->series().data[0].values[0] > -0.05, qPrintable(QString::number(rig.wf->series().data[0].values[0])));
         QVERIFY(!rig.session.handle({{"cmd", "series_stop"}})["ok"].toBool());
     }
 

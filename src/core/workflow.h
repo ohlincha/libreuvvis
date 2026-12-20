@@ -325,6 +325,12 @@ private:
     QJsonObject m_method;        // the method loaded: name, path, shared, settings
     std::function<QDateTime()> m_clock;
     QTimer* m_timer = nullptr;
+    // the simulator's reaction during a series (wall-clock time constant; 0: none) and its start
+    double m_reactionTauWall = 0;
+    QDateTime m_reactionStart;
+    bool m_reactionEnd = false;   // switch it off once the session is free
+    void sendReaction();
+    void endReactionIfFree();
     double m_retryDelayS = 10;
 
     QString m_sampleName = "sample";

@@ -1500,7 +1500,10 @@ void Workflow::beginSeries() {
     if (isSimulated()) {   // the simulator runs a reaction over the series: a band at 420 nm turns into one at 520 nm
         m_session->handle({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
         const double span = s.untilStop ? 900 : std::max(1, s.schedule.total - 1) * std::max(1.0, double(s.schedule.everyS));
-        m_session->handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", std::max(20.0, span / 3)}});
+        m_reactionTauWall = std::max(20.0, span / 3);   // wall-clock s
+        m_reactionStart = s.schedule.start.isValid() && s.schedule.start > now() ? s.schedule.start : now();
+        m_reactionEnd = false;
+        sendReaction();
     }
     m_session->log()->note("time series " + s.number + " started: " + row["note"].toString());
     emit changed();
@@ -1553,6 +1556,21 @@ double Workflow::seriesRate() const {
     return dt > 0 ? (n - 1) / dt : NAN;
 }
 
+// the simulator's reaction for the running series, in its own (simulated) seconds, from the series' start
+void Workflow::sendReaction() {
+    if (m_reactionTauWall <= 0 || !isSimulated()) return;
+    const double scale = m_session->simTimeScale() > 0 ? m_session->simTimeScale() : 1.0;
+    const double fromWall = now().msecsTo(m_reactionStart) / 1000.0;   // negative once it has begun
+    m_session->handle({{"cmd", "sim"}, {"key", "kinetics"},
+                       {"value", QJsonObject{{"tau", m_reactionTauWall / scale}, {"from", fromWall / scale}}}});
+}
+
+void Workflow::endReactionIfFree() {
+    if (!m_reactionEnd || m_session->isBusy()) return;
+    m_reactionEnd = false;
+    if (isSimulated()) m_session->handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", 0}});
+}
+
 void Workflow::finishSeries(const QString& why) {
     Series& s = m_series;
     if (!s.running && !s.waitingToStart) return;
@@ -1561,7 +1579,11 @@ void Workflow::finishSeries(const QString& why) {
     s.waitingToStart = false;
     s.ended = now();
     m_session->setPollPaused(false);
-    if (isSimulated()) m_session->handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", 0}});   // the reaction ends with the series
+    if (m_reactionTauWall > 0) {   // the reaction ends with the series (sent once the session is free)
+        m_reactionTauWall = 0;
+        m_reactionEnd = true;
+        endReactionIfFree();
+    }
     if (wasRunning && !s.file.isEmpty()) {
         const QString side = s.file.left(s.file.size() - QStringLiteral("_series.csv").size()) + ".json";
         QFile j(side);
@@ -1603,6 +1625,7 @@ void Workflow::tryReconnect(std::function<void(bool)> after) {
 
 void Workflow::tick() {
     sendPendingInstrumentSettings();
+    endReactionIfFree();
     Series& s = m_series;
     if (!s.running || m_procActive || m_session->isBusy()) return;
     const QDateTime t = now();
@@ -1616,6 +1639,7 @@ void Workflow::tick() {
                 m_series.retryAt = now().addMSecs(qint64(m_retryDelayS * 1000));
             } else {
                 m_series.retryAt = {};
+                sendReaction();   // a new simulator: the reaction goes on where it was
             }
             emit changed();
         });

@@ -216,9 +216,14 @@ bool Simulator::setOption(const QString& key, const QJsonValue& value, QString* 
         setTimeScale(value.toDouble(1.0));
         return true;
     }
-    if (key == "kinetics") {
-        m_kineticsTau = value.toDouble(0);
-        m_kineticsT0 = now();
+    if (key == "kinetics") {   // tau (s, from now), or {"tau": s, "from": s from now (negative: began earlier)}
+        if (value.isObject()) {
+            m_kineticsTau = value.toObject()["tau"].toDouble(0);
+            m_kineticsT0 = now() + value.toObject()["from"].toDouble(0);
+        } else {
+            m_kineticsTau = value.toDouble(0);
+            m_kineticsT0 = now();
+        }
         return true;
     }
     if (key == "concentration") {   // the sample's strength (1 = the usual sample), for calibrations
@@ -232,12 +237,12 @@ bool Simulator::setOption(const QString& key, const QJsonValue& value, QString* 
 double Simulator::sampleAmount() const {
     if (!m_sample) return 0;
     if (m_kineticsTau <= 0) return m_concentration;
-    return m_concentration * (1 - std::exp(-(now() - m_kineticsT0) / m_kineticsTau));
+    return m_concentration * (1 - std::exp(-std::max(0.0, now() - m_kineticsT0) / m_kineticsTau));
 }
 
 double Simulator::reactantAmount() const {
     if (!m_sample || m_kineticsTau <= 0) return 0;
-    return m_concentration * std::exp(-(now() - m_kineticsT0) / m_kineticsTau);
+    return m_concentration * std::exp(-std::max(0.0, now() - m_kineticsT0) / m_kineticsTau);
 }
 
 QJsonValue Simulator::option(const QString& key) const {

@@ -3929,7 +3929,7 @@ void MainWindow::updateSeriesSummary() {
     }
     m_seriesWarn->setVisible(false);
     if (busy || m_forN->value() == 0) { m_seriesSummary->setVisible(false); return; }
-    const double step = std::max({0.5, m_everyN->value() * mul[m_everyUnit->currentIndex()], need});
+    const double step = std::max({need > 0 ? std::min(0.5, need) : 0.5, m_everyN->value() * mul[m_everyUnit->currentIndex()], need});
     const qint64 total = m_forUnit->currentIndex() == 0 ? qint64(step * (m_forN->value() - 1))
                                                          : qint64(m_forN->value()) * mul[m_forUnit->currentIndex() - 1];
     QDateTime begin = QDateTime::currentDateTime();

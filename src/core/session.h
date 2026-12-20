@@ -53,6 +53,7 @@ public:
     void setPollInterval(int ms);   // idle status polling while connected (default 1500 ms, 0 = off)
     // Simulator speed for "sim" connections (1 = recorded timing). Tests use small values.
     void setSimTimeScale(double s) { m_simScale = s; }
+    double simTimeScale() const { return m_simScale; }
     // No idle status polling while readings follow one another (a time series): a poll would delay them.
     void setPollPaused(bool on) { m_pollPaused = on; }
 
