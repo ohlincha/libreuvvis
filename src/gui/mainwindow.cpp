@@ -3815,7 +3815,10 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
     if (kind == "lambda750") demo["sim_module"] = simModule();
     m_session.handle(demo);
     m_session.waitIdle(30000);
-    m_session.handle({{"cmd", "preset_set"}, {"name", "vis"}});
+    if (mode == "series-heatmap")   // a quicker scan: the dye's two bands (420, 520 nm) at 2 nm steps
+        m_session.handle({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 650}, {"end", 350}, {"step", 2}});
+    else
+        m_session.handle({{"cmd", "preset_set"}, {"name", "vis"}});
     m_session.handle({{"cmd", "sample"}, {"name", "dye_A"}});
     m_session.handle({{"cmd", "blank"}, {"name", "water"}});
     m_session.waitIdle(60000);
@@ -3840,22 +3843,19 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         m_session.handle({{"cmd", "sample"}, {"name", "dye_kinetics"}});
         m_everyN->setValue(1);
         m_everyUnit->setCurrentIndex(0);
-        m_forN->setValue(60);
+        if (mode == "series-heatmap") m_everyN->setValue(1.2);   // a little more than one scan: no point missed
+        m_forN->setValue(mode == "series-heatmap" ? 14 : 60);
         m_forUnit->setCurrentIndex(0);
         m_whatScan->setChecked(true);
         setMode(1);
-        if (mode == "series-heatmap") {   // the spectra overlaid, then stacked (3rd point), then a heat map (5th)
+        if (mode == "series-heatmap") {   // overlaid while it runs (the isosbestic point), a heat map once it is over
+            m_styleBar->setStyle(PlotWidget::Overlay);
             auto* steps = new QObject(this);
             connect(m_wf.get(), &Workflow::changed, steps, [this, steps] {
                 const int n = m_wf->series().points;
-                if (n >= 3 && !steps->property("stacked").toBool()) {
-                    steps->setProperty("stacked", true);
-                    m_styleBar->setStyle(PlotWidget::Stacked);
-                    m_styleBar->setAutoOffset(true);
-                }
-                if (n >= 5) {
-                    m_styleBar->setStyle(PlotWidget::HeatMap);
+                if (n >= 14 || (n > 0 && !m_wf->series().running)) {
                     steps->deleteLater();
+                    QTimer::singleShot(1000, this, [this] { m_styleBar->setStyle(PlotWidget::HeatMap); });
                 }
             });
         }

@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSpinBox>
 #include <cmath>
 
 using namespace uvvis;
@@ -52,21 +53,36 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
     auto* ol = new QLabel("Offset");
     ol->setProperty("role", "muted");
     sh->addWidget(ol);
+    // the slider for a quick look (square-law: most of its travel is in the small offsets one uses), the box for an
+    // exact value (figures drawn the same way each time)
     m_offset = new QSlider(Qt::Horizontal);
-    m_offset->setRange(0, 300);   // 0 to 3 A
+    m_offset->setRange(0, 300);
     m_offset->setFixedWidth(100);
     m_offset->setToolTip("Vertical step between stacked spectra");
-    m_offsetText = new QLabel("0.20 A");
-    m_offsetText->setProperty("role", "mono");
-    m_offsetText->setMinimumWidth(54);
-    connect(m_offset, &QSlider::valueChanged, this, [this] {
-        m_offsetText->setText(QStringLiteral("%1 A").arg(m_offset->value() / 100.0, 0, 'f', 2));
-        if (m_loading) return;
-        m_auto->setChecked(false);
-        save();
+    m_offsetBox = new QDoubleSpinBox;
+    m_offsetBox->setRange(0, kMaxOffset);
+    m_offsetBox->setDecimals(3);
+    m_offsetBox->setSingleStep(0.01);
+    m_offsetBox->setSuffix(" A");
+    m_offsetBox->setKeyboardTracking(false);
+    m_offsetBox->setToolTip("Vertical step between stacked spectra, in absorbance units: type a value");
+    m_offsetBox->setValue(0.2);
+    connect(m_offset, &QSlider::valueChanged, this, [this](int v) {
+        if (m_syncing) return;
+        m_syncing = true;
+        m_offsetBox->setValue(sliderToOffset(v));
+        m_syncing = false;
+        offsetEdited();
+    });
+    connect(m_offsetBox, &QDoubleSpinBox::valueChanged, this, [this](double a) {
+        if (m_syncing) return;
+        m_syncing = true;
+        m_offset->setValue(offsetToSlider(a));
+        m_syncing = false;
+        offsetEdited();
     });
     sh->addWidget(m_offset);
-    sh->addWidget(m_offsetText);
+    sh->addWidget(m_offsetBox);
     m_auto = new QPushButton("Auto");
     m_auto->setProperty("chip", true);
     m_auto->setProperty("small", true);
@@ -83,15 +99,19 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
     m_angle->setRange(-60, 60);
     m_angle->setFixedWidth(100);
     m_angle->setToolTip("Shift each spectrum sideways (waterfall); 0° is a plain stack");
-    connect(m_angle, &QSlider::valueChanged, this, [this] {
-        m_angleText->setText(QStringLiteral("%1°").arg(m_angle->value()));
+    m_angleBox = new QSpinBox;
+    m_angleBox->setRange(-60, 60);
+    m_angleBox->setSuffix("°");
+    m_angleBox->setKeyboardTracking(false);
+    m_angleBox->setToolTip("Waterfall angle in degrees (0: a plain stack): type a value");
+    connect(m_angle, &QSlider::valueChanged, this, [this](int v) {
+        const QSignalBlocker b(m_angleBox);
+        m_angleBox->setValue(v);
         if (!m_loading) save();
     });
+    connect(m_angleBox, &QSpinBox::valueChanged, m_angle, &QSlider::setValue);
     sh->addWidget(m_angle);
-    m_angleText = new QLabel("0°");
-    m_angleText->setProperty("role", "mono");
-    m_angleText->setMinimumWidth(36);
-    sh->addWidget(m_angleText);
+    sh->addWidget(m_angleBox);
     h->addWidget(m_stackBox);
     m_atBox = new QWidget;
     auto* ah = new QHBoxLayout(m_atBox);
@@ -126,18 +146,34 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
     const QString st = settings->value("gui/plot_style", "overlay").toString();
     for (int i = 0; i < 4; ++i)
         if (st == kStyleKeys[i]) m_style = i;
-    m_offset->setValue(int(std::lround(settings->value("gui/stack_offset", 0.2).toDouble() * 100)));
-    m_offsetText->setText(QStringLiteral("%1 A").arg(m_offset->value() / 100.0, 0, 'f', 2));
+    setOffsetQuietly(settings->value("gui/stack_offset", 0.2).toDouble());
     m_atNm->setValue(settings->value("gui/at_nm", 520).toDouble());
     m_auto->setChecked(settings->value("gui/stack_auto", true).toBool());
     m_angle->setValue(settings->value("gui/stack_angle", 0).toInt());
-    m_angleText->setText(QStringLiteral("%1°").arg(m_angle->value()));
+    m_angleBox->setValue(m_angle->value());
     m_loading = false;
     sync();
 }
 
 bool PlotStyleBar::autoOffset() const { return m_auto->isChecked(); }
-double PlotStyleBar::offset() const { return m_auto->isChecked() ? NAN : m_offset->value() / 100.0; }
+double PlotStyleBar::offset() const { return m_auto->isChecked() ? NAN : m_offsetBox->value(); }
+
+double PlotStyleBar::sliderToOffset(int v) { return kMaxOffset * std::pow(v / 300.0, 2); }
+int PlotStyleBar::offsetToSlider(double a) { return int(std::lround(300 * std::sqrt(std::clamp(a, 0.0, kMaxOffset) / kMaxOffset))); }
+
+void PlotStyleBar::setOffsetQuietly(double a) {   // (no save, Auto unchanged)
+    const bool was = m_syncing;
+    m_syncing = true;
+    m_offsetBox->setValue(a);
+    m_offset->setValue(offsetToSlider(a));
+    m_syncing = was;
+}
+
+void PlotStyleBar::offsetEdited() {
+    if (m_loading) return;
+    m_auto->setChecked(false);
+    save();
+}
 double PlotStyleBar::atNm() const { return m_atNm->value(); }
 bool PlotStyleBar::atNmSet() const { return m_settings->value("gui/at_nm").isValid(); }
 void PlotStyleBar::setAtNm(double nm) {
@@ -155,7 +191,7 @@ void PlotStyleBar::setStyle(int style) {
 
 void PlotStyleBar::setOffset(double a) {
     m_loading = true;
-    m_offset->setValue(int(std::lround(a * 100)));
+    setOffsetQuietly(a);
     m_loading = false;
     m_auto->setChecked(false);
     save();
@@ -171,8 +207,7 @@ void PlotStyleBar::setAngle(int degrees) { m_angle->setValue(degrees); }
 void PlotStyleBar::showAutoValue(double a) {
     if (!m_auto->isChecked() || !std::isfinite(a)) return;
     m_loading = true;
-    m_offset->setValue(int(std::lround(a * 100)));
-    m_offsetText->setText(QStringLiteral("%1 A").arg(a, 0, 'f', 2));
+    setOffsetQuietly(a);
     m_loading = false;
 }
 
@@ -201,7 +236,7 @@ void PlotStyleBar::place() {
 void PlotStyleBar::save() {
     m_settings->setValue("gui/plot_style", kStyleKeys[m_style]);
     m_settings->setValue("gui/stack_auto", m_auto->isChecked());
-    if (!m_auto->isChecked()) m_settings->setValue("gui/stack_offset", m_offset->value() / 100.0);
+    if (!m_auto->isChecked()) m_settings->setValue("gui/stack_offset", m_offsetBox->value());
     m_settings->setValue("gui/stack_angle", m_angle->value());
     sync();
     emit changed();

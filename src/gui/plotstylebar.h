@@ -8,6 +8,7 @@ namespace uvvis { class WorkflowSettings; }
 class QPushButton;
 class QDoubleSpinBox;
 class QSlider;
+class QSpinBox;
 class QLabel;
 
 class PlotStyleBar : public QWidget {
@@ -42,11 +43,17 @@ private:
     QPushButton* m_styles[4] = {};
     QWidget* m_atBox = nullptr;
     QDoubleSpinBox* m_atNm = nullptr;
-    QLabel* m_offsetText = nullptr;
+    QDoubleSpinBox* m_offsetBox = nullptr;
+    bool m_syncing = false;
+    static constexpr double kMaxOffset = 3.0;   // A
+    static double sliderToOffset(int v);
+    static int offsetToSlider(double a);
+    void setOffsetQuietly(double a);
+    void offsetEdited();
     QPushButton* m_auto = nullptr;
     QSlider* m_offset = nullptr;            // 0.01 A per step
     QSlider* m_angle = nullptr;
-    QLabel* m_angleText = nullptr;
+    QSpinBox* m_angleBox = nullptr;
     QWidget* m_stackBox = nullptr;
     bool m_loading = false;
     class QHBoxLayout *m_row1 = nullptr, *m_row2 = nullptr;

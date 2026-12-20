@@ -1503,7 +1503,7 @@ void Workflow::beginSeries() {
     if (isSimulated()) {   // the simulator runs a reaction over the series: a band at 420 nm turns into one at 520 nm
         m_session->handle({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
         const double span = s.untilStop ? 900 : std::max(1, s.schedule.total - 1) * std::max(1.0, double(s.schedule.everyS));
-        m_reactionTauWall = std::max(20.0, span / 3);   // wall-clock s
+        m_reactionTauWall = std::max(5.0, span / 3);   // wall-clock s: about 95 % turned over by the last spectrum
         m_reactionStart = s.schedule.start.isValid() && s.schedule.start > now() ? s.schedule.start : now();
         m_reactionEnd = false;
         sendReaction();

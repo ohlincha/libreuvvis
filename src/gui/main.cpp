@@ -80,7 +80,11 @@ int main(int argc, char** argv) {
     // applied again once the window exists: on X11 the font set before it (Inter) was replaced by the desktop's
     w.setTheme(cl.isSet(theme) ? cl.value(theme) : w.workflow()->settings().value("gui/theme", "dark").toString(), false);
     // never larger than the screen (selenium: 1536x864 at 125 %); small screens start maximised
-    if (QScreen* scr = w.screen()) {
+    if (qEnvironmentVariableIsSet("LIBRE_MAXIMIZED")) {   // demonstrations: the whole screen
+        w.showMaximized();
+        // again once mapped: some window managers drop the first request
+        QTimer::singleShot(400, &w, [&w] { w.setWindowState(w.windowState() | Qt::WindowMaximized); });
+    } else if (QScreen* scr = w.screen()) {
         const QRect avail = scr->availableGeometry();
         if (w.width() > avail.width() - 40 || w.height() > avail.height() - 40) {
             w.resize(std::min(w.width(), avail.width() - 40), std::min(w.height(), avail.height() - 60));
