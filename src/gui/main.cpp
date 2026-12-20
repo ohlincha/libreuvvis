@@ -4,6 +4,7 @@
 // Environment: LIBREUVVIS_SHOT=file.png[,seconds[,menu entry]] saves a picture of the window (and of the dialog the
 // menu entry opens, as file-dialog.png) and quits (tests, documentation).
 #include <cstdio>
+#include <QGuiApplication>
 #include <QDir>
 #include <QScreen>
 #include <algorithm>
@@ -80,6 +81,9 @@ int main(int argc, char** argv) {
     // applied again once the window exists: on X11 the font set before it (Inter) was replaced by the desktop's
     w.setTheme(cl.isSet(theme) ? cl.value(theme) : w.workflow()->settings().value("gui/theme", "dark").toString(), false);
     // never larger than the screen (selenium: 1536x864 at 125 %); small screens start maximised
+    if (const QString scr = qEnvironmentVariable("LIBRE_SCREEN"); !scr.isEmpty())   // demonstrations: on this screen
+        for (QScreen* sc : QGuiApplication::screens())
+            if (sc->name() == scr) w.move(sc->availableGeometry().topLeft() + QPoint(40, 40));
     if (qEnvironmentVariableIsSet("LIBRE_MAXIMIZED")) {   // demonstrations: the whole screen
         w.showMaximized();
         // again once mapped: some window managers drop the first request
