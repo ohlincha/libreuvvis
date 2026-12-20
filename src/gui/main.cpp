@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
         const QString tmp = QDir(QDir::tempPath()).filePath(QStringLiteral("LibreUVVis-demo"));
         if (settingsFile.isEmpty()) settingsFile = tmp + QStringLiteral("/settings.ini");
         if (root.isEmpty()) root = tmp + QStringLiteral("/data");
-        if (serverName.isEmpty()) serverName = QStringLiteral("libreuvvis-demo");
+        if (!cl.isSet(server)) serverName = QStringLiteral("libreuvvis-demo");   // (the option has a default)
         if (!qEnvironmentVariableIsSet("LIBREUVVIS_SHOT_USER")) qputenv("LIBREUVVIS_SHOT_USER", "guest");
     }
     MainWindow w(serverName, settingsFile, root);
