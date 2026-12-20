@@ -4,6 +4,7 @@
 // Environment: LIBREUVVIS_SHOT=file.png[,seconds[,menu entry]] saves a picture of the window (and of the dialog the
 // menu entry opens, as file-dialog.png) and quits (tests, documentation).
 #include <cstdio>
+#include <QDir>
 #include <QScreen>
 #include <algorithm>
 #include "gui/mainwindow.h"
@@ -63,7 +64,16 @@ int main(int argc, char** argv) {
     app.installEventFilter(new ToolTips(&app));
     Theme::apply(&app, cl.isSet(theme) ? cl.value(theme) : QStringLiteral("dark"));
     app.installEventFilter(new UiLog(&app));   // before the window: it sees every menu entry being added
-    MainWindow w(cl.value(server), cl.value(settings), cl.value(dataRoot));
+    // a demo never uses the user's settings, data or API name: its own in temp unless given
+    QString serverName = cl.value(server), settingsFile = cl.value(settings), root = cl.value(dataRoot);
+    if (cl.isSet(demo)) {
+        const QString tmp = QDir(QDir::tempPath()).filePath(QStringLiteral("LibreUVVis-demo"));
+        if (settingsFile.isEmpty()) settingsFile = tmp + QStringLiteral("/settings.ini");
+        if (root.isEmpty()) root = tmp + QStringLiteral("/data");
+        if (serverName.isEmpty()) serverName = QStringLiteral("libreuvvis-demo");
+        if (!qEnvironmentVariableIsSet("LIBREUVVIS_SHOT_USER")) qputenv("LIBREUVVIS_SHOT_USER", "guest");
+    }
+    MainWindow w(serverName, settingsFile, root);
     // the troubleshooting log, always on: <data folder>/logs/app-<date>.jsonl, and each session's events.jsonl
     uvvis::AppLog::instance().setContextProvider([&w] { return w.logContext(); });
     const bool crashed = uvvis::AppLog::instance().open(w.workflow()->store().root() + "/logs");
@@ -86,7 +96,7 @@ int main(int argc, char** argv) {
     if (cl.isSet(demo))
         QTimer::singleShot(100, &w, [&w, k = cl.value(demo), m = cl.value(mode)] { w.runDemo(k, m); });
 
-    if (crashed)
+    if (crashed && !cl.isSet(demo))
         QTimer::singleShot(300, &w, [&w] {
             QMessageBox::information(&w, "LibreUVVis", "LibreUVVis closed unexpectedly last time. Its log was kept.");
         });
