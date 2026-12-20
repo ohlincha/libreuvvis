@@ -3820,7 +3820,8 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
     m_session.handle({{"cmd", "blank"}, {"name", "water"}});
     m_session.waitIdle(60000);
     const bool styles = mode == "stacked" || mode == "heatmap";   // six spectra of rising concentration
-    for (int i = 0; i < (styles ? 6 : 3); ++i) {
+    const bool series = mode.startsWith("series");   // the series measures its own spectra: one sample is enough
+    for (int i = 0; i < (styles ? 6 : series ? 1 : 3); ++i) {
         if (styles) m_session.handle({{"cmd", "sim"}, {"key", "concentration"}, {"value", 0.3 + 0.15 * i}});
         m_session.handle({{"cmd", "measure"}});
         m_session.waitIdle(60000);
@@ -3843,7 +3844,21 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         m_forUnit->setCurrentIndex(0);
         m_whatScan->setChecked(true);
         setMode(1);
-        if (mode == "series-heatmap") m_styleBar->setStyle(PlotWidget::HeatMap);
+        if (mode == "series-heatmap") {   // the spectra overlaid, then stacked (3rd point), then a heat map (5th)
+            auto* steps = new QObject(this);
+            connect(m_wf.get(), &Workflow::changed, steps, [this, steps] {
+                const int n = m_wf->series().points;
+                if (n >= 3 && !steps->property("stacked").toBool()) {
+                    steps->setProperty("stacked", true);
+                    m_styleBar->setStyle(PlotWidget::Stacked);
+                    m_styleBar->setAutoOffset(true);
+                }
+                if (n >= 5) {
+                    m_styleBar->setStyle(PlotWidget::HeatMap);
+                    steps->deleteLater();
+                }
+            });
+        }
         onBigButton();
     } else if (mode == "wavelength") {   // Single wavelength: a blank at 520 nm, then seven samples
         m_session.handle({{"cmd", "sample"}, {"name", "dye"}});
