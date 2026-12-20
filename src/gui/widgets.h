@@ -99,6 +99,7 @@ public:
     void setSamples(const QStringList& names, const QVector<double>& a, const QVector<double>& sd,
                     const QString& xLabel = "Sample", const QString& yLabel = "A");
     QSize sizeHint() const override { return {900, 280}; }
+    void setDots(bool on) { m_dots = on; update(); }   // points only (each a measured value), no lines
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -109,7 +110,7 @@ private:
     QStringList m_labels;
     QVector<QColor> m_colours;
     double m_planned = 0;
-    bool m_samples = false;
+    bool m_samples = false, m_dots = true;   // a trace at a wavelength: its measured points
     QStringList m_names;
     QVector<double> m_a, m_sd;
     QString m_xLabel = "Sample", m_yLabel = "A";

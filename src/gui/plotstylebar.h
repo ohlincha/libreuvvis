@@ -28,9 +28,18 @@ public:
     void setAutoOffset(bool on);
     void setAngle(int degrees);
     void showAutoValue(double a);           // the automatic offset, shown in the box while Auto is on
+    // A series of spectra: the 4th view is absorbance against time at the chosen wavelengths (several), with Add,
+    // Clear and Export; elsewhere it is the absorbance at one wavelength in each spectrum shown
+    bool points() const;                    // the spectra as their measured points (else lines)
+    void setSeriesMode(bool on);
+    bool seriesMode() const { return m_series; }
+    void setPicks(const QVector<double>& nm);
 
 signals:
     void changed();
+    void addWavelength(double nm);          // series: Add (the wavelength in the box)
+    void clearWavelengths();
+    void exportRequested();
 
 protected:
     void resizeEvent(QResizeEvent* e) override;
@@ -43,6 +52,10 @@ private:
     QPushButton* m_styles[4] = {};
     QWidget* m_atBox = nullptr;
     QDoubleSpinBox* m_atNm = nullptr;
+    bool m_series = false;
+    QPushButton* m_pointsBtn = nullptr;
+    class QLabel* m_picksLabel = nullptr;
+    QPushButton *m_addBtn = nullptr, *m_clearBtn = nullptr, *m_exportBtn = nullptr;
     QDoubleSpinBox* m_offsetBox = nullptr;
     bool m_syncing = false;
     static constexpr double kMaxOffset = 3.0;   // A

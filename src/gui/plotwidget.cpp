@@ -430,6 +430,15 @@ void PlotWidget::paintEvent(QPaintEvent*) {
     p.save();
     p.setClipRect(r.adjusted(-2, -2, 2, 2));
     auto curve = [&](const Spectrum& s, const QColor& c, double w) {
+        if (m_points) {   // the measured values themselves
+            const double rad = std::clamp(r.width() / std::max(1, s.size()) * 0.35, 1.1, 2.6) * std::max(1.0, w / 2);
+            p.setPen(Qt::NoPen);
+            p.setBrush(c);
+            for (int i = 0; i < s.size(); ++i)
+                if (std::isfinite(s.y[i])) p.drawEllipse(QPointF(X(s.x[i]), Y(s.y[i])), rad, rad);
+            p.setBrush(Qt::NoBrush);
+            return;
+        }
         QPainterPath path;
         bool pen = false;
         for (int i = 0; i < s.size(); ++i) {

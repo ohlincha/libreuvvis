@@ -884,6 +884,15 @@ QWidget* MainWindow::buildMain() {
     cv->addWidget(m_tabRow);
     m_styleBar = new PlotStyleBar(&m_wf->settings());
     connect(m_styleBar, &PlotStyleBar::changed, this, &MainWindow::applyPlotStyle);
+    connect(m_styleBar, &PlotStyleBar::addWavelength, this, &MainWindow::addPick);
+    connect(m_styleBar, &PlotStyleBar::clearWavelengths, this, &MainWindow::clearPicks);
+    connect(m_styleBar, &PlotStyleBar::exportRequested, this, &MainWindow::saveTimeCsv);
+    connect(m_styleBar, &PlotStyleBar::changed, this, [this] {   // A vs t with nothing chosen yet: λmax of the newest
+        if (!m_styleBar->seriesMode() || m_styleBar->style() != PlotStyleBar::kAtWavelength || !m_picks.isEmpty()) return;
+        double lm = m_styleBar->atNm(), am;
+        if (!m_seriesSpec.isEmpty() && lambdaMax(m_seriesSpec.last(), &lm, &am)) {}
+        QTimer::singleShot(0, this, [this, lm] { addPick(lm); });
+    });
     cv->addWidget(m_styleBar);
     m_split = new QSplitter(Qt::Vertical);
     m_split->setChildrenCollapsible(false);
@@ -918,10 +927,10 @@ QWidget* MainWindow::buildMain() {
     m_timeTitle->setTextFormat(Qt::RichText);
     th->addWidget(m_timeTitle);
     th->addStretch(1);
-    auto* save = ghost("Export CSV");
-    save->setToolTip("Save the absorbance against time shown here as a CSV file");
-    connect(save, &QPushButton::clicked, this, &MainWindow::saveTimeCsv);
-    th->addWidget(save);
+    m_timeSave = ghost("Export CSV");
+    m_timeSave->setToolTip("Save the absorbance against time shown here as a CSV file");
+    connect(m_timeSave, &QPushButton::clicked, this, &MainWindow::saveTimeCsv);
+    th->addWidget(m_timeSave);
     tv->addLayout(th);
     m_seriesPlot = new SeriesPlot;
     tv->addWidget(m_seriesPlot, 1);
@@ -2291,7 +2300,10 @@ void MainWindow::updateView() {
         const bool calSpectra = calib && (m_splitBtn->isChecked() || m_calTabs->currentIndex() == 1);
         const bool styled = m_mode == 0 || scan || calSpectra;
         m_styleBar->setVisible(styled);
-        m_plot->setStyle(styled ? m_styleBar->style() : PlotWidget::Overlay);
+        // a series of spectra: A vs t is the time plot below; the spectra above (Split view) are then overlaid
+        const int st = m_styleBar->style() == PlotStyleBar::kAtWavelength && scan ? PlotWidget::Overlay : m_styleBar->style();
+        m_plot->setStyle(styled ? st : PlotWidget::Overlay);
+        m_timeSave->setVisible(!scan);   // (the plot bar has Export there)
     }
     if (samples) {
         m_tabRow->setVisible(false);
@@ -2302,7 +2314,8 @@ void MainWindow::updateView() {
         return;
     }
     m_tabRow->setVisible(scan || calib);
-    m_viewTabs->setVisible(scan);
+    m_viewTabs->setVisible(false);   // (wavelengths: the style bar's A vs t)
+    if (m_styleBar) m_styleBar->setSeriesMode(scan);
     m_calTabs->setVisible(calib);
     m_splitBtn->setVisible((scan && !m_picks.isEmpty()) || calib);
     m_pickHint->setVisible(false);
@@ -2320,11 +2333,11 @@ void MainWindow::updateView() {
     }
     bool showPlot = true, showTime = false;
     if (series && !scan) { showPlot = false; showTime = true; }
-    else if (scan && !m_picks.isEmpty()) {
+    else if (scan) {
         if (m_splitBtn->isChecked()) showTime = true;
-        else { showPlot = m_viewTabs->currentIndex() <= 0; showTime = !showPlot; }
+        else { showTime = m_styleBar && m_styleBar->style() == PlotStyleBar::kAtWavelength; showPlot = !showTime; }
     }
-    const bool at = showPlot && m_atPlot && m_styleBar && m_styleBar->isVisibleTo(this) &&
+    const bool at = !scan && showPlot && m_atPlot && m_styleBar && m_styleBar->isVisibleTo(this) &&
                     m_styleBar->style() == PlotStyleBar::kAtWavelength;
     m_plot->setVisible(showPlot && !at);
     if (m_atPlot) m_atPlot->setVisible(at);
@@ -2374,13 +2387,22 @@ void MainWindow::refreshAtPlot() {
     m_atPlot->setSamples(names, a, {}, "Spectrum", QStringLiteral("%1 at %2 nm").arg(unit).arg(nm, 0, 'g', 6));
 }
 
+// A series: a wavelength for "A vs t" (a click on the spectra, or Add); the view switches to it
 void MainWindow::addPick(double nm) {
-    for (int i = 0; i < m_picks.size(); ++i)
-        if (std::abs(m_picks[i] - nm) < 0.25) { m_viewTabs->setCurrentIndex(i + 1); return; }
-    m_picks << nm;
-    const int t = m_viewTabs->addTab(QStringLiteral("A at %1 nm").arg(nm, 0, 'g', 6));
-    m_viewTabs->setTabToolTip(t, "Absorbance against time at this wavelength. × removes it.");
-    m_viewTabs->setCurrentIndex(t);
+    nm = std::round(nm * 2) / 2;
+    bool have = false;
+    for (double p : m_picks) have = have || std::abs(p - nm) < 0.25;
+    if (!have) m_picks << nm;
+    m_styleBar->setPicks(m_picks);
+    if (m_styleBar->style() != PlotStyleBar::kAtWavelength) m_styleBar->setStyle(PlotStyleBar::kAtWavelength);
+    refreshSeries(true);
+    updateView();
+}
+
+void MainWindow::clearPicks() {
+    m_picks.clear();
+    m_styleBar->setPicks(m_picks);
+    m_plot->setMarkers({}, {});
     refreshSeries(true);
     updateView();
 }
@@ -3313,13 +3335,12 @@ void MainWindow::refreshSeries(bool force) {
             m_timeT << data[i].t;
             m_timeV << row;
         }
-        const int which = std::clamp(m_viewTabs->currentIndex() - 1, 0, std::max(0, int(m_picks.size()) - 1));
+        // every picked wavelength in the one plot (one line each, in its marker's colour)
         if (!m_picks.isEmpty()) {
-            labels << m_timeLabels[which];
-            cols << pickColour(which);
-            for (int i = 0; i < m_timeT.size(); ++i) { t << m_timeT[i]; v << QVector<double>{m_timeV[i][which]}; }
+            for (int k = 0; k < m_picks.size(); ++k) { labels << m_timeLabels[k]; cols << pickColour(k); }
+            for (int i = 0; i < m_timeT.size(); ++i) { t << m_timeT[i]; v << m_timeV[i]; }
         }
-        m_timeTitle->setText(m_picks.isEmpty() ? QString() : "A at " + m_timeLabels[which]);
+        m_timeTitle->setText(m_picks.isEmpty() ? QString() : "A at " + m_timeLabels.join(", "));
         if (m_mode == 1 && m_session.state()["job"].toString() != "scan" && !m_seriesSpec.isEmpty()) {
             m_lastName->setText(m_timeName);
             m_readout->setText(QStringLiteral("%1 %2 · latest %3").arg(m_seriesSpec.size()).arg(m_seriesSpec.size() == 1 ? "spectrum" : "spectra")
@@ -3343,7 +3364,7 @@ void MainWindow::refreshSeries(bool force) {
                                              : s.schedule.everyS * std::max(0, s.schedule.total - 1), cols);
     QStringList leg;
     for (int i = 0; i < labels.size(); ++i)
-        leg << QStringLiteral("<b style='color:%1'>—</b> %2").arg(cols.value(i, th.accent).name(), labels[i]);
+        leg << QStringLiteral("<b style='color:%1'>●</b> %2").arg(cols.value(i, th.accent).name(), labels[i]);
     if (scan) leg << "spectra: <span style='color:" + PlotWidget::timeColour(0).name() + "'>first</span> → <span style='color:" +
                          PlotWidget::timeColour(1).name() + "'>last</span>";
     m_seriesLegend->setText(leg.join("&nbsp;&nbsp;&nbsp;&nbsp;"));
@@ -3447,6 +3468,7 @@ void MainWindow::showSingles(const Spectrum* live) {
 
 void MainWindow::applyPlotStyle() {
     m_plot->setStack(m_styleBar->offset(), m_styleBar->angle());
+    m_plot->setPoints(m_styleBar->points());
     updateView();
     m_styleBar->showAutoValue(m_plot->autoStackOffset());
 }

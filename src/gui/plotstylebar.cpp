@@ -46,6 +46,15 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
         h->addWidget(b);
         m_styles[i] = b;
     }
+    m_pointsBtn = new QPushButton("Points");
+    m_pointsBtn->setProperty("chip", true);
+    m_pointsBtn->setProperty("small", true);
+    m_pointsBtn->setCheckable(true);
+    m_pointsBtn->setCursor(Qt::PointingHandCursor);
+    m_pointsBtn->setToolTip("Each measured value as a point (on), or the values joined by lines (off)");
+    connect(m_pointsBtn, &QPushButton::clicked, this, [this] { save(); });
+    h->addSpacing(8);
+    h->addWidget(m_pointsBtn);
     m_stackBox = new QWidget;
     auto* sh = new QHBoxLayout(m_stackBox);
     sh->setContentsMargins(10, 0, 0, 0);
@@ -135,6 +144,30 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
         emit changed();
     });
     ah->addWidget(m_atNm);
+    auto chipButton = [](const QString& text, const QString& tip) {
+        auto* b = new QPushButton(text);
+        b->setProperty("chip", true);
+        b->setProperty("small", true);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setToolTip(tip);
+        return b;
+    };
+    m_addBtn = chipButton("Add", "Add this wavelength to the plot (or click a spectrum at the wavelength)");
+    connect(m_addBtn, &QPushButton::clicked, this, [this] { emit addWavelength(m_atNm->value()); });
+    connect(m_atNm, &QAbstractSpinBox::editingFinished, this, [this] {
+        if (m_series && m_atNm->hasFocus()) emit addWavelength(m_atNm->value());
+    });
+    m_picksLabel = new QLabel;
+    m_picksLabel->setProperty("role", "mono");
+    m_clearBtn = chipButton("Clear", "Remove all wavelengths");
+    connect(m_clearBtn, &QPushButton::clicked, this, [this] { emit clearWavelengths(); });
+    m_exportBtn = chipButton("Export CSV…", "Save the absorbance against time at these wavelengths (one column each)");
+    connect(m_exportBtn, &QPushButton::clicked, this, [this] { emit exportRequested(); });
+    for (QWidget* w : {static_cast<QWidget*>(m_addBtn), static_cast<QWidget*>(m_picksLabel),
+                       static_cast<QWidget*>(m_clearBtn), static_cast<QWidget*>(m_exportBtn)}) {
+        ah->addWidget(w);
+        w->setVisible(false);
+    }
     h->addWidget(m_atBox);
     h->addStretch(1);
     m_row2->addStretch(1);
@@ -149,6 +182,7 @@ PlotStyleBar::PlotStyleBar(WorkflowSettings* settings, QWidget* parent) : QWidge
     setOffsetQuietly(settings->value("gui/stack_offset", 0.2).toDouble());
     m_atNm->setValue(settings->value("gui/at_nm", 520).toDouble());
     m_auto->setChecked(settings->value("gui/stack_auto", true).toBool());
+    m_pointsBtn->setChecked(settings->value("gui/points", false).toBool());
     m_angle->setValue(settings->value("gui/stack_angle", 0).toInt());
     m_angleBox->setValue(m_angle->value());
     m_loading = false;
@@ -183,6 +217,7 @@ void PlotStyleBar::setAtNm(double nm) {
     m_settings->setValue("gui/at_nm", m_atNm->value());
 }
 int PlotStyleBar::angle() const { return m_angle->value(); }
+bool PlotStyleBar::points() const { return m_pointsBtn->isChecked(); }
 
 void PlotStyleBar::setStyle(int style) {
     m_style = std::clamp(style, 0, 3);
@@ -211,6 +246,28 @@ void PlotStyleBar::showAutoValue(double a) {
     m_loading = false;
 }
 
+void PlotStyleBar::setSeriesMode(bool on) {
+    if (on == m_series) return;
+    m_series = on;
+    m_styles[kAtWavelength]->setText(on ? "A vs t" : "At λ");
+    m_styles[kAtWavelength]->setToolTip(on ? "Absorbance against time at the chosen wavelengths: one point per spectrum"
+                                           : "The absorbance at one wavelength in each spectrum shown (right-click the "
+                                             "plot to pick it)");
+    for (QWidget* w : {static_cast<QWidget*>(m_addBtn), static_cast<QWidget*>(m_picksLabel),
+                       static_cast<QWidget*>(m_clearBtn), static_cast<QWidget*>(m_exportBtn)})
+        w->setVisible(on);
+    place();
+}
+
+void PlotStyleBar::setPicks(const QVector<double>& nm) {
+    QStringList t;
+    for (double v : nm) t << QString::number(v, 'g', 6);
+    m_picksLabel->setText(t.isEmpty() ? QString() : t.join(", ") + " nm");
+    m_clearBtn->setEnabled(!nm.isEmpty());
+    m_exportBtn->setEnabled(!nm.isEmpty());
+    place();
+}
+
 void PlotStyleBar::resizeEvent(QResizeEvent* e) {
     QWidget::resizeEvent(e);
     place();
@@ -219,6 +276,7 @@ void PlotStyleBar::resizeEvent(QResizeEvent* e) {
 void PlotStyleBar::place() {
     int chips = 0;
     for (QPushButton* b : m_styles) chips += b->sizeHint().width() + 6;
+    chips += m_pointsBtn->sizeHint().width() + 14;
     QWidget* box = m_style == 1 ? m_stackBox : m_style == kAtWavelength ? m_atBox : nullptr;
     const bool below = box && chips + box->sizeHint().width() > width();
     for (QWidget* b : {m_stackBox, m_atBox}) {
@@ -238,6 +296,7 @@ void PlotStyleBar::save() {
     m_settings->setValue("gui/stack_auto", m_auto->isChecked());
     if (!m_auto->isChecked()) m_settings->setValue("gui/stack_offset", m_offsetBox->value());
     m_settings->setValue("gui/stack_angle", m_angle->value());
+    m_settings->setValue("gui/points", m_pointsBtn->isChecked());
     sync();
     emit changed();
 }

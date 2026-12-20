@@ -35,6 +35,7 @@ public:
     void setStyle(int style);
     int style() const { return m_style; }
     void setStack(double offset, int angleDeg);   // offset in the plot's unit; NaN = automatic
+    void setPoints(bool on) { m_points = on; update(); }   // each measured value a point (no line between)
     double autoStackOffset() const;               // 40 % of the largest spectrum's range
     QVector<uvvis::Spectrum> shownSpectra() const;   // the overlay, then the main spectrum (non-empty ones)
 
@@ -84,6 +85,7 @@ private:
     QVector<double> m_markers;
     QColor m_mainColour;
     bool m_picking = false;
+    bool m_points = false;
     class QTimer* m_clickTimer = nullptr;
     double m_pendingPick = 0;
     uvvis::Spectrum m_main, m_prev;

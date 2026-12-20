@@ -110,7 +110,8 @@ private:
     void refreshAtPlot();
     void showCalSpectra();
     bool readsOneWavelength() const;   // Measure reads at one wavelength: no scan range         // the series shown takes whole spectra
-    void addPick(double nm);           // a wavelength clicked on the series spectra
+    void addPick(double nm);
+    void clearPicks();           // a wavelength clicked on the series spectra
     QColor pickColour(int i) const;
     void loadSeriesSpectra();
     void saveTimeCsv();
@@ -223,6 +224,7 @@ private:
     QVector<QVector<double>> m_timeV;
     QStringList m_timeLabels;
     QString m_timeName;
+    QPushButton* m_timeSave = nullptr;
     int m_liveOverlayN = -1;   // series spectra in the overlay while a scan is drawn live (-1: not set up)
     bool m_loadedSeries = false, m_loadedScan = false;   // a finished series opened from Recent
     QVector<uvvis::Workflow::SeriesPoint> m_loadedPoints;

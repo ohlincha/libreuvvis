@@ -261,7 +261,19 @@ void SeriesPlot::paintEvent(QPaintEvent*) {
             if (pen) path.lineTo(q); else path.moveTo(q);
             pen = true;
         }
-        p.setPen(QPen(k < m_colours.size() ? m_colours[k] : th.series(k), 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QColor col = k < m_colours.size() ? m_colours[k] : th.series(k);
+        if (m_dots) {   // one point per measured value
+            p.setPen(Qt::NoPen);
+            p.setBrush(col);
+            const double r = m_t.size() > 300 ? 1.8 : m_t.size() > 60 ? 2.8 : 4.0;   // many readings: smaller points
+            for (int i = 0; i < m_t.size() && i < m_v.size(); ++i) {
+                const double v = k < m_v[i].size() ? m_v[i][k] : NAN;
+                if (std::isfinite(v)) p.drawEllipse(QPointF(X(m_t[i]), Y(v)), r, r);
+            }
+            p.setBrush(Qt::NoBrush);
+            continue;
+        }
+        p.setPen(QPen(col, 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.drawPath(path);
         if (!m_t.isEmpty() && !m_v.isEmpty() && k < m_v.last().size() && std::isfinite(m_v.last()[k])) {
             p.setBrush(k < m_colours.size() ? m_colours[k] : th.series(k));
