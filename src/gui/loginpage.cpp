@@ -187,8 +187,10 @@ bool LoginPage::eventFilter(QObject* o, QEvent* e) {
 }
 
 void LoginPage::start() {
-    // the highlighted name (a click, the keyboard or assistive tools may set only the selection, not the current row)
-    QListWidgetItem* item = !m_list->selectedItems().isEmpty() ? m_list->selectedItems().first() : m_list->currentItem();
+    // the highlighted (selected) name: a click, the keyboard or assistive tools all select; the current row alone
+    // is not shown, so it never counts
+    if (m_list->count() == 0) return;   // (Enter in the search field with no match)
+    QListWidgetItem* item = !m_list->selectedItems().isEmpty() ? m_list->selectedItems().first() : nullptr;
     if (!item && m_list->count() == 1) item = m_list->item(0);
     if (!item) {
         QToolTip::showText(m_list->mapToGlobal(QPoint(12, 12)), QStringLiteral("Choose your name first."), m_list);

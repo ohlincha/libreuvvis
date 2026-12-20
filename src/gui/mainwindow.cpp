@@ -3799,7 +3799,7 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         const QString who = qEnvironmentVariable("LIBREUVVIS_SHOT_USER");
         m_demoKind = kind0.isEmpty() ? QStringLiteral("uv2101pc") : kind0;
         m_demoMode = mode;
-        if (!who.isEmpty()) signInBySlug(who);
+        if (!who.isEmpty() && !QApplication::activeModalWidget()) signInBySlug(who);   // (not behind New user…)
         return;
     }
     const QString kind = normalizeKind(kind0).isEmpty() ? QStringLiteral("uv2101pc") : normalizeKind(kind0);
