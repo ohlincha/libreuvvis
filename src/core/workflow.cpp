@@ -1497,7 +1497,11 @@ void Workflow::beginSeries() {
     s.waitingToStart = false;
     s.started = now();
     m_session->setPollPaused(true);
-    if (isSimulated()) m_session->handle({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
+    if (isSimulated()) {   // the simulator runs a reaction over the series: a band at 420 nm turns into one at 520 nm
+        m_session->handle({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
+        const double span = s.untilStop ? 900 : std::max(1, s.schedule.total - 1) * std::max(1.0, double(s.schedule.everyS));
+        m_session->handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", std::max(20.0, span / 3)}});
+    }
     m_session->log()->note("time series " + s.number + " started: " + row["note"].toString());
     emit changed();
 }
@@ -1557,6 +1561,7 @@ void Workflow::finishSeries(const QString& why) {
     s.waitingToStart = false;
     s.ended = now();
     m_session->setPollPaused(false);
+    if (isSimulated()) m_session->handle({{"cmd", "sim"}, {"key", "kinetics"}, {"value", 0}});   // the reaction ends with the series
     if (wasRunning && !s.file.isEmpty()) {
         const QString side = s.file.left(s.file.size() - QStringLiteral("_series.csv").size()) + ".json";
         QFile j(side);

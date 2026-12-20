@@ -227,6 +227,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     icon.addFile(":/icon-small.png", QSize(64, 64));
     setWindowIcon(icon);
     m_session.setLogDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs");
+    m_session.setSimTimeScale(0.1);   // the simulator runs 10x faster than the instrument (a scan in seconds)
     // No question before connecting (the operator asked): pressing Connect is the operator's OK, so the window's
     // own connect requests carry yes=true. Remote clients still need yes=true themselves (LibreUVVisCLI).
     m_session.setApprovedPorts(m_wf->settings().value("gui/approved_ports").toStringList());
@@ -3921,6 +3922,7 @@ void MainWindow::updateSeriesSummary() {
         need = wls.size() == 1 ? 1.5 : wls.size() * 10.0;
     }
     if (!std::isfinite(need)) need = 0;
+    if (m_session.isConnected() && m_session.isSimulated()) need *= 0.1;   // the simulator runs 10x faster
     {
         const QSignalBlocker block(m_everyN);
         m_everyN->setMinimum(std::ceil(need / mul[m_everyUnit->currentIndex()] * 10) / 10);

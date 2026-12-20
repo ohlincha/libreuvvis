@@ -235,6 +235,11 @@ double Simulator::sampleAmount() const {
     return m_concentration * (1 - std::exp(-(now() - m_kineticsT0) / m_kineticsTau));
 }
 
+double Simulator::reactantAmount() const {
+    if (!m_sample || m_kineticsTau <= 0) return 0;
+    return m_concentration * std::exp(-(now() - m_kineticsT0) / m_kineticsTau);
+}
+
 QJsonValue Simulator::option(const QString& key) const {
     if (key == "sample") return m_sample;
     if (key == "kinetics") return m_kineticsTau;

@@ -673,8 +673,9 @@ private slots:
         const QJsonObject side = readJson(file.left(file.size() - 11) + ".json");
         QCOMPARE(side["points"].toInt(), 3);
         QCOMPARE(side["end_reason"].toString(), QStringLiteral("done"));
-        // A at 520 nm, as a series of readings
-        QVERIFY(std::abs(rig.wf->series().data[0].values[0] - 0.85) < 0.05);
+        // A at 520 nm, as a series of readings: the simulator's reaction starts without product (the fake clock does not
+        // move the simulator's own time, so no rise is checked here)
+        QVERIFY2(rig.wf->series().data[0].values[0] < 0.6, qPrintable(QString::number(rig.wf->series().data[0].values[0])));
         QVERIFY(!rig.session.handle({{"cmd", "series_stop"}})["ok"].toBool());
     }
 

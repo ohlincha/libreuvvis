@@ -700,7 +700,8 @@ ShimadzuSimulator::ShimadzuSimulator() = default;
 
 double ShimadzuSimulator::absorbanceAt(double nm) const {
     double a = m_baseline ? 0.0 : 0.003 + 0.000025 * (800 - nm) / 10;   // a small slope before the baseline
-    if (m_sample) a += sampleAmount() * 0.85 * std::exp(-0.5 * std::pow((nm - 520) / 35, 2)) + 0.12 * std::exp(-(nm - 190) / 60);
+    if (m_sample) a += sampleAmount() * 0.85 * std::exp(-0.5 * std::pow((nm - 520) / 35, 2)) +
+                       reactantAmount() * 0.7 * std::exp(-0.5 * std::pow((nm - 420) / 40, 2)) + 0.12 * std::exp(-(nm - 190) / 60);
     return a;
 }
 

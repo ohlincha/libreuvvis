@@ -924,6 +924,7 @@ double LambdaSimulator::energyAt(double nm, bool withSample) const {
     if (m_staged.value("REG:UVLA:STAT") == "off" && nm < 330) e *= 0.03;   // the tungsten lamp alone (synthetic)
     if (withSample)
         e *= std::pow(10.0, -(sampleAmount() * 0.6 * std::exp(-0.5 * std::pow((nm - 520) / 30, 2)) +
+                              reactantAmount() * 0.5 * std::exp(-0.5 * std::pow((nm - 420) / 35, 2)) +
                               0.25 * std::exp(-0.5 * std::pow((nm - 970) / 35, 2)) + 0.02));
     return e;
 }
