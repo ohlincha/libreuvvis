@@ -223,6 +223,7 @@ private:
     QVector<QVector<double>> m_timeV;
     QStringList m_timeLabels;
     QString m_timeName;
+    int m_liveOverlayN = -1;   // series spectra in the overlay while a scan is drawn live (-1: not set up)
     bool m_loadedSeries = false, m_loadedScan = false;   // a finished series opened from Recent
     QVector<uvvis::Workflow::SeriesPoint> m_loadedPoints;
     QVector<double> m_loadedWavelengths;

@@ -3297,6 +3297,7 @@ void MainWindow::refreshSeries(bool force) {
             for (int i = 0; i + 1 < m_seriesSpec.size(); ++i)
                 if (!m_seriesSpec[i].isEmpty()) { over << m_seriesSpec[i]; oc << PlotWidget::timeColour(frac(i)); }
             m_plot->setOverlay(over, oc);
+            m_liveOverlayN = -1;   // (a scan in progress adds the newest finished one again)
             if (!m_seriesSpec.isEmpty()) {
                 m_plot->setMainColour(PlotWidget::timeColour(frac(m_seriesSpec.size() - 1)));
                 if (m_session.state()["job"].toString() != "scan") m_plot->setSpectra(m_seriesSpec.last(), {});
@@ -3370,8 +3371,22 @@ void MainWindow::onSpectrum() {
     const ScanParams sp = m_session.params();   // the whole range on the axis while the scan fills in
     if (!s.meta.contains("start_nm")) s.meta["start_nm"] = sp.startNm;
     if (!s.meta.contains("end_nm")) s.meta["end_nm"] = sp.endNm;
-    if (m_mode == 1 && shownSeriesIsScan()) m_plot->setSpectra(s, {});
-    else if (m_mode == 0) showSingles(&s);
+    if (m_mode == 1 && shownSeriesIsScan()) {
+        // the scan in progress is drawn as the main trace; the newest finished spectrum (the main trace until now)
+        // joins the others, so no spectrum leaves the plot while the next one fills in
+        if (!m_loadedSeries && int(m_seriesSpec.size()) != m_liveOverlayN) {
+            m_liveOverlayN = int(m_seriesSpec.size());
+            const int total = std::max(m_wf->series().schedule.total, m_liveOverlayN + 1);
+            auto frac = [total](int i) { return total > 1 ? double(i) / (total - 1) : 1.0; };
+            QVector<Spectrum> over;
+            QVector<QColor> oc;
+            for (int i = 0; i < m_seriesSpec.size(); ++i)
+                if (!m_seriesSpec[i].isEmpty()) { over << m_seriesSpec[i]; oc << PlotWidget::timeColour(frac(i)); }
+            m_plot->setOverlay(over, oc);
+            m_plot->setMainColour(PlotWidget::timeColour(frac(m_liveOverlayN)));
+        }
+        m_plot->setSpectra(s, {});
+    } else if (m_mode == 0) showSingles(&s);
     else m_plot->setSpectra(s, m_current);
     m_wheel->setSpectrum(s);
     m_lastName->setText(s.title.isEmpty() ? QStringLiteral("Measuring…") : s.title + "…");
