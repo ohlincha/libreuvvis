@@ -911,11 +911,13 @@ QWidget* MainWindow::buildMain() {
         m_plot->setPercentT(t);
     }
     m_plot->setStack(m_styleBar->offset(), m_styleBar->angle());
+    m_plot->setPoints(m_styleBar->points());   // the saved Points choice, from the start
     connect(m_plot, &PlotWidget::wavelengthClicked, this, &MainWindow::addPick);
     connect(m_plot, &PlotWidget::wavelengthMenu, this, [this](double nm, const QPoint& at) {
         if (!m_styleBar->isVisible()) return;
         QMenu menu(this);
         menu.addAction(QStringLiteral("A at %1 nm in each spectrum").arg(nm, 0, 'g', 6), this, [this, nm] {
+            if (m_styleBar->seriesMode()) return addPick(nm);   // a series: A vs t plots the picked wavelengths
             m_styleBar->setAtNm(nm);
             m_styleBar->setStyle(PlotStyleBar::kAtWavelength);
         });
