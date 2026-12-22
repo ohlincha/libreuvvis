@@ -2655,8 +2655,14 @@ void MainWindow::onConnectButton() {
                                       ? "Disconnect? The time series stops; the points so far are saved."
                                       : "Disconnect? The measurement in progress stops.") != QMessageBox::Yes)
             return;
-        if (m_wf->series().running) run({{"cmd", "series_stop"}});
-        run({{"cmd", "disconnect"}});
+        if (m_wf->series().running || m_wf->series().waitingToStart) run({{"cmd", "series_stop"}});
+        if (m_wf->queueRunning() || m_wf->hasPrompt()) run({{"cmd", "cancel"}});
+        if (m_session.isActive()) {   // disconnected once the measurement has stopped (refresh)
+            m_disconnectWhenIdle = true;
+            run({{"cmd", "stop"}});
+        } else {
+            run({{"cmd", "disconnect"}});
+        }
         return;
     }
     if (m_session.isActive()) {   // connecting: Cancel
@@ -2849,6 +2855,10 @@ void MainWindow::refresh() {
     m_pillName->setText(connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"));
     m_pillModel->setText(state);
     m_pillModel->setVisible(!state.isEmpty());
+    if (m_disconnectWhenIdle && !busy) {
+        m_disconnectWhenIdle = false;
+        if (connected) QTimer::singleShot(0, this, [this] { run({{"cmd", "disconnect"}}); });
+    }
     const bool connecting = !connected && busy && st["job"].toString() == "connect";
     // the menu shows what is connected (also from the local API); a simulator that has gone is files only again
     const QString shown = connected ? (simulated ? InstrumentMenu::simulatorKey() : kind)
@@ -2858,7 +2868,8 @@ void MainWindow::refresh() {
     m_instSelect->setEnabled(!busy && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning());
     m_connectBtn->setVisible(instrument || connecting);   // files and the simulator have nothing to connect
     m_pillName->parentWidget()->setVisible(!files || connecting);
-    m_reconnect->setEnabled(instrument || connected);
+    if (connected) m_lastConnected = shown;
+    m_reconnect->setEnabled(connected || (instrument && shown == m_lastConnected));   // (never another one than the menu shows)
     m_connectBtn->setText(connected ? QStringLiteral("Disconnect") : connecting ? QStringLiteral("Cancel") : QStringLiteral("Connect"));
     m_connectBtn->setToolTip(connecting ? QStringLiteral("Stop connecting.") : QString());
     m_connectBtn->setEnabled(connected || !busy || connecting);

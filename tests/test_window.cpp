@@ -3,9 +3,11 @@
 #include "gui/instrumentmenu.h"
 #include "gui/mainwindow.h"
 
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 class TestWindow : public QObject {
@@ -64,6 +66,19 @@ private slots:
         menu(*w)->choose(InstrumentMenu::filesKey());
         QVERIFY(!w->session()->isConnected());
         QVERIFY(menu(*w)->filesOnly());
+    }
+    void disconnectDuringAMeasurement() {
+        std::unique_ptr<MainWindow> w(window());
+        menu(*w)->choose(InstrumentMenu::simulatorKey());
+        QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
+        w->session()->handle({{"cmd", "blank"}, {"name", "water"}});
+        QVERIFY(w->session()->isActive());
+        QTimer::singleShot(200, qApp, [] {
+            if (auto* q = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) q->button(QMessageBox::Yes)->click();
+        });
+        connectButton(*w)->click();   // (hidden for the simulator: the same path as for an instrument)
+        QTRY_VERIFY_WITH_TIMEOUT(!w->session()->isConnected(), 30000);
+        QTRY_VERIFY(menu(*w)->filesOnly() && menu(*w)->isEnabled());
     }
     void connectedFromElsewhere() {   // the local API: the menu follows
         std::unique_ptr<MainWindow> w(window());
