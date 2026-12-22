@@ -387,6 +387,9 @@ QWidget* MainWindow::buildHeader() {
     m_instSelect = new InstrumentMenu(kinds);
     fillInstSelect();
     m_instSelect->chosen = [this](const QString& to, const QString&) { return onInstrumentChosen(to); };
+    m_instSelect->remember = [this](const QString& key) { m_wf->settings().setValue(QStringLiteral("gui/instrument_menu"), key); };
+    m_instSelect->restore(m_wf->settings().value(QStringLiteral("gui/instrument_menu")).toString());
+    if (!m_instSelect->filesOnly()) m_kind = m_instSelect->key();
     row->addWidget(m_instSelect);
     m_connectBtn = new QPushButton("Connect");
     m_connectBtn->setObjectName("connectButton");
