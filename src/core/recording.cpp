@@ -279,7 +279,7 @@ static QJsonObject analyzeGbc920(const QVector<RecordedChunk>& chunks, QVector<S
         }
         // 48 nm/min: 8 data frames per point if the range starts 3 units above the present position, else 6
         const Interval* iv = findInterval(t.code, t.code == 0x30 && t.high - t.pos == 3 ? 0.08 : NAN);
-        if (!iv) return;
+        if (!iv || iv->frames > t.n) return;
         Spectrum s;
         s.instrument = "gbc920";
         s.ordinate = kAbs;

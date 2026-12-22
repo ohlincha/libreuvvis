@@ -1,6 +1,7 @@
 #include "core/gbc920.h"
 
 #include <QElapsedTimer>
+#include <QMutex>
 #include <algorithm>
 #include <cmath>
 
@@ -26,6 +27,87 @@ QByteArray frame(quint8 cmd, const QByteArray& data) {
     return f + data;
 }
 
+QByteArray wire(const QByteArray& f) {
+    QByteArray w = f.left(2);
+    for (int i = 2; i < f.size(); ++i) {
+        w.append(f[i]);
+        if (f[i] == char(0xA5)) w.append(f[i]);
+    }
+    return w;
+}
+
+// ---- capabilities
+
+const QVector<Capability>& capabilityTable() {
+    static const QVector<Capability> t = {
+        {"status", "status question", true, true},
+        {"goto", "go to a wavelength, 400 to 800 nm", true, true},
+        {"slit", "slit", true, true},
+        {"read", "reading at one wavelength", true, true},
+        {"scan", "scan at 15.6 and 48 nm/min", true, true},
+        {"initialise", "initialisation", true, true},
+        {"beam_mode", "double beam", true, true},
+        {"lamp_off", "deuterium lamp off", true, true},
+        {"accessory", "accessory port read; accessory motor halted", true, true},
+        // not yet tried on the instrument
+        {"a5", "a byte A5 inside a command sent twice (501.06 nm and every 5.12 nm from there)", false, false},
+        {"stop", "stop of a running scan or reading", false, true},
+        {"filters", "filters below 375 nm", false, true},
+        {"lamp", "deuterium lamp on", false, true},
+        {"mirror", "source mirror", false, true},
+        {"range", "190 to 900 nm", false, true},
+        {"speeds", "scan speeds by formula", false, true},
+        {"long_parts", "scan parts of up to 12,000 data", false, true},
+        {"cells", "cell changer", false, true},
+    };
+    return t;
+}
+
+constexpr int kTopSpeed = 1000;   // the fastest one in the instrument test
+
+Confirmed::Confirmed(const QStringList& keys) {
+    for (const Capability& c : capabilityTable())
+        if (c.confirmed || !c.gated) m_keys.insert(QLatin1String(c.key));
+    if (has("speeds")) m_maxSpeed = kTopSpeed;
+    for (const QString& entry : keys) {
+        const QStringList kv = entry.trimmed().split(':');
+        const QString key = kv[0].trimmed();
+        for (const Capability& c : capabilityTable()) {
+            if (key != QLatin1String(c.key) || kv.size() > 2) continue;
+            if (key == "speeds") {
+                bool ok = true;
+                const int top = kv.size() == 2 ? kv[1].trimmed().toInt(&ok) : kTopSpeed;
+                if (!ok || top < 2) continue;
+                m_maxSpeed = std::max(m_maxSpeed, std::min(top, kTopSpeed));
+            } else if (kv.size() == 2) continue;
+            m_keys.insert(key);
+        }
+    }
+}
+
+Confirmed Confirmed::everything() {
+    QStringList l;
+    for (const Capability& c : capabilityTable()) l << QLatin1String(c.key);
+    Confirmed c(l);
+    c.m_keys.insert("test");
+    return c;
+}
+
+static QMutex s_labMutex;
+static Confirmed& labSet() {
+    static Confirmed c;
+    return c;
+}
+Confirmed labConfirmed() {
+    QMutexLocker lock(&s_labMutex);
+    return labSet();
+}
+void setLabConfirmed(const QStringList& keys) {
+    const Confirmed c(keys);
+    QMutexLocker lock(&s_labMutex);
+    labSet() = c;
+}
+
 // ---- framing
 
 // Length of the frame that starts with these two bytes (with the length byte), 0 if none does.
@@ -41,8 +123,8 @@ static int frameLength(quint8 len, char type) {
 
 static bool plausible(const QByteArray& f) {   // the constant bytes, as far as the frame has any
     switch (f[1]) {
-    case 'P': return f[2] == char(0x41) && f[3] == char(0xEA);
-    case 'I': return f[2] == char(0x03) && f[3] == char(0x01);
+    case 'P': return f[2] == char(0x41);
+    case 'I': return f[2] >= 1 && f[2] <= 3 && f[3] >= 1 && f[3] <= 9;
     case 'S': { Status s; return parseStatus(f, &s); }
     default: return true;
     }
@@ -95,16 +177,37 @@ QVector<QByteArray> RequestParser::feed(const QByteArray& bytes) {
     m_buf += bytes;
     int i = 0;
     const int n = m_buf.size();
+    const char a5 = char(0xA5);
     while (i < n) {
-        if (m_buf[i] != char(0xA5) || (i + 2 < n && (m_buf[i + 2] < 1 || m_buf[i + 2] > 16))) {
+        if (m_buf[i] != a5 || (i + 2 < n && (m_buf[i + 2] < 1 || m_buf[i + 2] > 16))) {
             ++i;
             ++m_skipped;
             continue;
         }
-        if (i + 2 >= n || i + 3 + m_buf[i + 2] > n) break;
+        if (i + 2 >= n) break;
         const int size = 3 + m_buf[i + 2];
-        out.append(m_buf.mid(i, size));
-        i += size;
+        QByteArray f = m_buf.mid(i, 3);
+        int j = i + 3;
+        bool broken = false;
+        while (f.size() < size && j < n) {
+            if (m_doubled && m_buf[j] == a5) {
+                if (j + 1 >= n) break;
+                if (m_buf[j + 1] != a5) {   // a new frame starts here: the one before was cut off
+                    broken = true;
+                    break;
+                }
+                ++j;
+            }
+            f.append(m_buf[j++]);
+        }
+        if (broken) {
+            m_skipped += j - i;
+            i = j;
+            continue;
+        }
+        if (f.size() < size) break;
+        out.append(f);
+        i = j;
     }
     m_buf.remove(0, i);
     return out;
@@ -124,7 +227,11 @@ bool parseStatus(const QByteArray& f, Status* st) {
     st->uninitialised = f[9] != 0;
     st->door = f[10] != 0;
     st->sending = f[11] != 0;
-    st->initFlag = f[12] != 0;
+    st->motor1 = f[7] != 0;
+    st->motor2 = f[8] != 0;
+    st->d2Lamp = f[12] != 0;
+    st->d2Mirror = f[20] != 0;
+    st->doubleBeam = f[25] != 0;
     st->gain = le16(f, 14);
     st->pos = le16(f, 16);
     st->slit = quint8(f[18]);
@@ -141,27 +248,54 @@ bool parseData(const QByteArray& f, Data* d) {
 
 // ---- what a scan is made of
 
-// Seen: 4 at 400-550 nm, 5 at 550-700 nm, 6 at 765 and 800 nm. Between 700 and 765 nm nothing was recorded: 5 is
-// used there (inferred).
-int filterAt(double nm) { return nm >= 765 ? 6 : nm >= 550 ? 5 : 4; }
-int filterBelow(double nm) { return nm > 765 ? 6 : nm > 550 ? 5 : 4; }
+// Seen: 4 at 400 to 550 nm, 5 at 550 to 700 nm, 6 at 765 and 800 nm. The limit at 700 nm, and what lies below 400 nm
+// or above 800 nm, has not been tried.
+int filterFor(double nm) { return nm > 700 ? 6 : nm > 550 ? 5 : nm > 375 ? 4 : nm > 275 ? 3 : 2; }
+
+double trueSpeed(int code) {
+    const int v = 5 * code / 6;
+    return v < 1 ? 0 : 1.2 * 76800 / (76800 / v);
+}
 
 const QVector<Speed>& speeds() {
-    static const QVector<Speed> v = {{0x30, 48.0, "48 nm/min"}, {0x10, 15.6, "15.6 nm/min"}};
+    static const QVector<Speed> v = [] {
+        QVector<Speed> l = {{0x30, 48.0, "48 nm/min", true}, {0x10, 15.6, "15.6 nm/min", true}};
+        for (int code : {2, 5, 10, 20, 100, 200, 500, 1000}) {
+            const double nm = trueSpeed(code);
+            l.append({code, nm, QString::number(nm, 'f', 1) + " nm/min", false});
+        }
+        return l;
+    }();
     return v;
 }
+
+bool allowed(const Speed& s, const Confirmed& may) { return s.recorded || s.code <= may.maxSpeed(); }
 
 const Speed* findSpeed(const QString& name) {
     if (name.isEmpty()) return &speeds()[0];
     for (const Speed& s : speeds())
-        if (name == QLatin1String(s.name)) return &s;
+        if (name == s.name) return &s;
     return nullptr;
 }
 
-const QVector<Interval>& intervals() {   // exact values as in the saved files
-    static const QVector<Interval> v = {{0x30, 6, 0.06, 0.05999999865889549},
-                                        {0x30, 8, 0.08, 0.07999999821186066},
-                                        {0x10, 16, 0.052, 0.05200609937310219}};
+const QVector<Interval>& intervals() {
+    static const QVector<Interval> v = [] {
+        QVector<Interval> l = {{0x30, 6, 0.06, 0.05999999865889549},   // exact values as in the saved files
+                               {0x30, 8, 0.08, 0.07999999821186066},
+                               {0x10, 16, 0.052, 0.05200609937310219}};
+        for (const Speed& s : speeds()) {   // the others: whole frames nearest to a round interval
+            if (s.recorded) continue;
+            const double one = nmPerFrame(s.code);
+            int last = 0;
+            for (double want : {0.05, 0.1, 0.2, 0.5, 1.0}) {
+                const int k = std::max(1, int(std::lround(want / one)));
+                if (k == last || std::abs(k * one / want - 1) > 0.2) continue;
+                last = k;
+                l.append({s.code, k, std::round(k * one * 1000) / 1000, k * one});
+            }
+        }
+        return l;
+    }();
     return v;
 }
 
@@ -172,10 +306,12 @@ const Interval* findInterval(int code, double step) {
 }
 
 int scanPoints(double startNm, double endNm, const Interval& iv) {
-    return int(std::ceil((startNm - endNm) / iv.nm)) + 1;
+    // as recorded, the last point is at or just below the end; with the longer intervals of other speeds, at or above it
+    const double n = (startNm - endNm) / iv.nm;
+    return int(iv.speed == 0x10 || iv.speed == 0x30 ? std::ceil(n) : std::floor(n + 1e-6)) + 1;
 }
 
-QVector<Part> planScan(double startNm, double endNm, const Interval& iv) {
+QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int maxFrames) {
     // The roundings reproduce all recorded scans, the 700-400 nm one (10 parts) included.
     const int total = scanPoints(startNm, endNm, iv);
     const double units = 50 * iv.nm;   // per point
@@ -185,12 +321,14 @@ QVector<Part> planScan(double startNm, double endNm, const Interval& iv) {
         Part p;
         const double nm = startNm - first * iv.nm;
         p.first = first;
-        p.filter = filterBelow(nm);
-        int last = std::min(total - 1, first + kMaxFrames / iv.frames - 1);
-        const double change = p.filter == 6 ? 765 : p.filter == 5 ? 550 : 0;
+        p.filter = filterFor(nm);
+        int last = std::min(total - 1, first + maxFrames / iv.frames - 1);
+        const double change = p.filter == 6 ? 700 : p.filter == 5 ? 550 : p.filter == 4 ? 375
+                              : p.filter == 2 ? 0 : nm > kLampChangeNm ? kLampChangeNm : 275;
         if (change > 0) last = std::min(last, int(std::ceil((startNm - change) / iv.nm)));
         const int rest = total - 1 - last;   // no part of only a few points (half a nm or less) at the end
-        if (rest > 0 && rest < 8) last = last + rest - first < kMaxFrames / iv.frames ? total - 1 : last - 8;
+        if (rest > 0 && rest < 8 && rest * iv.nm < 0.6)
+            last = last + rest - first < maxFrames / iv.frames ? total - 1 : last - std::min(8, (last - first) / 2);
         p.points = last - first + 1;
         p.frames = p.points * iv.frames;
         p.pos = parts.isEmpty() ? position(startNm) : int(std::floor(exact(first) + 0.53));
@@ -205,11 +343,13 @@ QVector<Part> planScan(double startNm, double endNm, const Interval& iv) {
 
 // ---- the allow-list
 
-bool checkGroup(Place place, const QVector<QByteArray>& g, QString* why) {
+bool checkGroup(Place place, const QVector<QByteArray>& g, QString* why, const Confirmed& may) {
     const auto no = [why](const QString& t) {
         if (why) *why = t;
         return false;
     };
+    const auto needs = [&](const char* key) { return may.has(key) || no("not yet tried on the instrument"); };
+    static const QByteArray home = frame(0x13, QByteArray("\x00\x41\x01\x00\x02", 5));
     static const QVector<QByteArray> startUp = {
         frame(0x14), frame(0x17), frame(0x13, QByteArray("\x00\x41\x01\x00\x02", 5)),
         frame(0x14), frame(0x17), frame(0x13, QByteArray("\x00\x41\x01\x00\x02", 5)), frame(0x11, "\x41")};
@@ -224,7 +364,8 @@ bool checkGroup(Place place, const QVector<QByteArray>& g, QString* why) {
         const QByteArray d = body(f, 0x06, 1);
         return !d.isEmpty() && d[0] >= 1 && d[0] <= 20;
     };
-    const int minPos = position(400), maxPos = position(800);
+    const int minPos = position(may.minNm()), maxPos = position(may.maxNm());
+    const QString range = QStringLiteral(" outside %1 to %2 nm").arg(may.minNm()).arg(may.maxNm());
     switch (place) {
     case Place::Status:
         return g == QVector<QByteArray>{frame(0x01)} || no("only the status question");
@@ -251,11 +392,11 @@ bool checkGroup(Place place, const QVector<QByteArray>& g, QString* why) {
         const QByteArray d = r.isEmpty() ? QByteArray() : body(r.last(), 0x05, 2);
         if (d.isEmpty() || r.size() > 2) return no("not the recorded order for a movement");
         const int pos = le16(d, 0);
-        if (pos < minPos || pos > maxPos) return no("wavelength outside 400 to 800 nm");
+        if (pos < minPos || pos > maxPos) return no("wavelength" + range);
         if (r.size() == 2) {
             const QByteArray f = body(r.first(), 0x03, 1);
             const double nm = wavelength(pos);
-            if (f.isEmpty() || (f[0] != filterAt(nm) && f[0] != filterBelow(nm)))
+            if (f.isEmpty() || (f[0] != filterFor(nm) && f[0] != filterFor(nm + 0.02)))
                 return no("not the filter for this wavelength");
         }
         return true;
@@ -265,27 +406,81 @@ bool checkGroup(Place place, const QVector<QByteArray>& g, QString* why) {
     case Place::Read: {
         const QByteArray d = g.size() == 1 ? body(g[0], 0x08, 2) : QByteArray();
         const int n = d.isEmpty() ? 0 : le16(d, 0);
-        return n == 16 || n == 80 || n == 160 || no("not a recorded reading time");
+        return n == 16 || n == 80 || n == 160 || (n == 800 && may.has("test")) || no("not a recorded reading time");
     }
     case Place::Scan: {
         const QByteArray d = g.size() == 1 ? body(g[0], 0x07, 8) : QByteArray();
         if (d.isEmpty()) return no("not a scan command");
         const int low = le16(d, 0), high = le16(d, 2), speed = le16(d, 4), n = le16(d, 6);
-        if (low < minPos - 1 || high > maxPos + 3 || low >= high) return no("scan range outside 400 to 800 nm");
-        if (n < 1 || n > kMaxFrames) return no("too many data for one scan part");
+        const int above = speed == 0x10 || speed == 0x30 ? 3 : 55;   // it starts one data interval above
+        if (low < minPos - 1 || high > maxPos + above || low >= high) return no("scan range" + range);
+        if (n < 1 || n > may.maxFrames()) return no("too many data for one scan part");
+        bool known = false;
+        for (const Speed& s : speeds()) known = known || (s.code == speed && allowed(s, may));
+        if (!known) return no("not a speed that may be used");
         for (const Interval& iv : intervals())
-            if (iv.speed == speed && n % iv.frames == 0 && std::abs(n / iv.frames * 50 * iv.nm - (high - low)) <= 8)
+            if (iv.speed == speed && n % iv.frames == 0 && std::abs(n / iv.frames * 50 * iv.nm - (high - low)) <= 8 + 50 * iv.nm)
                 return true;
         return no("speed, range and number of data do not belong together");
     }
+    case Place::Port:
+        return g == QVector<QByteArray>{frame(0x11, "\x41")} || no("only the accessory question");
+    case Place::LampOff:
+        return needs("lamp") && (g == QVector<QByteArray>{frame(0x09, QByteArray(1, 0))} || no("only the deuterium lamp off"));
+    case Place::HaltChanger:
+        return needs("cells") && (g == QVector<QByteArray>{frame(0x14)} || no("only the halt of the changer motor"));
+    case Place::Model:
+        return needs("test") && (g == QVector<QByteArray>{frame(0x0D)} || no("only the model question"));
+    case Place::Stop:
+        return needs("stop") && (g == QVector<QByteArray>{frame(0x02)} || no("only the stop"));
+    case Place::LampOn:
+        return needs("lamp") && (g == QVector<QByteArray>{frame(0x09, "\x01")} || no("only the deuterium lamp on"));
+    case Place::Mirror: {
+        const QByteArray d = g.size() == 1 ? body(g[0], 0x04, 1) : QByteArray();
+        return needs("mirror") && ((!d.isEmpty() && quint8(d[0]) <= 1) || no("mirror position 0 or 1"));
+    }
+    case Place::Filter: {
+        const QByteArray d = g.size() == 1 ? body(g[0], 0x03, 1) : QByteArray();
+        return needs("test") && ((!d.isEmpty() && d[0] >= 2 && d[0] <= 6) || no("filter 2 to 6"));
+    }
+    case Place::ChangerHome:
+        return needs("cells") && (g == QVector<QByteArray>{home} || no("only the changer's way home"));
+    case Place::ChangerMove: {
+        const QByteArray d = g.size() == 1 ? body(g[0], 0x12, 4) : QByteArray();
+        const int steps = d.isEmpty() ? 0 : le16(d, 1);
+        return needs("cells") && ((!d.isEmpty() && quint8(d[0]) <= 1 && d[3] == 1 && steps >= 1
+                                   && steps <= cellPosition("standard", kCells)) || no("not a way between two cells"));
+    }
     }
     return no("not on the list of allowed commands");
+}
+
+// ---- the cell changer
+
+const QVector<CellHolder>& cellHolders() {
+    static const QVector<CellHolder> v = {{"thermostatted", "6 cells, thermostatted", 210},
+                                          {"standard", "6 cells, standard", 255.9}};
+    return v;
+}
+
+int cellPosition(const QString& holder, int cell) {
+    if (cell >= 1 && cell <= kCells)
+        for (const CellHolder& h : cellHolders())
+            if (holder == QLatin1String(h.key)) return int(std::lround(h.step * (cell - 1)));
+    return -1;
+}
+
+QByteArray changerMove(int steps) {
+    return frame(0x12, QByteArray(1, steps > 0 ? 1 : 0) + u16(std::abs(steps)) + QByteArray(1, 1));
 }
 
 }  // namespace gbc920
 
 using namespace gbc920;
 
+static QString rangeText(const Confirmed& may) {
+    return QStringLiteral("the range is %1 to %2 nm").arg(may.minNm()).arg(may.maxNm());
+}
 static const QString kDoor = QStringLiteral("Close the sample compartment");
 
 // ======================================================================= driver: what it is
@@ -302,17 +497,21 @@ SerialSettings Gbc920Driver::serialSettings() const {
 
 Capabilities Gbc920Driver::capabilities() const {
     Capabilities c;
-    c.minNm = 400;
-    c.maxNm = 800;
+    c.minNm = m_may.minNm();
+    c.maxNm = m_may.maxNm();
     c.step = c.slit = true;
-    for (const Interval& i : intervals()) c.steps.append(i.nominal);
+    for (const Speed& s : speeds()) {
+        if (!allowed(s, m_may)) continue;
+        c.speeds.append(s.name);
+        for (const Interval& i : intervals())
+            if (i.speed == s.code && !c.steps.contains(i.nominal)) c.steps.append(i.nominal);
+    }
     std::sort(c.steps.begin(), c.steps.end());
     for (int i = 1; i <= 20; ++i) c.slits.append(i / 10.0);
-    for (const Speed& s : speeds()) c.speeds.append(QLatin1String(s.name));
     c.ordinates = QStringList{kAbs, kPercentT};
     c.defaultStep = 0.06;
     c.defaultSlit = 0.2;
-    c.defaultSpeed = QLatin1String(speeds()[0].name);
+    c.defaultSpeed = speeds()[0].name;
     c.autoZero = c.baseline = c.gotoWavelength = c.stopScan = true;
     c.autoZeroKind = "800nm";
     c.baselineKind = "absorbance";
@@ -320,13 +519,19 @@ Capabilities Gbc920Driver::capabilities() const {
     c.notes = QStringList{
         "Data interval 0.06 or 0.08 nm at 48 nm/min, 0.052 nm at 15.6 nm/min.",
         "Without a baseline the absorbance at 800 nm is set to zero, if it was read (initialisation or auto zero).",
-        "Stop ends a scan after the running part (at most 2 min).",
+        m_may.has("stop") ? "Stop ends a scan at once." : "Stop ends a scan after the running part (at most 2 min).",
         "The filter between 700 and 765 nm is inferred.",
     };
     c.settings = QJsonArray{
         QJsonObject{{"key", "reading_s"}, {"label", "Reading time at one wavelength (s)"}, {"type", "choice"},
                     {"choices", QJsonArray{"0.2", "1", "2"}}, {"default", "2"}, {"advanced", false},
                     {"note", "Longer readings are less noisy."}}};
+    if (m_may.has("cells")) {
+        QJsonArray holders;
+        for (const CellHolder& h : cellHolders()) holders.append(QLatin1String(h.key));
+        c.settings.append(QJsonObject{{"key", "cell_holder"}, {"label", "Cell holder (6 cells)"}, {"type", "choice"},
+                                      {"choices", holders}, {"default", holders[0]}, {"advanced", true}});
+    }
     return c;
 }
 
@@ -337,13 +542,13 @@ QStringList Gbc920Driver::connectPlan() const {
             "1 s reading as zero"};
 }
 
-static QString hex(const QByteArray& b) { return QString::fromLatin1(b.toHex(' ')).toUpper(); }
+static QString hex(const QByteArray& b) { return QString::fromLatin1(wire(b).toHex(' ')).toUpper(); }
 
 QStringList Gbc920Driver::scanPlan(const ScanParams& p) const {
     QString e;
     if (!validate(p, &e)) return {e};
     const Speed* sp = findSpeed(p.speed);
-    const QVector<Part> parts = planScan(p.startNm, p.endNm, *findInterval(sp->code, p.stepNm));
+    const QVector<Part> parts = planScan(p.startNm, p.endNm, *findInterval(sp->code, p.stepNm), m_may.maxFrames());
     QStringList l;
     if (std::isfinite(p.slitNm))
         l << hex(frame(0x06, QByteArray(1, char(std::lround(p.slitNm * 10))))) + QStringLiteral("  slit, if it changes");
@@ -361,14 +566,12 @@ QStringList Gbc920Driver::scanPlan(const ScanParams& p) const {
 bool Gbc920Driver::checkCommand(const QByteArray& command, QString* why) const {
     RequestParser rp;
     const QVector<QByteArray> g = rp.feed(command);
-    int size = 0;
-    for (const QByteArray& f : g) size += f.size();
-    if (g.isEmpty() || size != command.size()) {
+    if (g.isEmpty() || rp.skipped() || rp.pending()) {
         if (why) *why = "not a complete command";
         return false;
     }
-    for (int i = 0; i <= int(Place::Scan); ++i)
-        if (checkGroup(Place(i), g, nullptr)) return true;
+    for (int i = 0; i < kPlaces; ++i)
+        if (checkGroup(Place(i), g, nullptr, m_may)) return true;
     if (why) *why = "not on the list of allowed commands";
     return false;
 }
@@ -379,13 +582,16 @@ bool Gbc920Driver::validate(const ScanParams& p, QString* error) const {
         return false;
     };
     if (!(p.startNm > p.endNm)) return no("the scan runs from the higher to the lower wavelength");
-    if (!(p.startNm <= 800 && p.endNm >= 400)) return no("the range is 400 to 800 nm");
+    if (!(p.startNm <= m_may.maxNm() && p.endNm >= m_may.minNm())) return no(rangeText(m_may));
     if (p.startNm - p.endNm < 1) return no("the shortest scan is 1 nm");
     const Speed* s = findSpeed(p.speed);
-    if (!s) return no("scan speed 48 nm/min or 15.6 nm/min");
-    if (!findInterval(s->code, p.stepNm))
-        return no(s->code == 0x10 ? "at 15.6 nm/min the data interval is 0.052 nm"
-                                  : "at 48 nm/min the data interval is 0.06 or 0.08 nm");
+    if (!s || !allowed(*s, m_may)) return no("scan speed " + capabilities().speeds.join(" or "));
+    if (!findInterval(s->code, p.stepNm)) {
+        QStringList l;
+        for (const Interval& i : intervals())
+            if (i.speed == s->code) l << QString::number(i.nominal);
+        return no(QStringLiteral("at %1 the data interval is %2 nm").arg(s->name, l.join(" or ")));
+    }
     if (std::isfinite(p.slitNm)) {
         const double t = p.slitNm * 10;
         if (t < 0.999 || t > 20.001 || std::abs(t - std::round(t)) > 1e-6) return no("slit 0.1 to 2.0 nm in steps of 0.1 nm");
@@ -397,7 +603,7 @@ bool Gbc920Driver::validate(const ScanParams& p, QString* error) const {
 QStringList Gbc920Driver::fitParams(ScanParams* p, const QString& chosen) const {
     const ScanParams was = *p;
     const auto num = [](double v) { return QString::number(v, 'g', 6); };
-    double hi = std::min(800.0, std::max(p->startNm, p->endNm)), lo = std::max(400.0, std::min(p->startNm, p->endNm));
+    double hi = std::min(m_may.maxNm(), std::max(p->startNm, p->endNm)), lo = std::max(m_may.minNm(), std::min(p->startNm, p->endNm));
     if (!(hi - lo >= 1)) {   // nothing of the range is left
         hi = 800;
         lo = 400;
@@ -408,9 +614,10 @@ QStringList Gbc920Driver::fitParams(ScanParams* p, const QString& chosen) const 
     const Interval* iv = nullptr;
     if (chosen == "step")
         for (const Interval& i : intervals())
-            if (!iv && std::abs(i.nominal - p->stepNm) < 1e-6) iv = &i;
+            for (const Speed& x : speeds())
+                if (!iv && x.code == i.speed && allowed(x, m_may) && std::abs(i.nominal - p->stepNm) < 1e-6) iv = &i;
     const Speed* s = findSpeed(p->speed);
-    if (!s) s = &speeds()[0];
+    if (!s || !allowed(*s, m_may)) s = &speeds()[0];
     if (iv) {
         for (const Speed& x : speeds())
             if (x.code == iv->speed) s = &x;
@@ -418,7 +625,7 @@ QStringList Gbc920Driver::fitParams(ScanParams* p, const QString& chosen) const 
         iv = findInterval(s->code, p->stepNm);
         if (!iv) iv = findInterval(s->code, NAN);
     }
-    p->speed = QLatin1String(s->name);
+    p->speed = s->name;
     p->stepNm = iv->nominal;
     if (!std::isfinite(p->slitNm)) p->slitNm = 0.2;
     p->slitNm = std::round(std::min(2.0, std::max(0.1, p->slitNm)) * 10) / 10;
@@ -453,7 +660,7 @@ bool Gbc920Driver::prepareReading(const ScanParams& p, QString* error) {
 
 double Gbc920Driver::estimateScanSeconds(const ScanParams& p) const {
     if (!validate(p, nullptr)) return NAN;
-    const QVector<Part> parts = planScan(p.startNm, p.endNm, *findInterval(findSpeed(p.speed)->code, p.stepNm));
+    const QVector<Part> parts = planScan(p.startNm, p.endNm, *findInterval(findSpeed(p.speed)->code, p.stepNm), m_may.maxFrames());
     double s = 0;
     for (const Part& q : parts) s += q.frames / kFramesPerSecond + 8;   // 7 to 9 s between parts
     return s;
@@ -468,7 +675,19 @@ bool Gbc920Driver::applySettings(const QJsonObject& values, QJsonObject* now, QS
         }
         m_readFrames = int(std::lround(v.toDouble() * kFramesPerSecond));
     }
-    if (now) *now = QJsonObject{{"reading_s", QString::number(m_readFrames / kFramesPerSecond)}};
+    if (values.contains("cell_holder") && m_may.has("cells")) {
+        const QString h = values["cell_holder"].toString();
+        if (cellPosition(h, 1) < 0) {
+            if (error) *error = "no such cell holder";
+            return false;
+        }
+        if (h != m_holder) m_cell = 0;   // home again before the next cell
+        m_holder = h;
+    }
+    if (now) {
+        *now = QJsonObject{{"reading_s", QString::number(m_readFrames / kFramesPerSecond)}};
+        if (m_may.has("cells")) (*now)["cell_holder"] = m_holder;
+    }
     return true;
 }
 
@@ -488,16 +707,16 @@ int Gbc920Driver::pollMs() const { return std::max(3, int(550 * simScale(m_io)))
 
 bool Gbc920Driver::sendGroup(Place place, const QVector<QByteArray>& g, QString* error) {
     QString why;
-    bool ok = checkGroup(place, g, &why);
+    bool ok = checkGroup(place, g, &why, m_may);
     if (ok && (place == Place::DoorClosed || place == Place::StartUp || place == Place::Initialise)
         && !(m_allowInit && m_st.needsInit())) {
         ok = false;
         why = "only for an initialisation the operator asked for";
     }
     QByteArray b;
-    for (const QByteArray& f : g) b += f;
+    for (const QByteArray& f : g) b += wire(f);
     if (!ok) {
-        m_io->note("refused, not sent: " + hex(b) + " (" + why + ")");
+        m_io->note("refused, not sent: " + QString::fromLatin1(b.toHex(' ')).toUpper() + " (" + why + ")");
         if (error) *error = "command refused: " + why;
         return false;
     }
@@ -514,6 +733,10 @@ void Gbc920Driver::receive(int ms) {
         Data d;
         if (parseStatus(f, &m_st)) ++m_answers;
         else if (parseData(f, &d)) m_data.append(d);
+        else if (f[1] == 'P') {
+            m_port = quint8(f[3]);
+            ++m_ports;
+        }
     }
     if (m_parser.skipped() != before)
         m_io->note(QStringLiteral("%1 received bytes belong to no reply").arg(m_parser.skipped() - before));
@@ -595,7 +818,7 @@ void Gbc920Driver::fill(InstrumentStatus* st) const {
     st->readingOrdinate = kAbs;
     st->activity.clear();
     if (m_st.door) st->phase = kDoor;
-    else if (m_st.needsInit()) st->phase = m_st.initFlag ? "Initialising" : "Not initialised";
+    else if (m_st.needsInit()) st->phase = m_st.d2Lamp ? "Initialising" : "Not initialised";
     else if (m_st.sending || m_st.grating >= 2) st->phase = "Scanning";
     else if (m_st.grating) st->phase = "Going to a wavelength";
     else if (m_st.slitMoving) st->phase = "Setting the slit";
@@ -603,7 +826,9 @@ void Gbc920Driver::fill(InstrumentStatus* st) const {
     else if (!m_st.idle()) st->phase = "Busy";
     else st->phase = "Ready";
     st->extra = QJsonObject{{"door_open", m_st.door}, {"initialised", !m_st.needsInit()}, {"filter", m_st.filter},
-                            {"gain", m_st.gain}, {"grating", m_st.grating}};
+                            {"gain", m_st.gain}, {"grating", m_st.grating},
+                            {"d2_lamp", m_st.d2Lamp}, {"d2_mirror", m_st.d2Mirror}};
+    if (m_cell) st->extra["cell"] = m_cell;
     if (std::isfinite(m_a0)) st->extra["a0"] = m_a0;
 }
 
@@ -637,7 +862,7 @@ bool Gbc920Driver::connectInstrument(QJsonObject* id, QString* error) {
         if (!m_allowInit) {
             if (error)
                 *error = QLatin1String(kNotInitialised)
-                         + (m_st.initFlag ? "the spectrophotometer is initialising (about 3 min)"
+                         + (m_st.d2Lamp ? "the spectrophotometer is initialising (about 3 min)"
                                           : "the spectrophotometer has not been initialised since it was switched on "
                                             "(about 3 min; sample compartment closed, no sample in it)");
             return false;
@@ -655,7 +880,7 @@ bool Gbc920Driver::connectInstrument(QJsonObject* id, QString* error) {
 bool Gbc920Driver::initialise(QString* error) {
     const double scale = simScale(m_io);
     if (m_initProgress) m_initProgress(0, kInitSeconds, QString());
-    if (!m_st.initFlag) {
+    if (!m_st.d2Lamp) {
         // The recorded instrument waited here for as long as the compartment was open.
         connectStep(m_st.door ? kDoor : QStringLiteral("Starting the initialisation"));
         if (!waitUntil([this] { return !m_st.door && !m_st.queued && m_st.grating != 5; }, 600000,
@@ -674,9 +899,9 @@ bool Gbc920Driver::initialise(QString* error) {
             return false;
         }
         if (!sendGroup(Place::Initialise, {frame(0x0C), frame(0x0C), frame(0x11, "\x41")}, error)) return false;
-        if (!waitUntil([this] { return m_st.initFlag; }, 10000, "the initialisation did not start", error)) return false;
+        if (!waitUntil([this] { return m_st.d2Lamp; }, 10000, "the initialisation did not start", error)) return false;
     }
-    // Finished: nothing queued, the grating ready, byte 9 back to 0. (Byte 12 goes back only with the next command.)
+    // Finished: nothing queued, the grating ready, byte 9 back to 0. (The deuterium lamp, byte 12, is still on.)
     QElapsedTimer t;
     t.start();
     int shown = 0;
@@ -713,9 +938,104 @@ bool Gbc920Driver::ready(QString* error) {
         return false;
     }
     if (!m_st.idle() && !waitSettled(-1, -1, -1, 150000, error)) return false;   // the rest of an earlier transfer
-    if (!m_st.door) return true;
-    if (error) *error = kDoor;
+    if (m_st.door) {
+        if (error) *error = kDoor;
+        return false;
+    }
+    if (m_st.d2Mirror && !m_may.has("mirror")) {   // nothing sent here moves it back
+        if (error)
+            *error = "The source mirror is at the deuterium lamp. Switch the instrument off and on again, then initialise it.";
+        return false;
+    }
+    return true;
+}
+
+bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
+    if (!m_may.uv()) return true;
+    const bool mirror = nm <= kLampChangeNm, lamp = lowestNm <= kLampChangeNm;
+    if (lamp && !m_st.d2Lamp) {
+        connectStep("lighting the deuterium lamp");
+        QString e;
+        if (!sendGroup(Place::LampOn, {frame(0x09, "\x01")}, error)) return false;
+        if (!waitUntil([this] { return m_st.d2Lamp && m_st.idle(); }, 60000, "deuterium lamp", &e)) {
+            sendGroup(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, nullptr);
+            if (error) *error = m_st.d2Lamp ? e : "The deuterium lamp did not light.";
+            return false;
+        }
+    }
+    if (mirror != m_st.d2Mirror) {
+        if (!sendGroup(Place::Mirror, {frame(0x04, QByteArray(1, mirror ? 1 : 0))}, error)
+            || !waitUntil([&] { return m_st.d2Mirror == mirror && m_st.idle(); }, 30000, "source mirror", error))
+            return false;
+    }
+    if (!lamp && !mirror && m_st.d2Lamp)
+        return sendGroup(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, error)
+               && waitUntil([this] { return !m_st.d2Lamp && m_st.idle(); }, 30000, "deuterium lamp off", error);
+    return true;
+}
+
+bool Gbc920Driver::askPort(QString* error) {
+    const qint64 n = m_ports;
+    if (!sendGroup(Place::Port, {frame(0x11, "\x41")}, error)) return false;
+    QElapsedTimer t;
+    t.start();
+    while (m_ports == n && t.elapsed() < scaled(5000)) receive(std::max(2, std::min(50, pollMs())));
+    if (m_ports != n) return true;
+    if (error) *error = "The cell changer does not answer.";
     return false;
+}
+
+bool Gbc920Driver::waitChanger(QString* error) {
+    const std::atomic_bool* cancel = m_cancel;   // a movement that was started is waited for
+    m_cancel = nullptr;
+    const bool ok = waitUntil([this] { return m_st.idle(); }, 30000, "cell changer", error);
+    m_cancel = cancel;
+    if (!ok) sendGroup(Place::HaltChanger, {frame(0x14)}, nullptr);
+    return ok;
+}
+
+bool Gbc920Driver::homeCells(QString* error) {
+    m_cell = 0;
+    if (!m_may.has("cells")) {
+        if (error) *error = "the cell changer has not been tried on the instrument";
+        return false;
+    }
+    if (!ready(error) || !askPort(error)) return false;
+    if (!isChanger(m_port)) {
+        if (error) *error = "No cell changer is fitted.";
+        return false;
+    }
+    if (!sendGroup(Place::ChangerHome, {frame(0x13, QByteArray("\x00\x41\x01\x00\x02", 5))}, error) || !waitChanger(error)
+        || !askPort(error))
+        return false;
+    if (!changerHome(m_port)) {
+        if (error) *error = "The cell changer did not reach its first position.";
+        return false;
+    }
+    m_cell = 1;
+    m_cellSteps = 0;
+    return true;
+}
+
+bool Gbc920Driver::gotoCell(int cell, QString* error) {
+    const int target = cellPosition(m_holder, cell);
+    if (target < 0) {
+        if (error) *error = QStringLiteral("cell 1 to %1").arg(kCells);
+        return false;
+    }
+    if (!m_cell && !homeCells(error)) return false;
+    if (cell == m_cell) return true;
+    if (!ready(error)) return false;
+    m_cell = 0;
+    if (!sendGroup(Place::ChangerMove, {changerMove(target - m_cellSteps)}, error) || !waitChanger(error) || !askPort(error))
+        return false;
+    if (changerHome(m_port) != (target == 0)) {
+        if (error) *error = "The cell changer did not move as expected.";
+        return false;
+    }
+    m_cellSteps = target;
+    m_cell = cell;
+    return true;
 }
 
 bool Gbc920Driver::setSlit(int tenths, QString* error) {
@@ -737,12 +1057,12 @@ bool Gbc920Driver::moveTo(int pos, int filter, bool betweenParts, QString* error
 
 bool Gbc920Driver::gotoWavelength(double nm, QString* error) {
     m_readDue = false;
-    if (!(nm >= 400 && nm <= 800)) {
-        if (error) *error = "the range is 400 to 800 nm";
+    if (!(nm >= m_may.minNm() && nm <= m_may.maxNm())) {
+        if (error) *error = rangeText(m_may);
         return false;
     }
     if (!ready(error) || !sendGroup(Place::Prepare, {frame(0x0A, "\x01")}, error) || !waitSettled(-1, -1, -1, 10000, error)
-        || !moveTo(position(nm), filterAt(nm), false, error))
+        || !setSource(nm, nm, error) || !moveTo(position(nm), filterFor(nm), false, error))
         return false;
     m_readDue = true;
     return true;
@@ -751,11 +1071,11 @@ bool Gbc920Driver::gotoWavelength(double nm, QString* error) {
 // ======================================================================= driver: readings
 
 bool Gbc920Driver::collect(Place place, const QByteArray& command, int n, const QString& what, QString* error,
-                           const std::function<void()>& onData) {
+                           const std::function<void()>& onData, const std::atomic_bool* stop) {
     m_data.clear();
     const qint64 skipped = m_parser.skipped();
     if (!sendGroup(place, {command}, error)) return false;
-    bool door = false, unanswered = false, lost = false;
+    bool door = false, unanswered = false, lost = false, ended = false;
     QString e;
     int idle = 0;
     qint64 answers = m_answers;
@@ -766,10 +1086,18 @@ bool Gbc920Driver::collect(Place place, const QByteArray& command, int n, const 
     const int firstLimit = scaled(20000), gapLimit = scaled(6000);   // seen: 4.3 s before the first, gaps up to 2.1 s
     while (m_data.size() < n) {
         const int have = m_data.size();
+        if (stop && *stop && !ended && m_may.has("stop")) {
+            if (!sendGroup(Place::Stop, {frame(0x02)}, &e)) {
+                lost = true;
+                break;
+            }
+            ended = true;
+            idle = 0;
+        }
         receive(std::max(1, std::min(50, pollMs() / 4)));
         if (m_data.size() != have) {
             data.restart();
-            idle = 0;
+            if (!ended) idle = 0;
             if (onData && !door) onData();
         }
         if (m_answers != answers) {
@@ -780,7 +1108,7 @@ bool Gbc920Driver::collect(Place place, const QByteArray& command, int n, const 
                 connectStep(kDoor + QStringLiteral(" · reading out the rest"));
             }
             idle = m_st.idle() ? idle + 1 : 0;
-            if (idle >= 3) break;   // it says it is done, and no more data came: some are missing
+            if (idle >= (ended ? 2 : 3)) break;   // it says it is done, and no more data came: some are missing
         }
         if (data.elapsed() > (m_data.isEmpty() ? firstLimit : gapLimit)) break;
         if (waiting && question.elapsed() > gapLimit) {
@@ -813,7 +1141,7 @@ bool Gbc920Driver::collect(Place place, const QByteArray& command, int n, const 
         if (error) *error = QStringLiteral("The transfer was disturbed. The data were discarded; repeat the %1.").arg(what);
         return false;
     }
-    if (m_data.size() != n) {
+    if (m_data.size() != n && !(ended && m_data.size() < n)) {
         if (error)
             *error = QStringLiteral("%1 of %2 data arrived. They were discarded; repeat the %3.")
                          .arg(m_data.size()).arg(n).arg(what);
@@ -869,15 +1197,16 @@ bool Gbc920Driver::autoZero(QString* error) {
         if (error) *error = "the slit is outside 0.1 to 2.0 nm";
         return false;
     }
+    if (!setSource(kZeroNm, m_st.d2Lamp ? 0 : kZeroNm, error)) return false;   // (the lamp stays as it is)
     if (!sendGroup(Place::Zero, {frame(0x06, QByteArray(1, char(slit))), frame(0x03, QByteArray(1, 6)),
                                  frame(0x05, u16(position(kZeroNm)))}, error)
         || !waitSettled(position(kZeroNm), slit, 6, 60000, error) || !readZero(error))
         return false;
     // back, so that a reading at a chosen wavelength goes on there
-    if (pos >= position(400) && pos <= position(800) && pos != m_st.pos) {
+    if (pos >= position(m_may.minNm()) && pos <= position(m_may.maxNm()) && pos != m_st.pos) {
         const double nm = wavelength(pos);
-        const bool fits = filter == filterAt(nm) || filter == filterBelow(nm);
-        if (!moveTo(pos, fits ? filter : filterAt(nm), true, error)) return false;
+        const bool fits = filter == filterFor(nm) || (nm == 550 && filter == 5);
+        if (!setSource(nm, nm, error) || !moveTo(pos, fits ? filter : filterFor(nm), true, error)) return false;
     }
     m_readDue = due;
     return true;
@@ -926,7 +1255,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
     if (!validate(p, error)) return false;
     const Speed* speed = findSpeed(p.speed);
     const Interval iv = *findInterval(speed->code, p.stepNm);
-    const QVector<Part> parts = planScan(p.startNm, p.endNm, iv);
+    const QVector<Part> parts = planScan(p.startNm, p.endNm, iv, m_may.maxFrames());
     const int total = scanPoints(p.startNm, p.endNm, iv);
     if (!ready(error)) return false;
     if (std::isfinite(p.slitNm) && !setSlit(int(std::lround(p.slitNm * 10)), error)) return false;
@@ -963,7 +1292,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
         const Part& q = parts[i];
         if (stop) break;
         connectStep(QStringLiteral("going to %1 nm").arg(wavelength(q.pos), 0, 'f', 1));
-        if (!moveTo(q.pos, q.filter, i > 0, error)) return false;
+        if (!setSource(wavelength(q.pos), p.endNm, error) || !moveTo(q.pos, q.filter, i > 0, error)) return false;
         if (m_st.door) {
             if (error) *error = kDoor + (i ? ": it was open during the scan. The data were discarded." : "");
             return false;
@@ -978,7 +1307,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
             if (stop && !said) {
                 said = true;
                 const double left = (q.frames - m_data.size()) / kFramesPerSecond * simScale(m_io);
-                connectStep(QStringLiteral("stopping: the instrument finishes the running part, at most %1 s")
+                connectStep(m_may.has("stop") ? QStringLiteral("stopping") : QStringLiteral("stopping: the instrument finishes the running part, at most %1 s")
                                 .arg(int(std::ceil(left)) + 2));
             }
             if (progress && !s.isEmpty() && (shown.elapsed() > 200 || s.size() == q.first + q.points)) {
@@ -987,7 +1316,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
             }
         };
         const QByteArray cmd = frame(0x07, u16(q.low) + u16(q.high) + u16(speed->code) + u16(q.frames));
-        if (!collect(Place::Scan, cmd, q.frames, "scan", error, onData)) return false;
+        if (!collect(Place::Scan, cmd, q.frames, "scan", error, onData, &stop)) return false;
         if (dark) {
             if (error) *error = kNoLight;
             return false;
@@ -998,7 +1327,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
     s.meta["start_nm"] = p.startNm;
     s.meta["end_nm"] = p.endNm;
     s.meta["step_nm"] = iv.nominal;
-    s.meta["speed"] = QLatin1String(speed->name);
+    s.meta["speed"] = speed->name;
     s.meta["speed_nm_min"] = speed->nmPerMin;
     s.meta["slit_nm"] = m_st.slit / 10.0;
     s.meta["readings_per_point"] = iv.frames;
@@ -1013,7 +1342,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
     *out = s;
     connectStep(QStringLiteral("returning to %1 nm").arg(p.startNm, 0, 'g', 6));
     QString e2;
-    if (!moveTo(parts[0].pos, parts[0].filter, true, &e2)) m_io->note("going back to the start failed: " + e2);
+    if (!setSource(wavelength(parts[0].pos), p.endNm, &e2) || !moveTo(parts[0].pos, parts[0].filter, true, &e2)) m_io->note("going back to the start failed: " + e2);
     if (stopped) {
         if (error) *error = QStringLiteral("stopped after %1 of %2 points").arg(s.size()).arg(total);
         return false;

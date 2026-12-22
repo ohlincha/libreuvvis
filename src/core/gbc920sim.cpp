@@ -27,10 +27,21 @@ bool Gbc920Simulator::setOption(const QString& key, const QJsonValue& value, QSt
     else if (key == "door_open") m_door = on;
     else if (key == "off") m_off = on;
     else if (key == "drop_frame") m_dropNext = on;
-    else if (key == "garbage") {
+    else if (key == "ignore_stop") m_ignoreStop = on;
+    else if (key == "lamp_fails") m_lampFails = on;
+    else if (key == "single_a5") m_parser.setDoubled(!(m_singleA5 = on));
+    else if (key == "max_speed") m_maxSpeed = value.toInt();
+    else if (key == "changer") {
+        const QString s = value.toString();
+        if (!QStringList{"ok", "jammed", "stuck", "absent"}.contains(s)) {
+            if (error) *error = "changer: ok, jammed, stuck or absent";
+            return false;
+        }
+        m_changerState = s;
+    } else if (key == "garbage") {
         if (on) sendAt(QByteArray("\x81\x19\x07", 3), now());
     } else if (!Simulator::setOption(key, value, error)) {
-        if (error && error->endsWith(")")) error->insert(error->size() - 1, ", cold, door_open, off, drop_frame, garbage");
+        if (error && error->endsWith(")")) error->insert(error->size() - 1, ", cold, door_open, off, drop_frame, garbage, ignore_stop, lamp_fails, changer, single_a5, max_speed");
         return false;
     }
     return true;
@@ -41,6 +52,11 @@ QJsonValue Gbc920Simulator::option(const QString& key) const {
     if (key == "door_open") return m_door;
     if (key == "off") return m_off;
     if (key == "drop_frame") return m_dropNext;
+    if (key == "ignore_stop") return m_ignoreStop;
+    if (key == "lamp_fails") return m_lampFails;
+    if (key == "changer") return m_changerState;
+    if (key == "single_a5") return m_singleA5;
+    if (key == "max_speed") return m_maxSpeed;
     return Simulator::option(key);
 }
 
@@ -74,11 +90,13 @@ QByteArray Gbc920Simulator::statusFrame(double t) const {
     f[3] = char(grating);
     f[4] = t < m_slitEnd;
     f[5] = char(m_cold && m_door ? 2 : t < m_filterEnd ? 1 : 0);
-    f[6] = m_action == Init && std::fmod(t - m_actionStart, 45) > 40;
+    const bool lampPending = m_d2Pending && (m_lampFails || t < m_lampOn);
+    f[6] = (m_action == Init && std::fmod(t - m_actionStart, 45) > 40) || lampPending || t < m_mirrorEnd;
+    f[7] = t < m_motorEnd;
     f[9] = m_action == Init ? std::fmod(t - m_actionStart, 90) < 75 : m_cold;
     f[10] = m_door;
     f[11] = (m_action == Scanning || m_action == Reading) && t >= m_dataStart && m_sent < m_frames;
-    f[12] = m_initFlag;
+    f[12] = m_action == Init || m_d2 || (m_d2Pending && !lampPending);
     const int gain = m_door ? 256 : std::min(3840, 2100 + int(std::abs(posAt(t) - 24000) / 9));
     f[14] = char(gain & 0xFF);
     f[15] = char(gain >> 8);
@@ -87,7 +105,8 @@ QByteArray Gbc920Simulator::statusFrame(double t) const {
     f[17] = char(pos >> 8);
     f[18] = char(m_action == Init ? 20 : m_slit);
     f[19] = char(m_filter);
-    f[25] = m_cold || m_action == Init ? 0 : 1;
+    f[20] = m_action == Init ? std::fmod(t - m_actionStart, 45) > 40 : m_mirror && t >= m_mirrorEnd;
+    f[25] = m_cold || m_action == Init ? 0 : m_double;
     return f;
 }
 
@@ -95,7 +114,12 @@ QByteArray Gbc920Simulator::dataFrame(double nm) {
     std::normal_distribution<double> noise(0, 1);
     double s = 0, r = 0;
     if (!m_door) {
-        r = 9000 + 16000 * band(nm, 600, 110);   // lamp and detector
+        r = 9000 + 16000 * band(nm, 600, 110);   // tungsten lamp and detector
+        if (nm < 350) r *= std::exp((nm - 350) / 15);
+        if (m_mirror) {   // deuterium lamp, with its two lines in the visible
+            const bool lit = m_d2 || (m_d2Pending && !m_lampFails);
+            r = !lit ? 0 : 1500 + 12000 * band(nm, 240, 60) + 9000 * band(nm, 486.0, 0.4) + 7000 * band(nm, 656.1, 0.4);
+        }
         s = r * std::pow(10.0, -(offsetAt(nm) + absorbanceAt(nm)));
         r += noise(m_rng) * std::sqrt(r) * 0.08;
         s += noise(m_rng) * std::sqrt(s) * 0.08;
@@ -108,23 +132,43 @@ QByteArray Gbc920Simulator::dataFrame(double nm) {
 void Gbc920Simulator::start(const QByteArray& body, double t) {
     const auto word = [&body](int i) { return quint8(body[i]) | (quint8(body[i + 1]) << 8); };
     const int cmd = quint8(body[0]), n = body.size();
-    if (cmd != 0x0C) m_initFlag = false;
     if (cmd == 0x05 && n == 3) {
         m_from = posAt(t);
         m_pos = word(1);
         m_slewStart = t;
         m_slewEnd = t + 0.5 + std::abs(m_pos - m_from) / 7500.0;
     } else if (cmd == 0x03 && n == 2) {
-        if (body[1] != m_filter) m_filterEnd = t + 0.6;
-        m_filter = body[1];
+        const int f = std::min(7, int(quint8(body[1])));
+        if (f != m_filter) m_filterEnd = t + 0.6;
+        m_filter = f;
     } else if (cmd == 0x06 && n == 2) {
         if (body[1] != m_slit) m_slitEnd = t + 12;
         m_slit = body[1];
     } else if (cmd == 0x0C) {
         m_action = Init;
-        m_initFlag = true;
+        m_d2 = true;
         m_actionStart = t;
         m_actionEnd = t + 90;
+    } else if (cmd == 0x09 && n == 2) {
+        if (!body[1]) m_d2 = m_d2Pending = false;
+        else if (!m_d2) {
+            m_d2Pending = true;
+            m_lampOn = t + 8;
+        }
+    } else if (cmd == 0x04 && n == 2) {
+        if (m_mirror != (body[1] != 0)) m_mirrorEnd = t + 2;
+        m_mirror = body[1] != 0;
+    } else if (cmd == 0x0A && n == 2) {
+        m_double = body[1] != 0;
+    } else if ((cmd == 0x13 && n == 6) || (cmd == 0x12 && n == 5)) {
+        const int to = cmd == 0x13 ? 0 : m_changer + (body[1] ? 1 : -1) * word(2);
+        if (m_changerState == "jammed" && to != m_changer) m_motorEnd = 1e12;
+        else if (m_changerState == "ok") {
+            m_motorEnd = t + std::abs(to - m_changer) / 100.0;
+            m_changer = std::max(0, to);
+        }
+    } else if (cmd == 0x14) {
+        m_motorEnd = std::min(m_motorEnd, t);
     } else if (cmd == 0x08 && n == 3) {
         m_action = Reading;
         m_actionStart = t;
@@ -141,12 +185,13 @@ void Gbc920Simulator::start(const QByteArray& body, double t) {
         const bool slow = word(5) == 16;
         m_dataStart = t + (slow ? 3.4 : 2.6);
         m_scanFrom = wavelength(m_pos);
-        m_scanPerFrame = slow ? intervals()[2].nm / 16 : 0.01;
+        m_scanPerFrame = slow ? intervals()[2].nm / 16 : nmPerFrame(word(5));
+        m_drop = m_maxSpeed && word(5) > m_maxSpeed ? m_frames / 2 : -1;
         m_actionEnd = m_dataStart + m_frames / kFramesPerSecond + 1.5;
     }
     if (m_action == Reading || m_action == Scanning) {
         m_sent = 0;
-        m_drop = m_dropNext ? m_frames / 2 : -1;
+        if (m_dropNext || m_action == Reading) m_drop = m_dropNext ? m_frames / 2 : -1;
         m_dropNext = false;
     }
 }
@@ -187,6 +232,22 @@ bool Gbc920Simulator::step(double t) {
     return true;
 }
 
+// 02: the running transfer ends (what is already on its way still arrives), and nothing waits any more.
+void Gbc920Simulator::stopTransfer(double t) {
+    if (m_ignoreStop) return;
+    m_queue.clear();
+    if (m_action != Reading && m_action != Scanning) return;
+    if (m_action == Scanning) {
+        const int at = t < m_dataStart ? m_pos : position(m_scanFrom - (t - m_dataStart) * kFramesPerSecond * m_scanPerFrame);
+        m_low = std::max(m_low, at);
+    }
+    if (t < m_dataStart) m_dataStart = t;
+    m_frames = m_sent;
+    m_actionEnd = t + (m_action == Scanning ? 1.5 : 0);
+}
+
+int Gbc920Simulator::port() const { return m_changerState == "absent" ? 0xC2 : 0xEA | (m_changer != 0); }
+
 void Gbc920Simulator::advance() {
     const double t = now();
     while (step(t)) {}
@@ -201,9 +262,10 @@ void Gbc920Simulator::onBytes(const QByteArray& bytes) {
         const QByteArray body = f.mid(3);
         switch (quint8(body[0])) {
         case 0x01: sendAt(statusFrame(t), t + 0.1); break;
-        case 0x11: sendAt(QByteArray("\x03P\x41\xEA", 4), t + 0.1); break;
+        case 0x11: sendAt(QByteArray("\x03P\x41", 3) + char(port()), t + 0.1); break;
         case 0x0D: sendAt(QByteArray("\x03I\x03\x01", 4), t + 0.1); break;
         case 0x0E: sendAt(QByteArray("\x05N\x23\x16\x77\x3A", 6), t + 0.1); break;
+        case 0x02: stopTransfer(t); break;
         default: m_queue.push_back({t, body});
         }
     }

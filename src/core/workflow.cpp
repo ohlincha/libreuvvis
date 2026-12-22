@@ -1,5 +1,6 @@
 #include "core/workflow.h"
 #include "core/openfile.h"
+#include "core/gbc920.h"
 
 #include "core/methods.h"
 
@@ -222,6 +223,7 @@ QString WorkflowSettings::defaultFile() {
 
 WorkflowSettings::WorkflowSettings(const QString& file) {
     m_s = std::make_unique<QSettings>(file.isEmpty() ? defaultFile() : file, QSettings::IniFormat);
+    gbc920::setLabConfirmed(m_s->value("gbc920/confirmed").toStringList());   // what the instrument test confirmed here
     if (!m_s->contains("operators/names")) put("operators/names", QStringList{"Guest"});   // first run
     // operators.txt next to the settings: one name per line (# comments)
     QFile f(QFileInfo(m_s->fileName()).absolutePath() + "/operators.txt");

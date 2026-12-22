@@ -5,6 +5,7 @@
 //   LibreUVVisCLI serve [--name NAME] [--log-dir DIR]         a headless session for agents
 // See AGENTS.md.
 #include "core/api.h"
+#include "core/gbctest.h"
 #include "core/lambda.h"
 #include "core/shimadzu.h"
 #include "core/trafficlog.h"
@@ -68,6 +69,12 @@ Output: one JSON object per line.
                                prints every command it sends, known=false for ones LibreUVVis does not know yet
   simulate --instrument K [--time-scale X]
                                (Linux/macOS) a simulated instrument behind a pseudo-terminal; prints its path
+
+  gbc-test --port /dev/ttyUSB0|sim:gbc920 [--log DIR] [--time-scale X] [COMMAND ...]
+                               GBC UV/VIS 920: try what the driver has not yet been seen to do, one step at a time,
+                               with somebody beside the instrument (beams empty, compartment closed). Without a
+                               COMMAND it reads commands from standard input: list, status, next, step N, init, rest,
+                               summary, quit; "go" after a step that moves something. The first step only asks.
 
 Measuring (autosaved to ~/LibreUVVis/<date>/<operator>/<name>_NNN.csv, with a day log):
   measure --name caffeine      blank --name water        read --nm 260,280
@@ -471,6 +478,60 @@ static int emulate(const QJsonObject& a) {
     return QCoreApplication::exec();
 }
 
+// ---- gbc-test: the instrument test of the GBC UV/VIS 920
+static int gbcTest(const QStringList& words, const QJsonObject& args) {
+    const QString port = args["port"].toString();
+    if (port.isEmpty() || port == "true") return fail("gbc-test --port /dev/ttyUSB0 (or sim:gbc920)", 2);
+    QString dir = args["log"].toString();
+    if (dir.isEmpty() || dir == "true") dir = QDir::homePath() + "/LibreUVVis/gbc-test";
+    if (!QDir().mkpath(dir)) return fail("can't make the folder " + dir);
+    TrafficLog log;
+    QString e;
+    const QString file = dir + "/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") + ".jsonl";
+    if (!log.setFile(file, &e)) return fail("no log, no test: " + e);
+    std::unique_ptr<Transport> io;
+    const bool sim = port == "sim" || port == "sim:gbc920";
+    if (sim) {
+        auto s = std::make_unique<Gbc920Simulator>();
+        s->setTimeScale(args["time_scale"].toDouble(1));
+        io = std::make_unique<SimTransport>(std::move(s), false);
+    } else {
+        io = std::make_unique<SerialTransport>(port, Gbc920Driver().serialSettings());
+    }
+    io->setLog(&log);
+    if (!io->open(&e)) return fail(e);
+    GbcTest test(io.get(), port, dir + "/results.json", print);
+    print({{"event", "open"}, {"port", io->describe()}, {"log", file}, {"results", dir + "/results.json"},
+           {"note", "nothing has been sent yet"}});
+    bool ok = true;
+    if (!words.isEmpty()) {   // one command, then the end
+        QJsonObject req = GbcTest::parseLine(words.join(' '));
+        for (const char* k : {"go", "holder"})
+            if (args.contains(k)) req[k] = args[k];
+        const QJsonObject r = test.handle(req);
+        print(r);
+        ok = r["ok"].toBool();
+    } else {
+        QTextStream in(stdin);
+        for (QString line; in.readLineInto(&line);) {
+            if (line.trimmed().isEmpty()) continue;
+            const QJsonObject req = GbcTest::parseLine(line);
+            if (req["cmd"].toString() == "quit") break;
+            print(test.handle(req));
+        }
+        const QJsonObject st = test.handle({{"cmd", "status"}});   // how it is left
+        QJsonObject o = test.summary();
+        o["ok"] = ok = st["normal"].toBool();
+        o["cmd"] = "quit";
+        o["left_as"] = st;
+        o["settings_file"] = WorkflowSettings::defaultFile();
+        o["log"] = file;
+        print(o);
+    }
+    io->close();
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName("LibreUVVis");
@@ -560,6 +621,7 @@ int main(int argc, char** argv) {
         return fail("simulate needs a pseudo-terminal (Linux/macOS); use --port sim instead");
 #endif
     }
+    if (cmd == "gbc-test") return gbcTest(pos, args);
     if (cmd == "emulate") return emulate(args);
     if (cmd == "batch") {
         if (pos.isEmpty()) return fail("batch FILE|-", 2);

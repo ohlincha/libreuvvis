@@ -53,6 +53,15 @@ LibreUVVisCLI convert IN OUT.csv                    # any file it opens (.SPC, G
 LibreUVVisCLI check-recording SESSION --instrument lambda750|uv2101pc [--compare FILE.SPC]
 ```
 
+`LibreUVVisCLI gbc-test --port /dev/ttyUSB0` tries, one step at a time, what the GBC UV/VIS 920 driver expects but has
+never seen the instrument do. Only with a person beside the instrument (both beams empty, compartment closed). Either
+one call per step (`... step 4 --go`; results are kept in the `--log` folder), or lines on standard input: `list`,
+`status`, `next`, `step 4 go` or `{"cmd":"step","n":4,"go":true}`, `init go`, `rest`, `summary`, `quit`. Without `go` a
+step that moves something or lights a lamp only tells what it would do: ask the person, then repeat with `go`. After
+anything unexpected it puts the instrument to rest and takes no step until `status` is normal. `summary` gives the line for
+the settings file (`[gbc920]`, `confirmed=...`) that switches the confirmed capabilities on. Rehearse with
+`--port sim:gbc920` (misbehaviour: `sim key=lamp_fails value=true`).
+
 Every command prints one JSON object per line with `"ok": true|false` (and `"error"`), exit code 0 or 1.
 `LibreUVVisCLI help` lists the session commands.
 
