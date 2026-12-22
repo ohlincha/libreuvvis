@@ -177,7 +177,14 @@ void Simulator::send(const QByteArray& bytes, double delay) {
     m_queue.push_back({due, bytes});
 }
 
+void Simulator::sendAt(const QByteArray& bytes, double due) {
+    auto it = m_queue.end();
+    while (it != m_queue.begin() && std::prev(it)->due > due) --it;
+    m_queue.insert(it, {due, bytes});
+}
+
 QByteArray Simulator::takeDue() {
+    advance();
     QByteArray out;
     const double t = now();
     auto it = m_queue.begin();
@@ -189,7 +196,8 @@ QByteArray Simulator::takeDue() {
     return out;
 }
 
-int Simulator::msUntilNext() const {
+int Simulator::msUntilNext() {
+    advance();
     if (m_queue.empty()) return -1;
     const double dt = (m_queue.front().due - now()) * m_scale;
     return dt <= 0 ? 0 : int(dt * 1000) + 1;

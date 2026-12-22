@@ -22,7 +22,8 @@ namespace uvvis {
 static double nowEpoch() { return QDateTime::currentMSecsSinceEpoch() / 1000.0; }
 
 static QString instrumentName(const QString& kind) {
-    return kind == "lambda750" ? QStringLiteral("Lambda 750") : kind == "uv2101pc" ? QStringLiteral("UV-2101PC") : kind;
+    return kind == "lambda750" ? QStringLiteral("Lambda 750") : kind == "uv2101pc" ? QStringLiteral("UV-2101PC")
+           : kind == "gbc920" ? QStringLiteral("GBC 920") : kind;
 }
 
 namespace usage {

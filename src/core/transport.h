@@ -99,7 +99,7 @@ public:
 
     void feed(const QByteArray& fromPc);   // bytes the PC sent
     QByteArray takeDue();                   // bytes the instrument has sent by now
-    int msUntilNext() const;                // real ms until the next scheduled bytes, -1 if none
+    int msUntilNext();                // real ms until the next scheduled bytes, -1 if none
     QByteArray take(int timeoutMs);         // blocking: waits until something is due or the timeout
 
     // Simulation controls (not part of any protocol): e.g. "sample" true/false puts a sample in the beam.
@@ -111,6 +111,10 @@ protected:
     virtual void onBytes(const QByteArray& bytes) = 0;
     // Schedules bytes `delay` simulated seconds after the previously scheduled output (or now, if later).
     void send(const QByteArray& bytes, double delay = 0);
+    // Schedules bytes at a simulated time, between those already waiting (replies while a transfer runs).
+    void sendAt(const QByteArray& bytes, double due);
+    // Called before the output is looked at: a simulator that makes its output as time goes on adds it here.
+    virtual void advance() {}
     double now() const;   // simulated seconds since start
     bool m_sample = false;
     // How much of the sample is "there": 1, or with the kinetics option (time constant τ, simulated s) rising as

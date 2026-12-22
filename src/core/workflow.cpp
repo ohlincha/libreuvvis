@@ -295,7 +295,8 @@ void WorkflowSettings::setCurrentOperator(const QString& name) {
 
 QString WorkflowSettings::nickname(const QString& kind) const {
     // the model by default (the user: no lab nicknames in the software); old default nicknames count as unset
-    const QString def = kind == "lambda750" ? "PerkinElmer Lambda 750" : kind == "uv2101pc" ? "Shimadzu UV-2101PC" : kind;
+    const QString def = kind == "lambda750" ? "PerkinElmer Lambda 750" : kind == "uv2101pc" ? "Shimadzu UV-2101PC"
+                      : kind == "gbc920" ? "GBC UV/VIS 920" : kind;
     const QString v = m_s->value("nicknames/" + kind).toString().trimmed();
     return v.isEmpty() || v == "Banshee" || v == "Frankie" ? def : v;
 }
@@ -668,8 +669,9 @@ QJsonObject Workflow::sidecarBase(const QString& kind) const {
                                        {"dry_run", st["dry_run"]}}},
             {"operator", m_settings.currentOperator()}, {"params", m_session->params().toJson()},
             {"blank", m_blank.toJson(now())}, {"saved", now().toString(Qt::ISODateWithMs)},
-            {"untested_on_hardware", false}};
+            {"untested_on_hardware", k == "gbc920"}};
     o["hardware_testing"] = k == "uv2101pc" ? "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan"
+                          : k == "gbc920" ? "GBC UV/VIS 920: not tested on the instrument yet"
                                             : "Lambda 750 tested 2026-12-02: connect, 0 %T, scans";
     if (st["simulated"].toBool()) o["SIMULATED"] = "not a measurement: the simulator answered (no instrument)";
     if (!m_blankSkipped.isEmpty()) {   // no blank was used: don't name the stale one
@@ -785,7 +787,7 @@ bool Workflow::startBlank(const QString& blankName0, EndFn end, QString* error) 
         side["blank_name"] = blankName;
         side["baseline_kind"] = caps.baselineKind;
         side["auto_zero_after"] = zero;
-        const bool data = caps.baselineKind == "pc";   // Lambda: the background scan; UV-2101PC: in the instrument
+        const bool data = caps.baselineKind != "instrument";   // a scan kept here; UV-2101PC: in the instrument
         Spectrum bg = data ? m_session->background() : Spectrum();
         if (!data) side["note"] = "baseline stored in the instrument; no data on the PC";
         DataStore::Saved saved;
@@ -793,7 +795,7 @@ bool Workflow::startBlank(const QString& blankName0, EndFn end, QString* error) 
             return false;
         m_blank.file = saved.name;
         QJsonObject row = logRow("blank", saved.name, saved.name + (data ? ".csv" : ".json"));
-        row["note"] = data ? "background scan (raw)" : "baseline in the instrument";
+        row["note"] = data ? caps.baselineKind == "pc" ? "background scan (raw)" : "baseline scan" : "baseline in the instrument";
         return writeLog(row, e);
     }};
     return runProcedure("blank", steps, std::move(end), error);

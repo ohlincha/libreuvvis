@@ -33,7 +33,7 @@ private slots:
         std::unique_ptr<MainWindow> w(window());
         QStringList keys;
         for (int i = 0; i < menu(*w)->count(); ++i) keys << menu(*w)->itemData(i).toString();
-        QCOMPARE(keys, (QStringList{"files", "lambda750", "uv2101pc", "simulator"}));
+        QCOMPARE(keys, (QStringList{"files", "lambda750", "uv2101pc", "gbc920", "simulator"}));
         QVERIFY(menu(*w)->filesOnly());
         QVERIFY(!connectButton(*w)->isVisible());
         QVERIFY(!w->session()->isConnected() && !w->session()->isActive());

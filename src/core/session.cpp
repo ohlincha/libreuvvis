@@ -229,9 +229,9 @@ QJsonObject Session::commandHelp() {
     const QList<QPair<QString, QString>> c = {
         {"help", "this list"},
         {"state", "everything at a glance: connection, instrument status, job, progress, parameters, capabilities"},
-        {"ports", "serial ports, plus sim:lambda750 and sim:uv2101pc"},
+        {"ports", "serial ports, plus sim:lambda750, sim:uv2101pc and sim:gbc920"},
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
-        {"connect", "instrument=lambda750|uv2101pc port=<name>|sim [dry_run=true] [yes=true]  (a job). A UV-2101PC "
+        {"connect", "instrument=lambda750|uv2101pc|gbc920 port=<name>|sim [dry_run=true] [yes=true]  (a job). A UV-2101PC "
                     "that is not initialised stops the connect (initialise.needed in state) [sim_cold=true simulates that]; "
                     "Lambda simulator: [sim_module=2d|sphere] the detector module fitted (state.identity.module)"},
         {"reset", "clear a scan left on the instrument (Lambda: SYST:STOP; UV-2101PC: nothing "
@@ -407,7 +407,7 @@ QJsonObject Session::cmdPlan(const QJsonObject& r) {
     QString k = normalizeKind(r["instrument"].toString());
     if (k.isEmpty()) k = kind();
     auto d = makeDriver(k);
-    if (!d) return err("which instrument? instrument=lambda750|uv2101pc");
+    if (!d) return err("which instrument? instrument=lambda750|uv2101pc|gbc920");
     const QString action = r["action"].toString("scan");
     if (action == "connect")
         return ok({{"instrument", k}, {"serial_settings", d->serialSettings().describe()},
@@ -445,7 +445,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     }
     const QString kind = normalizeKind(r["instrument"].toString());
     auto probe = makeDriver(kind);
-    if (!probe) return err("instrument=lambda750 (PerkinElmer Lambda 750/900) or instrument=uv2101pc (Shimadzu UV-2101PC)");
+    if (!probe) return err("instrument=lambda750 (PerkinElmer Lambda 750/900), uv2101pc (Shimadzu UV-2101PC) or gbc920 (GBC UV/VIS 920)");
     QString port = r["port"].toString();
     for (const char* k : {"dry_run", "yes", "initialise", "sim_cold"})   // 1 or "true" would read as false
         if (r.contains(k) && !r[k].isBool()) return err(QString(k) + "=true|false");
@@ -862,6 +862,18 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
     auto progress = [this](int done, int total, const Spectrum& part) { setProgress(done, total, part); };
     if (job == "baseline" && caps.baselineKind == "instrument") {
         startJob(job, [this, p, progress](QString* e) { return m_driver->baseline(p, progress, m_stop, e); });
+    } else if (job == "baseline" && caps.baselineKind == "absorbance") {   // the driver's scan, kept here
+        startJob(job, [this, p, progress](QString* e) {
+            if (!m_driver->baseline(p, progress, m_stop, e)) return false;
+            Spectrum s = m_driver->baselineData();
+            s.title = "baseline";
+            QMutexLocker l(&m_mutex);
+            markSimulated(&s);
+            m_background = s;
+            m_backgroundConn = m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real");
+            m_spectrum = s;
+            return true;
+        });
     } else if (job == "baseline") {   // Lambda: a background scan, kept here
         startJob(job, [this, p, progress](QString* e) {
             Spectrum s;
@@ -928,7 +940,10 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
             m_readBlank.clear();
         }
         if (job != "connect" && !m_driver) e = "not connected";
-        else r = work(&e);
+        else {
+            if (m_driver) m_driver->setBaselineData(background());
+            r = work(&e);
+        }
         if (!r && m_io && !m_io->fault().isEmpty()) e = m_io->fault();
         if (!r && job != "connect" && dropIfLost()) e = lostMessage();
         QMetaObject::invokeMethod(this, [this, job, r, e] { finishJob(job, r, e); }, Qt::QueuedConnection);

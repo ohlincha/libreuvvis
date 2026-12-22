@@ -20,7 +20,7 @@ struct RecordedChunk {
 // "PC" in session.json (else a). swap reverses the directions.
 bool readRecording(const QString& path, QVector<RecordedChunk>* out, QString* error, bool swap = false);
 
-// kind: lambda750 or uv2101pc. Scans found are returned in scans (UV-2101PC: absorbance; Lambda: raw energy).
+// kind: lambda750, uv2101pc or gbc920. Scans found are returned in scans (UV-2101PC and GBC 920: absorbance; Lambda: raw energy).
 QJsonObject analyzeRecording(const QString& kind, const QVector<RecordedChunk>& chunks, QVector<Spectrum>* scans);
 
 }  // namespace uvvis

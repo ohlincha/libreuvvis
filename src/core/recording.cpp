@@ -1,6 +1,7 @@
 #include "core/recording.h"
 
 #include "core/driver.h"
+#include "core/gbc920.h"
 #include "core/lambda.h"
 #include "core/shimadzu.h"
 #include "core/trafficlog.h"
@@ -14,6 +15,7 @@
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
+#include <deque>
 
 namespace uvvis {
 
@@ -250,9 +252,93 @@ static QJsonObject analyzeShimadzu(const QVector<RecordedChunk>& chunks, QVector
             {"pc_commands", cmds}, {"instrument_answers_by_letter", ans}};
 }
 
+// GBC 920: every scan command gives one spectrum (a long scan has several parts), as absorbance above the last reading
+// of 80 data frames at 800 nm; a baseline kept in the PC does not show on the wire.
+static QJsonObject analyzeGbc920(const QVector<RecordedChunk>& chunks, QVector<Spectrum>* scans) {
+    using namespace gbc920;
+    struct Transfer { int n, code, pos, high; double t; QVector<Data> data; };
+    RequestParser out;
+    Parser in;
+    std::deque<Transfer> open;
+    QMap<QString, int> commands, answers;
+    int pos = 0, asked = 0, came = 0, extra = 0, doorOpen = 0, framesOut = 0, framesIn = 0;
+    double a0 = 0;
+    const auto absorbance = [](const QVector<Data>& d, int from, int n) {
+        double s = 0, r = 0;
+        for (int i = from; i < from + n; ++i) {
+            s += d[i].sample - kDark;
+            r += d[i].reference - kDark;
+        }
+        return s > 0 && r > 0 ? -std::log10(s / r) : NAN;
+    };
+    const auto finish = [&](const Transfer& t) {
+        if (!t.code) {
+            const double a = t.n == kZeroFrames && t.pos == position(kZeroNm) ? absorbance(t.data, 0, t.n) : NAN;
+            if (std::isfinite(a)) a0 = a;
+            return;
+        }
+        // 48 nm/min: 8 data frames per point if the range starts 3 units above the present position, else 6
+        const Interval* iv = findInterval(t.code, t.code == 0x30 && t.high - t.pos == 3 ? 0.08 : NAN);
+        if (!iv) return;
+        Spectrum s;
+        s.instrument = "gbc920";
+        s.ordinate = kAbs;
+        for (int i = 0; (i + 1) * iv->frames <= t.n; ++i) {
+            s.x.append(wavelength(t.pos) - i * iv->nm);
+            s.y.append(absorbance(t.data, i * iv->frames, iv->frames) - a0);
+        }
+        s.meta = QJsonObject{{"start_nm", s.x.first()}, {"end_nm", s.x.last()}, {"step_nm", iv->nominal},
+                             {"t", t.t}, {"a0", a0}};
+        if (scans) scans->append(s);
+    };
+    for (const auto& c : chunks) {
+        if (c.fromPc) {
+            for (const QByteArray& f : out.feed(c.bytes)) {
+                ++framesOut;
+                commands[QString::fromLatin1(f.mid(1, 1).toHex() + " " + f.mid(3, 1).toHex())]++;
+                const auto word = [&f](int i) { return quint8(f[i]) | (quint8(f[i + 1]) << 8); };
+                if (f[1] != char(0x20)) continue;
+                if (f[3] == 0x05 && f.size() == 6) pos = word(4);
+                const bool read = f[3] == 0x08 && f.size() == 6, scan = f[3] == 0x07 && f.size() == 12;
+                if (!read && !scan) continue;
+                Transfer t{read ? word(4) : word(10), read ? 0 : word(8), pos, read ? 0 : word(6), c.t, {}};
+                asked += t.n;
+                if (t.n) open.push_back(t);
+            }
+            continue;
+        }
+        for (const QByteArray& f : in.feed(c.bytes)) {
+            ++framesIn;
+            answers[QString(QLatin1Char(f[1]))]++;
+            Status st;
+            Data d;
+            if (parseStatus(f, &st)) doorOpen += st.door;
+            if (!parseData(f, &d)) continue;
+            ++came;
+            if (open.empty()) {
+                ++extra;
+                continue;
+            }
+            open.front().data.append(d);
+            if (open.front().data.size() < open.front().n) continue;
+            finish(open.front());
+            open.pop_front();
+        }
+    }
+    QJsonObject cmds, ans;
+    for (auto it = commands.begin(); it != commands.end(); ++it) cmds[it.key()] = it.value();
+    for (auto it = answers.begin(); it != answers.end(); ++it) ans[it.key()] = it.value();
+    return {{"pc", QJsonObject{{"frames", framesOut}, {"bytes_left_out", out.skipped()}}},
+            {"from_instrument", QJsonObject{{"frames", framesIn}, {"bytes_left_out", in.skipped()}}},
+            {"pc_commands", cmds}, {"instrument_answers_by_letter", ans}, {"data_asked", asked}, {"data_came", came},
+            {"data_not_asked_for", extra}, {"unfinished_transfers", int(open.size())},
+            {"status_with_door_open", doorOpen}};
+}
+
 QJsonObject analyzeRecording(const QString& kind, const QVector<RecordedChunk>& chunks, QVector<Spectrum>* scans) {
     QVector<Spectrum> s;
-    QJsonObject o = normalizeKind(kind) == "uv2101pc" ? analyzeShimadzu(chunks, &s) : analyzeLambda(chunks, &s);
+    QJsonObject o = normalizeKind(kind) == "uv2101pc" ? analyzeShimadzu(chunks, &s)
+                  : normalizeKind(kind) == "gbc920" ? analyzeGbc920(chunks, &s) : analyzeLambda(chunks, &s);
     QJsonArray a;
     for (const Spectrum& sp : s) {
         QJsonObject j = sp.toJson(false);

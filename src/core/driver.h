@@ -45,9 +45,11 @@ struct Capabilities {
     double minNm = 190, maxNm = 900;
     bool step = false, slit = false, integration = false;   // settable
     bool autoZero = false, baseline = false, gotoWavelength = false, stopScan = false;
-    QString baselineKind;         // "instrument" (stored in the instrument) or "pc" (a background scan kept here)
+    QString baselineKind;         // "instrument" (stored in the instrument), "pc" (a background scan kept here),
+                                  // "absorbance" (kept here as absorbance; the driver subtracts it)
     // "dark": a 0 %T calibration, fine with the sample in the beam (Lambda: the vendor software did it before each
     // scan); "blank": zeroes the absorbance of whatever is in the beam, so only with the blank in (UV-2101PC X).
+    // "800nm": A0 read at 800 nm (GBC 920); not done by itself.
     QString autoZeroKind;
     QString scanOrdinate = kAbs;  // what a scan returns
     QVector<double> steps, slits; // the values the instrument takes (empty: any within its range)
@@ -73,7 +75,7 @@ using ProgressFn = std::function<void(int done, int total, const Spectrum& parti
 class Driver {
 public:
     virtual ~Driver() = default;
-    virtual QString kind() const = 0;          // "lambda750", "uv2101pc"
+    virtual QString kind() const = 0;          // "lambda750", "uv2101pc", "gbc920"
     virtual QString displayName() const = 0;
     virtual SerialSettings serialSettings() const = 0;
     virtual Capabilities capabilities() const = 0;
@@ -108,6 +110,10 @@ public:
                       QString* error) = 0;
     virtual bool autoZero(QString* error);
     virtual bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error);
+    // baselineKind "absorbance": the driver subtracts a baseline that the session keeps (the scan taken by baseline(),
+    // as absorbance; empty: none). The session hands it over before each scan and reading.
+    virtual Spectrum baselineData() const { return {}; }
+    virtual void setBaselineData(const Spectrum& s) { Q_UNUSED(s); }
     virtual bool gotoWavelength(double nm, QString* error);
     // The live value only (reading, readingOrdinate), for repeated readings at a wavelength already set; the other
     // fields of *st are left as they are. Default: the full status.
@@ -133,7 +139,7 @@ protected:
     bool cancelled() const { return m_cancel && *m_cancel; }
 };
 
-QStringList driverKinds();                                     // {"lambda750", "uv2101pc"}
+QStringList driverKinds();                                     // {"lambda750", "uv2101pc", "gbc920"}
 std::unique_ptr<Driver> makeDriver(const QString& kind);       // nullptr if unknown; accepts a few aliases
 std::unique_ptr<Simulator> makeSimulator(const QString& kind);
 QString normalizeKind(const QString& kind);                     // "lambda", "pe750", "lambda900" -> "lambda750", ...

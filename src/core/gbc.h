@@ -1,6 +1,6 @@
 #pragma once
 // The saved spectra (.UVD) of GBC UV/Vis spectrophotometers (900 series, e.g. UV/VIS 920). The layout was worked out
-// from the files themselves: protocols/gbc-920.md. Files only: there is no driver for the instrument yet.
+// from the files themselves: protocols/gbc-920.md. The instrument itself: core/gbc920.h.
 #include "core/spectrum.h"
 
 namespace uvvis {
