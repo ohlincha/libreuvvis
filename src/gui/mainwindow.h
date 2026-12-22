@@ -135,6 +135,7 @@ private:
     bool m_initShown = false;
     bool m_demoInit = false;   // demo "init": answer the offer with Initialise
     void showFile(const QString& path, const QString& kind);
+    void setReadout(const QString& text);
     void updateReadout();
     void updateRatio();
     void applyCustomParams();

@@ -92,10 +92,10 @@ private slots:
         QVERIFY(parseGbcUvd(u.bytes(), "t.UVD", &s, &e));
         QCOMPARE(s.ordinate, kPercentT);
         QVERIFY(std::abs(s.y[1] - 50) < 1e-5);
-        u.yUnit = "Norm.";
+        u.yUnit = "Norm. Abs";
         QVERIFY(parseGbcUvd(u.bytes(), "n.UVD", &s, &e));
         QCOMPARE(s.ordinate, kRaw);
-        QCOMPARE(s.meta["unit"].toString(), QString("Norm."));
+        QCOMPARE(s.meta["unit"].toString(), QString("Norm. Abs"));
         u = Uvd();
         u.settings.clear();   // the settings are then taken from the text
         u.peaks = QByteArray(768, '\0');
@@ -108,7 +108,7 @@ private slots:
         QCOMPARE(s.meta["speed_nm_min"].toDouble(), 1060.0);
         QCOMPARE(s.meta["measured"].toString(), QString("baseline"));
         QCOMPARE(s.meta["processing"].toString(), QString("Range cut to 215-500"));
-        u.xUnit = "Cels";
+        u.xUnit = "Celsius";
         QVERIFY(!parseGbcUvd(u.bytes(), "m.UVD", &s, &e));
         QCOMPARE(e, QString("m.UVD is a temperature curve, not a spectrum"));
         u.xUnit = "s";
@@ -120,6 +120,9 @@ private slots:
         QString e, p;
         Uvd u;
         u.title = "line one\r\nline two\x01";
+        u.step = 0.8533333539962769;
+        u.settings = "[PARAM]\r\nSLIT=0.200000\r\nSPEED=1060.000000\r\nD2W=350.500000\r\n";
+        u.text = "Date: x\r\nMeasuring mode: BKG\r\nRange cut to 215-500\r\n";
         for (const char* n : {"x.UVD", "x.uvd", "X", "x.2.0nm"}) {
             const QString f = d.filePath(n);
             QVERIFY(put(f, u.bytes()));
@@ -135,10 +138,9 @@ private slots:
                 QVERIFY(std::abs(b.y[4] - s.y[4]) < 1e-6);
                 QCOMPARE(b.title, s.title);
                 QCOMPARE(b.time, s.time);
+                QCOMPARE(fileSettings(b), fileSettings(s));
+                QCOMPARE(fileSettingsDetail(b), fileSettingsDetail(s));
             }
-            Spectrum c;
-            QVERIFY(readSpectrumFile(d.filePath("o.csv"), &c, &e));
-            QCOMPARE(fileSettings(c), fileSettings(s));
         }
         u.title.clear();   // then the file's name
         QVERIFY(put(d.filePath("blank.UVD"), u.bytes()));
@@ -193,6 +195,14 @@ private slots:
                 qToLittleEndian(u, b.data() + off);
                 QVERIFY(!parseGbcUvd(b, "w.UVD", &s, &e));
             }
+        for (const double share : {0.49, -0.49, 0.1}) {   // an end that is not where the last point is
+            QByteArray b = good;
+            const double end = 402 + share * 0.5;
+            quint64 u;
+            std::memcpy(&u, &end, 8);
+            qToLittleEndian(u, b.data() + 0x0e);
+            QVERIFY(!parseGbcUvd(b, "w.UVD", &s, &e));
+        }
         std::mt19937 rng(920);   // anything else: an answer, never a crash
         for (int i = 0; i < 20000; ++i) {
             QByteArray b = good;

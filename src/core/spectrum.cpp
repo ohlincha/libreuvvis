@@ -94,7 +94,9 @@ bool absorbanceFromRatio(const Spectrum& bg, const Spectrum& sample, Spectrum* o
 
 // ---- how a file's spectrum was measured
 static QString metaText(const QJsonValue& v) {   // a number, or text (also a number read back from a CSV)
-    return v.isDouble() ? QString::number(v.toDouble(), 'g', 6) : v.toString();
+    bool number = v.isDouble();
+    const double d = number ? v.toDouble() : v.toString().toDouble(&number);
+    return number ? QString::number(d, 'g', 6) : v.toString();
 }
 
 QString fileSettings(const Spectrum& s) {
@@ -124,6 +126,8 @@ QString fileSettingsDetail(const Spectrum& s) {
 }
 
 // ---- CSV
+static QString oneLine(QString s) { return s.replace(QLatin1Char('\r'), QLatin1Char(' ')).replace(QLatin1Char('\n'), QLatin1Char(' ')); }
+
 static QString yName(const QString& ord) {
     if (ord == kAbs) return QStringLiteral("absorbance");
     if (ord == kPercentT) return QStringLiteral("transmittance_percent");
@@ -134,13 +138,13 @@ QByteArray toCsv(const Spectrum& s) {
     QByteArray b;
     b += "# LibreUVVis " LIBREUVVIS_VERSION "\n";
     if (!s.instrument.isEmpty()) b += "# instrument: " + s.instrument.toUtf8() + "\n";
-    if (!s.title.isEmpty()) b += "# title: " + s.title.toUtf8() + "\n";
+    if (!s.title.isEmpty()) b += "# title: " + oneLine(s.title).toUtf8() + "\n";
     if (s.time.isValid()) b += "# time: " + s.time.toString(Qt::ISODate).toUtf8() + "\n";
     for (auto it = s.meta.begin(); it != s.meta.end(); ++it) {
         QString v = it.value().isString() ? it.value().toString() : QString::number(it.value().toDouble(), 'g', 10);
         if (it.value().isBool()) v = it.value().toBool() ? "true" : "false";
         if (it.value().isObject() || it.value().isArray()) continue;
-        b += "# " + it.key().toUtf8() + ": " + v.toUtf8() + "\n";
+        b += "# " + it.key().toUtf8() + ": " + oneLine(v).toUtf8() + "\n";
     }
     b += "wavelength_nm," + yName(s.ordinate).toUtf8() + "\n";
     for (int i = 0; i < s.size(); ++i)
@@ -218,7 +222,7 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
 // ---- JCAMP-DX 4.24 (XYPOINTS, one pair per line: simple and read by every JCAMP reader)
 QByteArray toJcamp(const Spectrum& s) {
     QByteArray b;
-    auto line = [&b](const QString& l) { b += l.toUtf8() + "\r\n"; };
+    auto line = [&b](const QString& l) { b += oneLine(l).toUtf8() + "\r\n"; };
     line("##TITLE=" + (s.title.isEmpty() ? QStringLiteral("UV/Vis spectrum") : s.title));
     line("##JCAMP-DX=4.24");
     line("##DATA TYPE=UV/VIS SPECTRUM");

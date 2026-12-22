@@ -34,9 +34,16 @@ QColor PlotWidget::timeColour(double f) {
     return QColor::fromHsvF(std::fmod(1.0 - 130.0 / 360.0 * f, 1.0), light ? 0.85 : 0.72, light ? 0.88 : 1.0);
 }
 
+// values that are the result as they are, in a unit of their own: E1/E2 energy, a file's normalised absorbance
+static bool ownUnit(const Spectrum& s) { return s.meta.contains("energy") || s.meta.contains("unit"); }
+
+QString PlotWidget::percentLabel() const {   // a file that says what it holds is never called reflectance
+    return m_main.meta.contains("quantity") ? QStringLiteral("%T") : m_percentLabel;
+}
+
 Spectrum PlotWidget::shown(const Spectrum& s) const {
     // the lamp is never shown as if it were the sample: raw signal only when asked (diagnostics)
-    if (s.ordinate == kRaw && !m_showRaw && !s.meta.contains("energy")) return {};   // E1/E2: the energy is the result
+    if (s.ordinate == kRaw && !m_showRaw && !ownUnit(s)) return {};
     if (!m_percentT || s.ordinate != kAbs) return s;
     Spectrum t = s;
     t.ordinate = kPercentT;
@@ -60,7 +67,7 @@ void PlotWidget::setShowRaw(bool on) {
 }
 
 bool PlotWidget::hidesRaw() const {
-    return !m_showRaw && m_rawMain.ordinate == kRaw && !m_rawMain.isEmpty() && !m_rawMain.meta.contains("energy");
+    return !m_showRaw && m_rawMain.ordinate == kRaw && !m_rawMain.isEmpty() && !ownUnit(m_rawMain);
 }
 
 void PlotWidget::setPercentT(bool on) {
@@ -388,8 +395,9 @@ void PlotWidget::paintEvent(QPaintEvent*) {
     p.save();
     p.setPen(th.faint);
     p.setFont(Theme::ui(12));
-    const QString yl = heat ? "#" : m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? m_percentLabel : m_main.isEmpty() ? "A"
-                       : m_main.meta.contains("energy") ? m_main.meta["energy"].toString() + " (energy)" : "raw signal";
+    const QString yl = heat ? "#" : m_main.ordinate == kAbs ? "A" : m_main.ordinate == kPercentT ? percentLabel() : m_main.isEmpty() ? "A"
+                       : m_main.meta.contains("energy") ? m_main.meta["energy"].toString() + " (energy)"
+                       : m_main.meta.contains("unit") ? m_main.meta["unit"].toString().left(12) : "raw signal";
     p.drawText(QRectF(0, 4, r.left() - 10, 20), Qt::AlignRight | Qt::AlignVCenter, yl);
     p.restore();
 
@@ -503,7 +511,7 @@ void PlotWidget::paintEvent(QPaintEvent*) {
         p.drawText(QRectF(bar.right() + 4, bar.bottom() - 16, 60, 18), Qt::AlignLeft | Qt::AlignBottom, QString::number(m_heatLo, 'f', dec));
         p.setPen(th.faint);
         p.drawText(QRectF(bar.left() - 4, bar.top() - 26, 60, 20), Qt::AlignLeft | Qt::AlignVCenter,
-                   m_main.ordinate == kPercentT ? m_percentLabel : QStringLiteral("A"));
+                   m_main.ordinate == kPercentT ? percentLabel() : QStringLiteral("A"));
     }
     for (int i = 0; i < m_markers.size(); ++i) {   // picked wavelengths
         if (m_markers[i] < m_x0 || m_markers[i] > m_x1) continue;

@@ -736,7 +736,7 @@ QWidget* MainWindow::buildRun() {
         m_plot->setOverlay({}, {});
         m_plot->setSpectra({}, {});
         m_lastName->setText("No measurement shown");
-        m_readout->clear();
+        setReadout({});
         m_ratioResult->clear();
     });
     auto* mrow = new QHBoxLayout;
@@ -799,6 +799,7 @@ QWidget* MainWindow::buildMain() {
     v->addWidget(m_prompt);
 
     m_message = label("", "warn");
+    m_message->setTextFormat(Qt::PlainText);   // it may quote a file
     m_message->setWordWrap(true);
     m_message->setVisible(false);
     v->addWidget(m_message);
@@ -814,6 +815,7 @@ QWidget* MainWindow::buildMain() {
     cv->setSpacing(6);
     auto* head = new QHBoxLayout;
     m_lastName = label("No measurement yet", "title");
+    m_lastName->setTextFormat(Qt::PlainText);
     m_readout = new QLabel;
     m_readout->setProperty("role", "mono");
     m_readout->setTextFormat(Qt::RichText);
@@ -1385,7 +1387,7 @@ void MainWindow::refreshSamples(bool force) {
     updateSamplesToggle();
     if (m_mode == kModeSingleWl) {
         m_lastName->setText(m_wf->samplesFile().isEmpty() ? QStringLiteral("Samples") : QFileInfo(m_wf->samplesFile()).completeBaseName());
-        m_readout->setText(QStringLiteral("%1 samples").arg(rows.size()));
+        setReadout(QStringLiteral("%1 samples").arg(rows.size()));
     }
     if (!force && key == m_samplesKey) return;
     m_samplesKey = key;
@@ -1830,7 +1832,7 @@ void MainWindow::refreshCalib() {
     if (m_mode == 3 && m_calTabs->currentIndex() == 0 && !m_splitBtn->isChecked()) {   // the title names what is shown
         m_lastName->setText(c["name"].toString().isEmpty() ? QStringLiteral("New calibration") : c["name"].toString());
         const int ns = int(c["standards"].toArray().size()), nu = int(c["unknowns"].toArray().size());
-        m_readout->setText(c["nm"].isDouble() ? QStringLiteral("A at %1 nm · %2 standard%3 · %4 unknown%5")
+        setReadout(c["nm"].isDouble() ? QStringLiteral("A at %1 nm · %2 standard%3 · %4 unknown%5")
                                                     .arg(c["nm"].toDouble(), 0, 'g', 6).arg(ns).arg(ns == 1 ? "" : "s")
                                                     .arg(nu).arg(nu == 1 ? "" : "s")
                                               : QString());
@@ -2173,7 +2175,7 @@ void MainWindow::message(const QString& text, bool error) {
 
 void MainWindow::setMode(int mode) {
     if ((isSeriesMode() || m_mode == 3) && (mode == 0 || mode == 2)) {   // the series' or calibration's title goes with its view
-        m_readout->clear();
+        setReadout({});
         m_lastName->setText(m_current.isEmpty() ? QStringLiteral("No measurement shown")
                             : m_lastName->property("shown").toString().isEmpty() ? m_current.title
                                                                                  : m_lastName->property("shown").toString());
@@ -3380,7 +3382,7 @@ void MainWindow::refreshSeries(bool force) {
         m_timeTitle->setText(m_picks.isEmpty() ? QString() : "A at " + m_timeLabels.join(", "));
         if (m_mode == 1 && m_session.state()["job"].toString() != "scan" && !m_seriesSpec.isEmpty()) {
             m_lastName->setText(m_timeName);
-            m_readout->setText(QStringLiteral("%1 %2 · latest %3").arg(m_seriesSpec.size()).arg(m_seriesSpec.size() == 1 ? "spectrum" : "spectra")
+            setReadout(QStringLiteral("%1 %2 · latest %3").arg(m_seriesSpec.size()).arg(m_seriesSpec.size() == 1 ? "spectrum" : "spectra")
                                    .arg(QFileInfo(data.value(m_seriesSpec.size() - 1).file).completeBaseName()));
         }
     } else {
@@ -3393,7 +3395,7 @@ void MainWindow::refreshSeries(bool force) {
         m_timeTitle->setText(labels.isEmpty() ? QString() : "A at " + labels.join(", "));
         if (isSeriesMode() && !t.isEmpty()) {
             m_lastName->setText(m_timeName);
-            m_readout->setText(QStringLiteral("%1 points").arg(t.size()));
+            setReadout(QStringLiteral("%1 points").arg(t.size()));
         }
     }
     const bool open = m_loadedSeries || t.isEmpty() || s.continuous || s.untilStop;
@@ -3448,7 +3450,7 @@ void MainWindow::onSpectrum() {
     else m_plot->setSpectra(s, m_current);
     m_wheel->setSpectrum(s);
     m_lastName->setText(s.title.isEmpty() ? QStringLiteral("Measuring…") : s.title + "…");
-    m_readout->setText(QStringLiteral("%1 of %2 points").arg(st["progress"].toObject()["done"].toInt()).arg(st["progress"].toObject()["total"].toInt()));
+    setReadout(QStringLiteral("%1 of %2 points").arg(st["progress"].toObject()["done"].toInt()).arg(st["progress"].toObject()["total"].toInt()));
 }
 
 void MainWindow::onLogged(const QJsonObject& row) {
@@ -3510,6 +3512,12 @@ void MainWindow::applyPlotStyle() {
     m_styleBar->showAutoValue(m_plot->autoStackOffset());
 }
 
+// The values beside the title; a spectrum's details in the tooltip do not outlive it.
+void MainWindow::setReadout(const QString& text) {
+    m_readout->setText(text);
+    m_readout->setToolTip({});
+}
+
 void MainWindow::updateReadout() {
     const Theme& th = Theme::current();
     double lm, am;
@@ -3527,7 +3535,7 @@ void MainWindow::updateReadout() {
             lo = std::min(lo, y);
         }
         const bool negative = m_current.size() > 5 && neg > m_current.size() / 2 && lo < -0.02;
-        m_readout->setText(QStringLiteral("%1–%2 nm%3%4%5").arg(std::min(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
+        setReadout(QStringLiteral("%1–%2 nm%3%4%5").arg(std::min(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
                                .arg(std::max(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
                                .arg(m_readout->property("saved").toBool() ? QStringLiteral(" · saved") : QString(), set,
                                     negative ? QStringLiteral(" · <span style='color:%1'>negative A: sample in the reference beam (B)?</span>")
@@ -3540,7 +3548,7 @@ void MainWindow::updateReadout() {
                                              + (detail.isEmpty() ? QString() : "\n" + detail)
                                        : detail);
     } else {
-        m_readout->setText(QStringLiteral("%1 points · %2%3").arg(m_current.size()).arg(m_current.ordinate, set));
+        setReadout(QStringLiteral("%1 points · %2%3").arg(m_current.size()).arg(m_current.ordinate, set));
         m_readout->setToolTip(fileSettingsDetail(m_current));
     }
 }

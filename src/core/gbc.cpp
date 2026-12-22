@@ -23,12 +23,12 @@ void setErr(QString* e, const QString& t) {
 }
 
 // Latin-1 text on one line, without control characters (it goes into comment lines of the exported files)
-QString oneLine(const QByteArray& b) {
-    QString s = QString::fromLatin1(b);
+QString oneLine(QString s) {
     for (QChar& c : s)
         if (c.unicode() < 0x20 || (c.unicode() >= 0x7f && c.unicode() < 0xa0)) c = QLatin1Char(' ');
     return s.simplified();
 }
+QString oneLine(const QByteArray& b) { return oneLine(QString::fromLatin1(b)); }
 
 // 12/22/26 or 12.22.26 (always month first here; the text section uses the PC's own order)
 QDateTime timeOf(const QByteArray& date, const QByteArray& time) {
@@ -47,6 +47,7 @@ bool looksLikeGbcUvd(const QByteArray& head) { return head.startsWith(QByteArray
 bool parseGbcUvd(const QByteArray& b, const QString& name, Spectrum* out, QString* error) {
     const auto fail = [&](const QString& what) { return setErr(error, name + QLatin1Char(' ') + what), false; };
     if (b.isEmpty()) return fail(QStringLiteral("is empty"));
+    if (b.size() > kMaxFile) return fail(QStringLiteral("is too large for a GBC spectrum"));   // offsets fit an int below
     if (!looksLikeGbcUvd(b)) {
         // exported numbers saved under this name: one value a line, no wavelengths
         const QList<QByteArray> l = b.left(kMaxText).trimmed().split('\n');
@@ -91,7 +92,7 @@ bool parseGbcUvd(const QByteArray& b, const QString& name, Spectrum* out, QStrin
                                                             : QStringLiteral("has no wavelength axis (its unit: \"%1\")").arg(xUnit));
     const double first = f64(0x06), last = f64(0x0e), step = f64(0x16);
     if (n < 2 || !std::isfinite(first) || !std::isfinite(last) || !std::isfinite(step) || first < 50 || last > 10000 ||
-        first >= last || step <= 0 || std::abs((last - first) / step + 1 - double(n)) > 0.5)
+        first >= last || step <= 0 || std::abs(first + step * double(n - 1) - last) > 0.02 * step)
         return fail(QStringLiteral("is damaged: its wavelengths do not fit its number of points"));
 
     QMap<QString, QString> set;   // KEY=value
@@ -117,13 +118,17 @@ bool parseGbcUvd(const QByteArray& b, const QString& name, Spectrum* out, QStrin
     s.time = timeOf(cstr(0x76, 9), cstr(0x7f, 9));
     const QString yUnit = oneLine(cstr(0x10e, 0x14));
     double scale = 1 / kScale;
-    if (yUnit == QLatin1String("Abs")) s.ordinate = kAbs;
+    if (yUnit == QLatin1String("Abs")) {
+        s.ordinate = kAbs;
+        s.meta["quantity"] = QStringLiteral("absorbance");
+    }
     else if (yUnit == QLatin1String("T")) {   // a fraction
         s.ordinate = kPercentT;
+        s.meta["quantity"] = QStringLiteral("transmittance");
         scale *= 100;
     } else {
         s.ordinate = kRaw;
-        if (!yUnit.isEmpty()) s.meta["unit"] = yUnit;
+        s.meta["unit"] = yUnit.isEmpty() ? QStringLiteral("unknown unit") : yUnit;
     }
     s.x.reserve(int(n));
     s.y.reserve(int(n));
@@ -155,8 +160,8 @@ bool readGbcUvd(const QString& path, Spectrum* out, QString* error) {
     if (!QFileInfo(path).isFile() || !f.open(QIODevice::ReadOnly)) return setErr(error, "can't open " + name), false;
     if (f.size() > kMaxFile) return setErr(error, name + " is too large for a GBC spectrum"), false;
     if (!parseGbcUvd(f.read(kMaxFile), name, out, error)) return false;
-    if (out->title.isEmpty()) out->title = QFileInfo(path).completeBaseName();
-    if (out->title.isEmpty()) out->title = name;   // ".UVD", saved without a name
+    if (out->title.isEmpty()) out->title = oneLine(QFileInfo(path).completeBaseName());
+    if (out->title.isEmpty()) out->title = oneLine(name);   // ".UVD", saved without a name
     return true;
 }
 

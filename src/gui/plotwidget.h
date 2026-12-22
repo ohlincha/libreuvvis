@@ -91,6 +91,7 @@ private:
     uvvis::Spectrum m_main, m_prev;
     uvvis::Spectrum m_rawMain, m_rawPrev;   // as given; m_main/m_prev/m_overlay are what is drawn
     QVector<uvvis::Spectrum> m_rawOverlay;
+    QString percentLabel() const;
     bool m_percentT = false, m_showRaw = false;
     QString m_percentLabel = QStringLiteral("%T");
     uvvis::Spectrum shown(const uvvis::Spectrum& s) const;

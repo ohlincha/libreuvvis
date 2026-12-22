@@ -2,6 +2,7 @@
 // simulator measures, and the choice is locked while it does.
 #include "gui/instrumentmenu.h"
 #include "gui/mainwindow.h"
+#include "gui/plotwidget.h"
 
 #include <QJsonArray>
 #include <QLabel>
@@ -56,6 +57,15 @@ private slots:
         w->openPath(cut.fileName());
         QVERIFY(shows("cut.UVD is cut short"));
         QVERIFY(shows("slit 2 nm"));
+        QByteArray norm = in.seek(0) ? in.readAll() : QByteArray();   // values in a unit of their own: drawn, no blank asked for
+        norm.replace(0x10e, 9, "Norm. Abs");
+        QFile nf(m_dir.filePath("norm.UVD"));
+        QVERIFY(nf.open(QIODevice::WriteOnly));
+        nf.write(norm);
+        nf.close();
+        w->openPath(nf.fileName());
+        QVERIFY(shows("501 points"));
+        QVERIFY(!w->findChild<PlotWidget*>()->hidesRaw());
     }
     void anInstrumentNeedsConnect() {
         std::unique_ptr<MainWindow> w(window());
