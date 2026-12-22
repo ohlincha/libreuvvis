@@ -3,6 +3,7 @@
 #include "gui/instrumentmenu.h"
 #include "gui/mainwindow.h"
 
+#include <QJsonArray>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
@@ -79,6 +80,30 @@ private slots:
         connectButton(*w)->click();   // (hidden for the simulator: the same path as for an instrument)
         QTRY_VERIFY_WITH_TIMEOUT(!w->session()->isConnected(), 30000);
         QTRY_VERIFY(menu(*w)->filesOnly() && menu(*w)->isEnabled());
+    }
+    void disconnectDuringAQueue() {   // it goes no further and does not connect again
+        std::unique_ptr<MainWindow> w(window());
+        menu(*w)->choose(InstrumentMenu::simulatorKey());
+        QVERIFY(menu(*w)->simulator());   // at once, not only when connected
+        QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
+        QVERIFY(menu(*w)->simulator());
+        w->session()->handle({{"cmd", "blank"}, {"name", "water"}});
+        w->session()->waitIdle(60000);
+        w->session()->setSimTimeScale(0.2);
+        QVERIFY(w->session()->handle({{"cmd", "queue_set"}, {"names", QJsonArray{"a", "b", "c"}}})["ok"].toBool());
+        QVERIFY(w->session()->handle({{"cmd", "queue_run"}})["ok"].toBool());
+        QTRY_VERIFY(w->workflow()->hasPrompt());
+        w->session()->handle({{"cmd", "continue"}});
+        QTRY_VERIFY(w->session()->isActive());
+        QTimer::singleShot(200, qApp, [] {
+            if (auto* q = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) q->button(QMessageBox::Yes)->click();
+        });
+        connectButton(*w)->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!w->session()->isConnected(), 30000);
+        QTest::qWait(1500);
+        QVERIFY(!w->session()->isConnected() && !w->session()->isActive());
+        QVERIFY(!w->workflow()->queueRunning());
+        QVERIFY(menu(*w)->filesOnly() && menu(*w)->isEnabled());
     }
     void connectedFromElsewhere() {   // the local API: the menu follows
         std::unique_ptr<MainWindow> w(window());

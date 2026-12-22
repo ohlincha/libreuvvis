@@ -42,6 +42,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
+#include <QScopedValueRollback>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -2633,6 +2634,8 @@ void MainWindow::fillInstSelect() {
 // (a Lambda 750) starts at once. Refused while anything runs (refresh() disables the menu then).
 bool MainWindow::onInstrumentChosen(const QString& to) {
     if (m_session.isActive() || m_wf->series().running || m_wf->series().waitingToStart || m_wf->queueRunning()) return false;
+    if (m_wf->hasPrompt()) run({{"cmd", "cancel"}});   // a question about the old instrument's blank or sample
+    const QScopedValueRollback<bool> switching(m_switching, true);   // (the disconnect refreshes the window too)
     if (m_session.isConnected()) run({{"cmd", "disconnect"}});
     if (to == InstrumentMenu::simulatorKey()) {
         m_kind = QStringLiteral("lambda750");
@@ -2650,13 +2653,14 @@ bool MainWindow::onInstrumentChosen(const QString& to) {
 // Connect to the chosen instrument (through the port dialog) or Disconnect.
 void MainWindow::onConnectButton() {
     if (m_session.isConnected()) {   // one click; asked only while a measurement runs
-        if ((m_wf->series().running || m_wf->queueRunning() || m_session.isActive()) &&
+        if (m_disconnectWhenIdle) return;
+        if ((m_wf->series().running || m_wf->series().waitingToStart || m_wf->queueRunning() || m_session.isActive()) &&
             QMessageBox::question(this, "Disconnect", m_wf->series().running
                                       ? "Disconnect? The time series stops; the points so far are saved."
                                       : "Disconnect? The measurement in progress stops.") != QMessageBox::Yes)
             return;
         if (m_wf->series().running || m_wf->series().waitingToStart) run({{"cmd", "series_stop"}});
-        if (m_wf->queueRunning() || m_wf->hasPrompt()) run({{"cmd", "cancel"}});
+        if (m_wf->queueRunning() || m_wf->hasPrompt()) run({{"cmd", "cancel"}, {"all", true}});
         if (m_session.isActive()) {   // disconnected once the measurement has stopped (refresh)
             m_disconnectWhenIdle = true;
             run({{"cmd", "stop"}});
@@ -2856,23 +2860,28 @@ void MainWindow::refresh() {
     m_pillModel->setText(state);
     m_pillModel->setVisible(!state.isEmpty());
     if (m_disconnectWhenIdle && !busy) {
-        m_disconnectWhenIdle = false;
-        if (connected) QTimer::singleShot(0, this, [this] { run({{"cmd", "disconnect"}}); });
+        QTimer::singleShot(0, this, [this] {
+            if (!m_disconnectWhenIdle || m_session.isActive()) return;   // (still something: at the next refresh)
+            m_disconnectWhenIdle = false;
+            if (m_session.isConnected()) run({{"cmd", "disconnect"}});
+            else refresh();
+        });
     }
     const bool connecting = !connected && busy && st["job"].toString() == "connect";
     // the menu shows what is connected (also from the local API); a simulator that has gone is files only again
     const QString shown = connected ? (simulated ? InstrumentMenu::simulatorKey() : kind)
-                          : m_instSelect->simulator() && !busy ? InstrumentMenu::filesKey() : m_instSelect->key();
+                          : m_instSelect->simulator() && !busy && !m_switching ? InstrumentMenu::filesKey() : m_instSelect->key();
     if (shown != m_instSelect->key()) m_instSelect->select(shown);
     const bool files = m_instSelect->filesOnly(), instrument = !files && !m_instSelect->simulator();
-    m_instSelect->setEnabled(!busy && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning());
+    const bool idle = !busy && !m_disconnectWhenIdle && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning();
+    m_instSelect->setEnabled(idle);
     m_connectBtn->setVisible(instrument || connecting);   // files and the simulator have nothing to connect
     m_pillName->parentWidget()->setVisible(!files || connecting);
-    if (connected) m_lastConnected = shown;
-    m_reconnect->setEnabled(connected || (instrument && shown == m_lastConnected));   // (never another one than the menu shows)
+    if (connected || connecting) m_lastConnected = shown;   // (what Reconnect would connect)
+    m_reconnect->setEnabled(idle && !m_wf->hasPrompt() && (connected || (instrument && shown == m_lastConnected)));   // (never another one than the menu shows)
     m_connectBtn->setText(connected ? QStringLiteral("Disconnect") : connecting ? QStringLiteral("Cancel") : QStringLiteral("Connect"));
     m_connectBtn->setToolTip(connecting ? QStringLiteral("Stop connecting.") : QString());
-    m_connectBtn->setEnabled(connected || !busy || connecting);
+    m_connectBtn->setEnabled((connected || !busy || connecting) && !m_disconnectWhenIdle);
     if (m_connectBtn->property("primary").toBool() == connected) {
         m_connectBtn->setProperty("primary", !connected);
         m_connectBtn->style()->unpolish(m_connectBtn);

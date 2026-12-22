@@ -244,7 +244,7 @@ private:
     QJsonObject cmdBlank(const QJsonObject& r);
     QJsonObject cmdRead(const QJsonObject& r);
     QJsonObject cmdContinue(const QJsonObject& r = {});
-    QJsonObject cmdCancel();
+    QJsonObject cmdCancel(bool all = false);
     QJsonObject cmdSkipBlank();
     QString connectionKey() const;
     QJsonObject cmdSeriesStart(const QJsonObject& r);

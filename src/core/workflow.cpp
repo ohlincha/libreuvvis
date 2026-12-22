@@ -501,7 +501,7 @@ bool Workflow::handle(const QJsonObject& r, QJsonObject* out) {
     else if (cmd == "skip_blank") *out = cmdSkipBlank();
     else if (cmd == "read") *out = cmdRead(r);
     else if (cmd == "continue" || cmd == "next" || cmd == "enter" || cmd == "queue_next") *out = cmdContinue(r);
-    else if (cmd == "cancel") *out = cmdCancel();
+    else if (cmd == "cancel") *out = cmdCancel(r["all"].toBool());
     else if (cmd == "sample" || cmd == "sample_set") {
         if (r.contains("name")) setSampleName(r["name"].toString());
         *out = ok({{"sample_name", m_sampleName}, {"next_name", state()["next_name"]}});
@@ -981,10 +981,11 @@ QJsonObject Workflow::cmdContinue(const QJsonObject& r) {
     return out;
 }
 
-QJsonObject Workflow::cmdCancel() {
+// all: also a queue whose sample is being measured (it goes no further, and does not connect again)
+QJsonObject Workflow::cmdCancel(bool all) {
     const bool had = hasPrompt();
     clearPrompt();
-    if (m_queueRunning && !m_procActive) {
+    if (m_queueRunning && (all || !m_procActive)) {
         m_queueRunning = false;
         for (QueueItem& q : m_queue)
             if (q.status != "done" && q.status != "skipped" && !q.status.startsWith("failed")) q.status = "waiting";
@@ -1938,6 +1939,12 @@ void Workflow::promptQueueItem() {
         m_queue[i].status = "measuring";
         QString e;
         EndFn end = [this, i](bool good, const QString& er) {
+            if (!m_queueRunning) {   // cancelled meanwhile
+                m_queue[i].status = good ? "done" : "waiting";
+                if (good) m_queue[i].file = m_lastMeasurement["name"].toString();
+                emit changed();
+                return;
+            }
             if (good) {
                 m_queue[i].status = "done";
                 m_queue[i].file = m_lastMeasurement["name"].toString();

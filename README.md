@@ -83,7 +83,7 @@ logging by hand.
   (including measure, blank, series, queue, the day log and the export); it can also attach to the running GUI over a
   local socket, so an agent drives and observes the same session the operator sees. See [AGENTS.md](AGENTS.md).
 - **Simulators** for both instruments (`--port sim`, or `LibreUVVisCLI simulate` behind a pseudo-terminal); in the
-  window, "Lambda 750 (simulator)" in the instrument list. The window never needs scrolling (checked at 1536×864):
+  window, *Simulator* in the instrument menu (a Lambda 750). The window never needs scrolling (checked at 1536×864):
   set-up for a series or a calibration is behind its own button.
 - **Calibration**: Beer–Lambert line with R², s(y/x), the standard errors of slope and intercept, a residuals plot,
   and each unknown's concentration ± its standard error (replicates of the same name pooled), all in the saved CSV.

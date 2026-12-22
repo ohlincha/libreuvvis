@@ -160,6 +160,7 @@ private:
     InstrumentMenu* m_instSelect = nullptr;   // files only, an instrument, or the simulator
     QAction* m_reconnect = nullptr;
     QString m_lastConnected;             // the menu entry last connected
+    bool m_switching = false;            // the menu's choice is being carried out
     bool m_disconnectWhenIdle = false;   // Disconnect during a measurement
     QPushButton* m_connectBtn = nullptr;
     void fillInstSelect();
