@@ -51,7 +51,7 @@ if(LIBREUVVIS_GUI)
   file(GLOB GUI_SOURCES CONFIGURE_DEPENDS src/gui/*.cpp src/gui/*.h)
   qt_add_executable(libreuvvis-gui WIN32 MACOSX_BUNDLE ${GUI_SOURCES})
   # the icon, the stylesheet, and the bundled fonts (Inter, JetBrains Mono: SIL Open Font License 1.1)
-  qt_add_resources(libreuvvis-gui icon PREFIX "/" BASE resources FILES resources/icon.png resources/icon-small.png resources/theme.qss resources/check.png resources/help/instructions.html resources/help/methods.html
+  qt_add_resources(libreuvvis-gui icon PREFIX "/" BASE resources FILES resources/icon.png resources/icon-small.png resources/theme.qss resources/chevron.png resources/check.png resources/help/instructions.html resources/help/methods.html
                    resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
                    resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf
                    resources/fonts/JetBrainsMono-SemiBold.ttf resources/fonts/Inter-OFL.txt
@@ -69,7 +69,7 @@ if(LIBREUVVIS_TESTS)
   file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/test_*.cpp)
   foreach(src ${TEST_SOURCES})
     get_filename_component(name ${src} NAME_WE)
-    if((name STREQUAL "test_logging" OR name STREQUAL "test_dialogs") AND NOT LIBREUVVIS_GUI)
+    if((name STREQUAL "test_logging" OR name STREQUAL "test_dialogs" OR name STREQUAL "test_window") AND NOT LIBREUVVIS_GUI)
       continue()   # they drive GUI code
     endif()
     add_executable(${name} ${src})
@@ -82,6 +82,13 @@ if(LIBREUVVIS_TESTS)
       target_sources(${name} PRIVATE src/gui/dialogs.cpp src/gui/dialogs.h src/gui/plotstylebar.cpp src/gui/plotstylebar.h)
       target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
       target_link_libraries(${name} PRIVATE Qt6::Widgets)
+    endif()
+    if(name STREQUAL "test_window")   # the whole window, without a screen
+      set(WINDOW_SOURCES ${GUI_SOURCES})
+      list(FILTER WINDOW_SOURCES EXCLUDE REGEX "/main\\.cpp$")
+      target_sources(${name} PRIVATE ${WINDOW_SOURCES})
+      target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+      target_link_libraries(${name} PRIVATE Qt6::Gui Qt6::Widgets)
     endif()
     target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
                                CLI_PATH="$<TARGET_FILE:libreuvvis-cli>")

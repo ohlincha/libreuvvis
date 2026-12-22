@@ -22,6 +22,7 @@ QComboBox { min-height: 38px; background: {{panel2}}; border: 1px solid {{border
             padding: 0 10px; font-size: 14px; color: {{text}}; }
 QComboBox:hover, QComboBox:focus { border-color: {{accent}}; }
 QComboBox::drop-down { border: 0; width: 26px; }
+QComboBox#instrumentMenu::down-arrow { image: url(:/chevron.png); width: 12px; height: 8px; }
 QComboBox QAbstractItemView { background: {{panel2}}; color: {{text}}; border: 1px solid {{border2}};
                               selection-background-color: {{accentSoft}}; selection-color: {{accentHover}}; outline: 0; }
 

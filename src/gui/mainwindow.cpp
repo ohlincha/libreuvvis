@@ -2,6 +2,7 @@
 #include "core/openfile.h"
 
 #include "gui/dialogs.h"
+#include "gui/instrumentmenu.h"
 #include "gui/loginpage.h"
 #include "gui/usagewindow.h"
 #include "gui/plotwidget.h"
@@ -380,18 +381,11 @@ QWidget* MainWindow::buildHeader() {
     row->addWidget(brand);
 
     // connect bar: the instrument, Connect/Disconnect, the state
-    m_instSelect = new QComboBox;
-    m_instSelect->setObjectName("instSelect");
-    m_instSelect->setToolTip("The instrument to connect to");
-    m_instSelect->setSizeAdjustPolicy(QComboBox::AdjustToContents);   // "Lambda 750 (simulator)" in full
+    QList<QPair<QString, QString>> kinds;
+    for (const QString& k : driverKinds()) kinds << qMakePair(k, QString());   // named by fillInstSelect
+    m_instSelect = new InstrumentMenu(kinds);
     fillInstSelect();
-    connect(m_instSelect, &QComboBox::activated, this, [this] {
-        const QString d = m_instSelect->currentData().toString();
-        m_kind = d.startsWith("sim:") ? d.mid(4) : d;
-        m_wf->settings().setValue("gui/last_instrument", m_kind);
-        m_wf->settings().setValue("gui/last_choice", d);
-        refresh();
-    });
+    m_instSelect->chosen = [this](const QString& to, const QString&) { return onInstrumentChosen(to); };
     row->addWidget(m_instSelect);
     m_connectBtn = new QPushButton("Connect");
     m_connectBtn->setObjectName("connectButton");
@@ -2050,9 +2044,7 @@ void MainWindow::buildMenus() {
     // Instrument: the connection, the lamps (also a click on the lamp status), rarely changed settings, the log
     auto* inst = menuBar()->addMenu("&Instrument");
     m_userMenus << inst;
-    inst->addAction("&Connect…", this, [this] { if (!m_session.isConnected()) onConnectButton(); });
-    inst->addAction("&Disconnect", this, [this] { if (m_session.isConnected()) onConnectButton(); });
-    inst->addAction("&Reconnect", this, [this] { run({{"cmd", "reconnect"}}); });
+    m_reconnect = inst->addAction("&Reconnect", this, [this] { run({{"cmd", "reconnect"}}); });
     inst->addSeparator();
     auto* lamps = inst->addMenu("&Lamps");
     connect(lamps, &QMenu::aboutToShow, this, [this, lamps] { fillLampMenu(lamps); });
@@ -2634,15 +2626,28 @@ void MainWindow::refreshInit(const QJsonObject& st) {
 }
 
 void MainWindow::fillInstSelect() {
-    const QString cur = m_instSelect->currentData().toString();
-    m_instSelect->clear();
-    for (const QString& k : driverKinds()) m_instSelect->addItem(chipName(m_wf->settings().nickname(k), k), k);
-    m_instSelect->addItem(chipName(m_wf->settings().nickname("lambda750"), "lambda750") + " (simulator)", "sim:lambda750");
-    const QString want = cur.isEmpty() ? m_wf->settings().value("gui/last_choice", m_kind).toString() : cur;
-    m_instSelect->setCurrentIndex(std::max(0, m_instSelect->findData(want)));
+    for (const QString& k : driverKinds()) m_instSelect->setItemText(m_instSelect->findData(k), chipName(m_wf->settings().nickname(k), k));
 }
 
-// Connect (the simulator at once; an instrument through the port dialog) or Disconnect.
+// The instrument menu: files only and an instrument just end the connection there is (Connect connects), the simulator
+// (a Lambda 750) starts at once. Refused while anything runs (refresh() disables the menu then).
+bool MainWindow::onInstrumentChosen(const QString& to) {
+    if (m_session.isActive() || m_wf->series().running || m_wf->series().waitingToStart || m_wf->queueRunning()) return false;
+    if (m_session.isConnected()) run({{"cmd", "disconnect"}});
+    if (to == InstrumentMenu::simulatorKey()) {
+        m_kind = QStringLiteral("lambda750");
+        QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", "sim:" + m_kind}, {"sim_module", simModule()}, {"yes", true}};
+        if (m_simCold) r["sim_cold"] = true;
+        run(r);
+    } else if (to != InstrumentMenu::filesKey()) {
+        m_kind = to;
+        m_wf->settings().setValue("gui/last_instrument", m_kind);
+    }
+    refresh();
+    return true;
+}
+
+// Connect to the chosen instrument (through the port dialog) or Disconnect.
 void MainWindow::onConnectButton() {
     if (m_session.isConnected()) {   // one click; asked only while a measurement runs
         if ((m_wf->series().running || m_wf->queueRunning() || m_session.isActive()) &&
@@ -2658,22 +2663,13 @@ void MainWindow::onConnectButton() {
         if (m_session.state()["job"].toString() == "connect") run({{"cmd", "stop"}});
         return;
     }
-    const QString d = m_instSelect->currentData().toString();
-    m_kind = d.startsWith("sim:") ? d.mid(4) : d;
-    m_wf->settings().setValue("gui/last_instrument", m_kind);
-    m_wf->settings().setValue("gui/last_choice", d);
+    if (m_instSelect->filesOnly() || m_instSelect->simulator()) return;
+    m_kind = m_instSelect->key();
     if (m_session.state()["initialise"].toObject()["needed"].toBool() && m_kind == "uv2101pc") {
         QMenu m(this);
         m.addAction("Initialise the photometer (about 4.5 min)…", this, &MainWindow::offerInitialise);
         m.addAction("Connect…", this, &MainWindow::connectDialog);
         m.exec(m_connectBtn->mapToGlobal(QPoint(0, m_connectBtn->height())));
-        return;
-    }
-    if (d.startsWith("sim:")) {
-        QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d}, {"yes", true}};
-        if (m_simCold) r["sim_cold"] = true;
-        if (m_kind == "lambda750") r["sim_module"] = simModule();
-        run(r);
         return;
     }
     connectDialog();
@@ -2853,12 +2849,16 @@ void MainWindow::refresh() {
     m_pillName->setText(connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"));
     m_pillModel->setText(state);
     m_pillModel->setVisible(!state.isEmpty());
-    if (connected) {   // the selector shows what is connected (also when connected from the local API)
-        const int i = m_instSelect->findData(simulated && kind == "lambda750" ? QStringLiteral("sim:lambda750") : kind);
-        if (i >= 0) m_instSelect->setCurrentIndex(i);
-    }
-    m_instSelect->setEnabled(!connected && !busy);
     const bool connecting = !connected && busy && st["job"].toString() == "connect";
+    // the menu shows what is connected (also from the local API); a simulator that has gone is files only again
+    const QString shown = connected ? (simulated ? InstrumentMenu::simulatorKey() : kind)
+                          : m_instSelect->simulator() && !busy ? InstrumentMenu::filesKey() : m_instSelect->key();
+    if (shown != m_instSelect->key()) m_instSelect->select(shown);
+    const bool files = m_instSelect->filesOnly(), instrument = !files && !m_instSelect->simulator();
+    m_instSelect->setEnabled(!busy && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning());
+    m_connectBtn->setVisible(instrument || connecting);   // files and the simulator have nothing to connect
+    m_pillName->parentWidget()->setVisible(!files || connecting);
+    m_reconnect->setEnabled(instrument || connected);
     m_connectBtn->setText(connected ? QStringLiteral("Disconnect") : connecting ? QStringLiteral("Cancel") : QStringLiteral("Connect"));
     m_connectBtn->setToolTip(connecting ? QStringLiteral("Stop connecting.") : QString());
     m_connectBtn->setEnabled(connected || !busy || connecting);
@@ -2989,7 +2989,7 @@ void MainWindow::refresh() {
     if (prompt && !(isSeriesMode() && stop)) { big = "Continue"; enable = !busy; }
     if (busy && !stop) big = !connected ? QStringLiteral("Connecting…") : (m_mode == 0 || m_mode == 3 || m_mode == kModeSingleWl ? QStringLiteral("Measuring…") : big);
     if ((m_mode == 0 || m_mode == kModeSingleWl) && s.running) { enable = false; m_measure->setToolTip("A time series is running"); }
-    else if (!connected) m_measure->setToolTip("Connect to an instrument first.");
+    else if (!connected) m_measure->setToolTip(m_instSelect->filesOnly() ? "Choose an instrument or the simulator at the top left." : "Connect to the instrument first.");
     else if (m_mode != 3) m_measure->setToolTip("");
     if (auto* wf = qobject_cast<QFormLayout*>(m_wlForm->layout())) {   // the wavelength rows of the spectral settings
         wf->setRowVisible(m_calNmRow, m_mode == 3);
@@ -3043,7 +3043,8 @@ void MainWindow::refresh() {
         m_sample->setEnabled(!queue);
         m_sampleBox->setToolTip(queue ? "In Queue mode the names come from the queue list." : QString());
         m_plot->setPlaceholder(connected ? QStringLiteral("No spectrum yet. Press Measure.")
-                                         : QStringLiteral("Not connected. Click an instrument at the top right."));
+                                : m_instSelect->filesOnly() ? QStringLiteral("Open a file, or choose an instrument or the simulator at the top left.")
+                                                            : QStringLiteral("Not connected. Press Connect."));
     }
     stop = false;   // one Stop button (next to Clear); the big button never becomes a second one
     if (m_measure->property("stop").toBool() != stop) {

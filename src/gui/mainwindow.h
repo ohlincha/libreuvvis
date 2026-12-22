@@ -21,6 +21,7 @@
 
 class QButtonGroup;
 class QComboBox;
+class InstrumentMenu;
 class QDockWidget;
 class QDoubleSpinBox;
 class QFrame;
@@ -156,10 +157,12 @@ private:
     QLabel *m_pillName = nullptr, *m_pillModel = nullptr, *m_lamps = nullptr, *m_blankLabel = nullptr,
            *m_saving = nullptr;
     QComboBox* m_operator = nullptr;
-    QComboBox* m_instSelect = nullptr;   // the instrument to connect to (and the Lambda 750 simulator)
+    InstrumentMenu* m_instSelect = nullptr;   // files only, an instrument, or the simulator
+    QAction* m_reconnect = nullptr;
     QPushButton* m_connectBtn = nullptr;
     void fillInstSelect();
     void onConnectButton();
+    bool onInstrumentChosen(const QString& to);
 
     // main column
     QFrame* m_sampleBox = nullptr;
