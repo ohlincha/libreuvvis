@@ -92,7 +92,7 @@ bool parseGbcUvd(const QByteArray& b, const QString& name, Spectrum* out, QStrin
                                                             : QStringLiteral("has no wavelength axis (its unit: \"%1\")").arg(xUnit));
     const double first = f64(0x06), last = f64(0x0e), step = f64(0x16);
     if (n < 2 || !std::isfinite(first) || !std::isfinite(last) || !std::isfinite(step) || first < 50 || last > 10000 ||
-        first >= last || step <= 0 || std::abs(first + step * double(n - 1) - last) > 0.02 * step)
+        first >= last || step < 0.001 || std::abs(first + step * double(n - 1) - last) > 0.02 * step)
         return fail(QStringLiteral("is damaged: its wavelengths do not fit its number of points"));
 
     QMap<QString, QString> set;   // KEY=value
@@ -126,6 +126,10 @@ bool parseGbcUvd(const QByteArray& b, const QString& name, Spectrum* out, QStrin
         s.ordinate = kPercentT;
         s.meta["quantity"] = QStringLiteral("transmittance");
         scale *= 100;
+    } else if (yUnit == QLatin1String("%T")) {   // held as %T / 25 (100 % is 4.0), checked against the recorded signal
+        s.ordinate = kPercentT;
+        s.meta["quantity"] = QStringLiteral("transmittance");
+        scale *= 25;
     } else {
         s.ordinate = kRaw;
         s.meta["unit"] = yUnit.isEmpty() ? QStringLiteral("unknown unit") : yUnit;

@@ -92,6 +92,11 @@ private slots:
         QVERIFY(parseGbcUvd(u.bytes(), "t.UVD", &s, &e));
         QCOMPARE(s.ordinate, kPercentT);
         QVERIFY(std::abs(s.y[1] - 50) < 1e-5);
+        u.yUnit = "%T";   // %T / 25: 100 % is 4.0
+        u.y = {2.0, 4.0};
+        QVERIFY(parseGbcUvd(u.bytes(), "p.UVD", &s, &e));
+        QCOMPARE(s.ordinate, kPercentT);
+        QVERIFY(std::abs(s.y[0] - 50) < 1e-5 && std::abs(s.y[1] - 100) < 1e-5);
         u.yUnit = "Norm. Abs";
         QVERIFY(parseGbcUvd(u.bytes(), "n.UVD", &s, &e));
         QCOMPARE(s.ordinate, kRaw);
@@ -201,6 +206,17 @@ private slots:
             quint64 u;
             std::memcpy(&u, &end, 8);
             qToLittleEndian(u, b.data() + 0x0e);
+            QVERIFY(!parseGbcUvd(b, "w.UVD", &s, &e));
+        }
+        {   // five points on one spot (a step far below any instrument's): the plot could not draw its axis
+            QByteArray b = good;
+            const double v[] = {400.0, 400.00000000000006, 1e-14};
+            const int at[] = {0x06, 0x0e, 0x16};
+            for (int i = 0; i < 3; ++i) {
+                quint64 u;
+                std::memcpy(&u, &v[i], 8);
+                qToLittleEndian(u, b.data() + at[i]);
+            }
             QVERIFY(!parseGbcUvd(b, "w.UVD", &s, &e));
         }
         std::mt19937 rng(920);   // anything else: an answer, never a crash

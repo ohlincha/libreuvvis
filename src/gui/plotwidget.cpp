@@ -511,7 +511,8 @@ void PlotWidget::paintEvent(QPaintEvent*) {
         p.drawText(QRectF(bar.right() + 4, bar.bottom() - 16, 60, 18), Qt::AlignLeft | Qt::AlignBottom, QString::number(m_heatLo, 'f', dec));
         p.setPen(th.faint);
         p.drawText(QRectF(bar.left() - 4, bar.top() - 26, 60, 20), Qt::AlignLeft | Qt::AlignVCenter,
-                   m_main.ordinate == kPercentT ? percentLabel() : QStringLiteral("A"));
+                   m_main.ordinate == kPercentT ? percentLabel()
+                   : m_main.meta.contains("unit") ? m_main.meta["unit"].toString().left(12) : QStringLiteral("A"));
     }
     for (int i = 0; i < m_markers.size(); ++i) {   // picked wavelengths
         if (m_markers[i] < m_x0 || m_markers[i] > m_x1) continue;

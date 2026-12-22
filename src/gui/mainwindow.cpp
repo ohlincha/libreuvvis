@@ -3488,10 +3488,11 @@ void MainWindow::showFile(const QString& path, const QString& kind) {
 // Spectrum mode: the spectra measured or opened since Clear (those in the latest one's unit), in measurement order;
 // a scan in progress is drawn last.
 void MainWindow::showSingles(const Spectrum* live) {
-    const QString ord = live ? live->ordinate : m_singles.isEmpty() ? QString() : m_singles.last().ordinate;
+    const auto unitOf = [](const Spectrum& s) { return s.ordinate + '\n' + s.meta["unit"].toString(); };   // a file's own unit counts too
+    const QString unit = live ? unitOf(*live) : m_singles.isEmpty() ? QString() : unitOf(m_singles.last());
     QVector<Spectrum> list;
     for (const Spectrum& q : m_singles)
-        if (q.ordinate == ord) list << q;
+        if (unitOf(q) == unit) list << q;
     Spectrum main;
     if (live) main = *live;
     else if (!list.isEmpty()) main = list.takeLast();
