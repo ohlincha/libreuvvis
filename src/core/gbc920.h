@@ -22,6 +22,7 @@ constexpr int kMaxFrames = 10272;        // longest scan part seen
 constexpr double kZeroNm = 800;          // where A0 is read
 constexpr int kZeroFrames = 80;
 constexpr double kFramesPerSecond = 80;
+constexpr int kInitSeconds = 180;         // the initialisation, about
 constexpr double kDark = 1000;           // counts without light, both beams
 
 QByteArray frame(quint8 cmd, const QByteArray& data = QByteArray());   // one command to the spectrophotometer
@@ -132,6 +133,8 @@ public:
     bool status(InstrumentStatus* st, QString* error) override;
     bool readValue(InstrumentStatus* st, QString* error) override;   // one reading (absorbance)
     bool validate(const ScanParams& p, QString* error) const override;
+    QStringList fitParams(ScanParams* p, const QString& chosen = QString()) const override;
+    bool prepareReading(const ScanParams& p, QString* error) override;   // the slit
     double estimateScanSeconds(const ScanParams& p) const override;
     // stop: no further part is taken; the running part is read to its end and its points are kept.
     bool scan(const ScanParams& p, Spectrum* out, const ProgressFn& progress, const std::atomic_bool& stop,

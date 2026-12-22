@@ -1,6 +1,6 @@
 // LibreUVVis: the graphical program.
 //   LibreUVVis [--server NAME] [--settings FILE] [--data-root DIR] [--theme dark|light]
-//              [--demo lambda750|uv2101pc [--mode single|series|queue]] [FILE.SPC|FILE.csv]
+//              [--demo lambda750|uv2101pc|gbc920 [--mode single|series|queue]] [FILE.SPC|FILE.csv]
 // Environment: LIBREUVVIS_SHOT=file.png[,seconds[,menu entry]] saves a picture of the window (and of the dialog the
 // menu entry opens, as file-dialog.png) and quits (tests, documentation).
 #include <cstdio>
@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
     QApplication::setApplicationVersion(LIBREUVVIS_VERSION);
     uvvis::AppLog::instance().installHandlers();   // Qt warnings and crashes into the log (opened below)
     QCommandLineParser cl;
-    cl.setApplicationDescription("UV/Vis spectrophotometers: PerkinElmer Lambda 750/900, Shimadzu UV-2101PC");
+    cl.setApplicationDescription("UV/Vis spectrophotometers: PerkinElmer Lambda 750/900, Shimadzu UV-2101PC, GBC UV/VIS 920");
     cl.addHelpOption();
     cl.addVersionOption();
     QCommandLineOption server("server", "Local API name for agents (default libreuvvis-<user>).", "name",
@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
     QCommandLineOption settings("settings", "Settings file (default: the program's settings.ini).", "file");
     QCommandLineOption dataRoot("data-root", "Where measurements are saved (default: the setting, ~/LibreUVVis).", "dir");
     QCommandLineOption theme("theme", "dark, light or system (default: as chosen in Settings → Appearance).", "name");
-    QCommandLineOption demo("demo", "Connect to a simulator, measure a blank and samples (lambda750 or uv2101pc).",
+    QCommandLineOption demo("demo", "Connect to a simulator, measure a blank and samples (lambda750, uv2101pc or gbc920).",
                             "instrument");
     QCommandLineOption mode("mode", "With --demo: single, wavelength, series, spectra, spectra-split, queue or calibration.", "mode", "single");
     for (const auto& o : {server, settings, dataRoot, theme, demo, mode}) cl.addOption(o);

@@ -181,6 +181,8 @@ SettingsDialog::SettingsDialog(Workflow* wf, QWidget* parent) : QDialog(parent),
     m_nickShimadzu = new QLineEdit(s.nickname("uv2101pc"));
     f->addRow("Lambda 750 shown as", m_nickLambda);
     f->addRow("UV-2101PC shown as", m_nickShimadzu);
+    m_nickGbc = new QLineEdit(s.nickname("gbc920"));
+    f->addRow("UV/VIS 920 shown as", m_nickGbc);
     m_root = new QLineEdit(wf->store().root());
     auto* browse = new QPushButton("Choose…");
     connect(browse, &QPushButton::clicked, this, [this] {
@@ -232,7 +234,8 @@ void SettingsDialog::accept() {
         if (!l.trimmed().isEmpty()) ops.append(l.trimmed());
     QJsonObject out;
     m_wf->handle({{"cmd", "settings"}, {"operators", ops}, {"nickname_lambda750", m_nickLambda->text().trimmed()},
-                  {"nickname_uv2101pc", m_nickShimadzu->text().trimmed()}, {"data_root", m_root->text().trimmed()},
+                  {"nickname_uv2101pc", m_nickShimadzu->text().trimmed()},
+                  {"nickname_gbc920", m_nickGbc->text().trimmed()}, {"data_root", m_root->text().trimmed()},
                   {"blank_max_age_min", m_age->value()}, {"autozero_each", m_zero->isChecked()},
                   {"sign_in", m_signIn->isChecked()}, {"auto_signout_min", m_idle->value()}},
                  &out);

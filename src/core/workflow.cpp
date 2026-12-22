@@ -1993,7 +1993,12 @@ QJsonObject Workflow::cmdPreset(const QJsonObject& r) {
             if (id == "sphere" && m_session->kind() != "lambda750") return err("%R (sphere): Lambda 750 only.");
             set["start"] = p.startNm;
             set["end"] = p.endNm;
-            set["step"] = p.stepNm;
+            // the instrument's own step where its list lacks the preset's (GBC 920)
+            const auto d = makeDriver(m_session->kind());
+            const QVector<double> steps = d ? d->capabilities().steps : QVector<double>();
+            bool takes = steps.isEmpty() || m_session->kind() != "gbc920";
+            for (double x : steps) takes = takes || same(x, p.stepNm);
+            if (takes) set["step"] = p.stepNm;
             if (!p.ordinate.isEmpty()) set["ordinate"] = p.ordinate;
             found = true;
         }
@@ -2118,7 +2123,7 @@ bool Workflow::applyMethodSettings(const QJsonObject& s, QString* error) {
     }
     // scan parameters: the defaults (null = the instrument's default), then the method's
     QJsonObject set{{"cmd", "set"}, {"start", 800}, {"end", 400}, {"step", QJsonValue()}, {"slit", QJsonValue()},
-                    {"integration", QJsonValue()}, {"speed", QJsonValue()}, {"ordinate", QJsonValue()}};
+                    {"integration", QJsonValue()}, {"speed", QJsonValue()}, {"ordinate", QJsonValue()}, {"fit", true}};
     const QJsonObject p = s["params"].toObject();
     for (auto it = p.begin(); it != p.end(); ++it) set[it.key()] = it.value();
     QJsonObject r = m_session->handle(set);

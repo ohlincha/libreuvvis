@@ -78,6 +78,8 @@ QLabel#todayTime { font-family: "{{mono}}"; color: {{muted}}; font-size: 13px; }
 QLabel#todayDetail { color: {{muted}}; font-size: 13px; }
 
 QFrame#prompt { background: {{accentFaint}}; border: 1px solid {{accent}}; border-radius: 14px; }
+QLabel#doorBanner { background: {{accentFaint}}; border: 1px solid {{accent}}; border-radius: 14px; padding: 12px 20px;
+    font-size: 17px; font-weight: 600; color: {{text}}; }
 QLabel#promptText { font-size: 17px; font-weight: 600; color: {{text}}; }
 
 QLineEdit, QSpinBox, QDoubleSpinBox { min-height: 42px; background: {{panel2}}; border: 1px solid {{border2}};

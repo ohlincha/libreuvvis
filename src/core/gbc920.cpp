@@ -394,6 +394,63 @@ bool Gbc920Driver::validate(const ScanParams& p, QString* error) const {
     return true;
 }
 
+QStringList Gbc920Driver::fitParams(ScanParams* p, const QString& chosen) const {
+    const ScanParams was = *p;
+    const auto num = [](double v) { return QString::number(v, 'g', 6); };
+    double hi = std::min(800.0, std::max(p->startNm, p->endNm)), lo = std::max(400.0, std::min(p->startNm, p->endNm));
+    if (!(hi - lo >= 1)) {   // nothing of the range is left
+        hi = 800;
+        lo = 400;
+    }
+    p->startNm = hi;
+    p->endNm = lo;
+    // the speed and the data interval belong together
+    const Interval* iv = nullptr;
+    if (chosen == "step")
+        for (const Interval& i : intervals())
+            if (!iv && std::abs(i.nominal - p->stepNm) < 1e-6) iv = &i;
+    const Speed* s = findSpeed(p->speed);
+    if (!s) s = &speeds()[0];
+    if (iv) {
+        for (const Speed& x : speeds())
+            if (x.code == iv->speed) s = &x;
+    } else {
+        iv = findInterval(s->code, p->stepNm);
+        if (!iv) iv = findInterval(s->code, NAN);
+    }
+    p->speed = QLatin1String(s->name);
+    p->stepNm = iv->nominal;
+    if (!std::isfinite(p->slitNm)) p->slitNm = 0.2;
+    p->slitNm = std::round(std::min(2.0, std::max(0.1, p->slitNm)) * 10) / 10;
+    if (p->ordinate != kAbs && p->ordinate != kPercentT) p->ordinate.clear();
+    p->integrationS = NAN;
+
+    QStringList l;
+    if (p->startNm != was.startNm || p->endNm != was.endNm)
+        l << QStringLiteral("range %1 to %2 nm (was %3 to %4)").arg(num(p->startNm), num(p->endNm), num(was.startNm), num(was.endNm));
+    if (std::isfinite(was.stepNm) && std::abs(p->stepNm - was.stepNm) > 1e-6)
+        l << QStringLiteral("step %1 nm (was %2)").arg(num(p->stepNm), num(was.stepNm));
+    if (!was.speed.isEmpty() && p->speed != was.speed) l << QStringLiteral("speed %1 (was %2)").arg(p->speed, was.speed);
+    if (std::isfinite(was.slitNm) && std::abs(p->slitNm - was.slitNm) > 1e-6)
+        l << QStringLiteral("slit %1 nm (was %2)").arg(num(p->slitNm), num(was.slitNm));
+    if (p->ordinate.isEmpty() && !was.ordinate.isEmpty()) l << QStringLiteral("ordinate A (was %1)").arg(was.ordinate);
+    return l;
+}
+
+bool Gbc920Driver::prepareReading(const ScanParams& p, QString* error) {
+    if (!std::isfinite(p.slitNm)) return true;
+    const int tenths = int(std::lround(p.slitNm * 10));
+    if (tenths < 1 || tenths > 20) {
+        if (error) *error = "slit 0.1 to 2.0 nm in steps of 0.1 nm";
+        return false;
+    }
+    if (m_st.slit == tenths) return true;
+    const bool due = m_readDue;
+    if (!ready(error) || !setSlit(tenths, error)) return false;
+    m_readDue = due;
+    return true;
+}
+
 double Gbc920Driver::estimateScanSeconds(const ScanParams& p) const {
     if (!validate(p, nullptr)) return NAN;
     const QVector<Part> parts = planScan(p.startNm, p.endNm, *findInterval(findSpeed(p.speed)->code, p.stepNm));
@@ -597,6 +654,7 @@ bool Gbc920Driver::connectInstrument(QJsonObject* id, QString* error) {
 
 bool Gbc920Driver::initialise(QString* error) {
     const double scale = simScale(m_io);
+    if (m_initProgress) m_initProgress(0, kInitSeconds, QString());
     if (!m_st.initFlag) {
         // The recorded instrument waited here for as long as the compartment was open.
         connectStep(m_st.door ? kDoor : QStringLiteral("Starting the initialisation"));
@@ -624,11 +682,10 @@ bool Gbc920Driver::initialise(QString* error) {
     int shown = 0;
     const auto progress = [&] {
         const int s = int(t.elapsed() / 1000.0 / scale);
-        const int stepNo = std::min(12, s / 15 + 1);
         connectStep(m_st.door ? kDoor : QStringLiteral("Initialising · %1 s of about 180 s").arg(s));
-        if (stepNo == shown) return;
-        shown = stepNo;
-        if (m_initProgress) m_initProgress(stepNo, 12, QStringLiteral("initialising, %1 s of about 180 s").arg(s));
+        if (s == shown) return;
+        shown = s;
+        if (m_initProgress) m_initProgress(std::min(s, kInitSeconds), kInitSeconds, QString());
     };
     const std::atomic_bool* cancel = m_cancel;   // it cannot be interrupted; Stop only ends the waiting
     if (!waitUntil([this] { return !m_st.queued && !m_st.needsInit(); }, 300000, "initialisation", error, progress)) {
@@ -920,7 +977,9 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
                 add(s.size(), (s.size() - q.first) * iv.frames);
             if (stop && !said) {
                 said = true;
-                connectStep("stopping after the running part");
+                const double left = (q.frames - m_data.size()) / kFramesPerSecond * simScale(m_io);
+                connectStep(QStringLiteral("stopping: the instrument finishes the running part, at most %1 s")
+                                .arg(int(std::ceil(left)) + 2));
             }
             if (progress && !s.isEmpty() && (shown.elapsed() > 200 || s.size() == q.first + q.points)) {
                 shown.restart();

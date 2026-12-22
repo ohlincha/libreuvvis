@@ -13,6 +13,8 @@
 #include <QTimer>
 #include <QtTest>
 
+using namespace uvvis;
+
 class TestWindow : public QObject {
     Q_OBJECT
     QTemporaryDir m_dir;
@@ -143,6 +145,188 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!w->session()->isActive(), 30000);
         w->session()->handle({{"cmd", "disconnect"}});
         QTRY_VERIFY(menu(*w)->filesOnly());
+    }
+
+private:
+    // ------------------------------------------------------------------ GBC UV/VIS 920
+    static QPushButton* button(QWidget& w, const QString& text) {
+        for (QPushButton* b : w.findChildren<QPushButton*>())
+            if (b->text().trimmed() == text && !b->property("modeItem").toBool()) return b;
+        return nullptr;
+    }
+    static bool shows(QWidget& w, const QString& t) {
+        for (const QLabel* l : w.findChildren<QLabel*>())
+            if (l->isVisible() && l->text().contains(t)) return true;
+        return false;
+    }
+    static QComboBox* boxWith(QWidget& w, const QString& data) {   // the visible list that has this value
+        for (QComboBox* b : w.findChildren<QComboBox*>())
+            if (b->isVisible() && b->objectName() != "simKind" && b->objectName() != "instrumentMenu")
+                for (int i = 0; i < b->count(); ++i)
+                    if (b->itemData(i).toString() == data) return b;
+        return nullptr;
+    }
+    static void pick(QComboBox* b, const QString& data) {
+        for (int i = 0; i < b->count(); ++i)
+            if (b->itemData(i).toString() == data) {
+                b->setCurrentIndex(i);
+                emit b->activated(i);
+                return;
+            }
+        QFAIL(qPrintable(data));
+    }
+    static QDialog* dialog() {
+        for (QWidget* t : QApplication::topLevelWidgets())
+            if (t->isVisible() && t->inherits("QDialog")) return static_cast<QDialog*>(t);
+        return nullptr;
+    }
+    bool simulate(MainWindow& w, const QString& kind) {   // as the user does: the simulator, then which one
+        if (!menu(w)->simulator()) menu(w)->choose(InstrumentMenu::simulatorKey());
+        if (!QTest::qWaitFor([&] { return w.session()->isConnected() && !w.session()->isActive() && menu(w)->isEnabled(); }, 30000)) return false;
+        auto* k = w.findChild<QComboBox*>("simKind");
+        if (!k->isVisible()) return false;
+        if (w.session()->kind() != kind) pick(k, kind);
+        return QTest::qWaitFor([&] { return w.session()->isConnected() && w.session()->kind() == kind && !w.session()->isActive(); }, 30000);
+    }
+
+private slots:
+    void gbcSettings() {   // what it has, and nothing else; the others' values are changed with a word about it
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        QVERIFY(simulate(*w, "lambda750"));
+        QVERIFY(boxWith(*w, "E1"));
+        QVERIFY(shows(*w, "Lamps:"));
+        QVERIFY(w->session()->handle({{"cmd", "set"}, {"start", 900}, {"end", 250}, {"step", 1}, {"slit", 5}, {"ordinate", "E1"}})["ok"].toBool());
+        QVERIFY(simulate(*w, "gbc920"));
+        QVERIFY(shows(*w, "range 800 to 400 nm (was 900 to 250)"));
+        QVERIFY(shows(*w, "slit 2 nm (was 5)"));
+        QVERIFY(shows(*w, "step 0.06 nm (was 1)"));
+        QCOMPARE(w->session()->params().startNm, 800.0);
+        QCOMPARE(w->session()->params().slitNm, 2.0);
+        QVERIFY(!boxWith(*w, "E1") && !boxWith(*w, "%R") && boxWith(*w, "%T"));
+        QVERIFY(!shows(*w, "Lamps:"));
+        QVERIFY(button(*w, "Vis")->isVisible() && !button(*w, "UV–Vis")->isVisible());
+        // speed and step together, whichever is chosen
+        pick(boxWith(*w, "15.6 nm/min"), "15.6 nm/min");
+        QCOMPARE(w->session()->params().stepNm, 0.052);
+        QTRY_COMPARE(boxWith(*w, "0.08")->currentData().toDouble(), 0.052);
+        pick(boxWith(*w, "0.08"), "0.08");
+        QCOMPARE(w->session()->params().speed, QString("48 nm/min"));
+        QTRY_COMPARE(boxWith(*w, "15.6 nm/min")->currentData().toString(), QString("48 nm/min"));
+        QVERIFY(!w->session()->handle({{"cmd", "set"}, {"speed", "15.6 nm/min"}, {"step", 0.08}})["ok"].toBool());
+        QVERIFY(!w->session()->handle({{"cmd", "set"}, {"step", 0.07}})["ok"].toBool());
+        QVERIFY(!w->session()->handle({{"cmd", "set"}, {"start", 850}})["ok"].toBool());
+        QVERIFY(w->session()->handle({{"cmd", "preset_set"}, {"name", "vis"}})["ok"].toBool());
+        QCOMPARE(w->session()->params().stepNm, 0.08);
+        // the next instrument does not start with this one's
+        QVERIFY(simulate(*w, "lambda750"));
+        QCOMPARE(w->session()->params().stepNm, 1.0);
+        QVERIFY(w->session()->params().speed.isEmpty());
+        QVERIFY(boxWith(*w, "E1"));
+        // chosen in the menu, not connected yet: its settings already
+        w->session()->handle({{"cmd", "set"}, {"start", 800}, {"end", 200}});
+        menu(*w)->choose("gbc920");
+        QCOMPARE(menu(*w)->currentText(), QString("GBC UV/VIS 920"));
+        QCOMPARE(w->session()->params().endNm, 400.0);
+        QVERIFY(shows(*w, "range 800 to 400 nm (was 800 to 200)"));
+    }
+    void gbcInitialises() {
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        QVERIFY(simulate(*w, "gbc920"));
+        QVERIFY(!dialog());   // already initialised: nothing asked
+        bool offered = false;
+        QTimer t;
+        connect(&t, &QTimer::timeout, this, [&] {
+            QDialog* d = dialog();
+            if (!d || offered || !button(*d, "Initialise")) return;
+            offered = shows(*d, "beam must be empty and the lid closed") && shows(*d, "about 3 minutes");
+            button(*d, "Initialise")->click();
+        });
+        t.start(20);
+        QVERIFY(w->session()->handle({{"cmd", "reconnect"}, {"sim_cold", true}})["ok"].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(offered, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog() && shows(*dialog(), " left"), 10000);
+        QVERIFY(shows(*dialog(), "The beam must be empty and the lid closed"));
+        QVERIFY(!shows(*dialog(), "Step"));
+        QTRY_VERIFY_WITH_TIMEOUT(dialog() && shows(*dialog(), "is ready"), 30000);
+        QVERIFY(shows(*dialog(), "zero at 800 nm was read"));
+        button(*dialog(), "Close")->click();
+        QVERIFY(w->session()->isConnected());
+        QVERIFY(w->session()->handle({{"cmd", "reconnect"}})["ok"].toBool());   // the simulator stays initialised
+        QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 10000);
+    }
+    void gbcMeasures() {   // spectrum, single wavelength, series; the door; Stop
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        QVERIFY(simulate(*w, "gbc920"));
+        auto done = [&] { return QTest::qWaitFor([&] { return !w->session()->isActive(); }, 60000); };
+        QVERIFY(w->session()->handle({{"cmd", "set"}, {"start", 700}, {"end", 480}, {"slit", 0.5}})["ok"].toBool());
+        w->session()->handle({{"cmd", "sample"}, {"name", "dye"}});
+        QVERIFY(w->session()->handle({{"cmd", "blank"}, {"name", "water"}})["ok"].toBool());
+        QVERIFY(done());
+        QTRY_VERIFY(button(*w, "Measure")->isEnabled());
+        button(*w, "Measure")->click();
+        QVERIFY(done());
+        QVERIFY2(!w->workflow()->hasPrompt(), qPrintable(w->workflow()->prompt().text));
+        QVERIFY2(w->session()->state()["last_ok"].toBool(), qPrintable(w->session()->state()["last_error"].toString()));
+        const Spectrum s = w->session()->spectrum();
+        QCOMPARE(s.instrument, QString("gbc920"));
+        QCOMPARE(s.meta["zero"].toString(), QString("baseline"));
+        QCOMPARE(s.meta["slit_nm"].toDouble(), 0.5);
+        double lm, am;
+        QVERIFY(lambdaMax(s, &lm, &am));
+        QVERIFY2(std::abs(lm - 520) < 2 && std::abs(am - 0.82) < 0.02, qPrintable(QString("%1 %2").arg(lm).arg(am)));
+        // %T: kept as absorbance, shown as %T (as on the Lambda)
+        QVERIFY(w->session()->handle({{"cmd", "set"}, {"ordinate", "%T"}})["ok"].toBool());
+        w->session()->handle({{"cmd", "measure"}});
+        QVERIFY(done());
+        QCOMPARE(w->session()->spectrum().ordinate, QString(kAbs));
+        w->session()->handle({{"cmd", "set"}, {"ordinate", "A"}});
+        // its own file again
+        const QString dir = w->workflow()->currentFolder();
+        QFile f(dir + "/dye_001.csv");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QVERIFY(f.readAll().contains("# instrument: gbc920"));
+        QFile j(dir + "/dye_001.json");
+        QVERIFY(j.open(QIODevice::ReadOnly) && j.readAll().contains("GBC UV/VIS 920"));
+        w->openPath(f.fileName());
+        QTRY_VERIFY(shows(*w, "dye_001"));
+        // the door
+        w->session()->handle({{"cmd", "sim"}, {"key", "door_open"}, {"value", true}});
+        QTRY_VERIFY(shows(*w, "Close the sample compartment."));
+        QVERIFY(!button(*w, "Measure")->isEnabled() && !button(*w, "New blank")->isEnabled());
+        QVERIFY(shows(*w, "compartment open"));
+        w->session()->handle({{"cmd", "sim"}, {"key", "door_open"}, {"value", false}});
+        QTRY_VERIFY(button(*w, "Measure")->isEnabled() && button(*w, "New blank")->isEnabled());
+        QVERIFY(!shows(*w, "Close the sample compartment."));
+        // one wavelength, with the slit chosen
+        QVERIFY(w->session()->handle({{"cmd", "set"}, {"slit", 1.0}})["ok"].toBool());
+        QVERIFY(w->session()->handle({{"cmd", "blank"}, {"nm", 520}})["ok"].toBool());
+        QVERIFY(done());
+        QCOMPARE(w->session()->state()["status"].toObject()["slit_nm"].toDouble(), 1.0);
+        QVERIFY(w->session()->handle({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 3}})["ok"].toBool());
+        QVERIFY(done());
+        QVERIFY(!w->workflow()->samples().isEmpty());
+        QVERIFY2(std::abs(w->session()->readings().last().toObject()["A"].toDouble() - 0.82) < 0.02,
+                 QJsonDocument(w->session()->readings()).toJson());
+        // a series of readings
+        QVERIFY(w->session()->handle({{"cmd", "series_start"}, {"every", "fast"}, {"count", 4}, {"wavelengths", "520"}})["ok"].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!w->workflow()->series().running && w->workflow()->series().points == 4, 60000);
+        QVERIFY(done());
+        // Stop: says that the running part is finished first; its points are kept
+        QVERIFY(w->session()->handle({{"cmd", "set"}, {"start", 700}, {"end", 480}, {"slit", 0.5}})["ok"].toBool());
+        QVERIFY(w->session()->handle({{"cmd", "blank"}})["ok"].toBool());
+        QVERIFY(done());
+        w->session()->handle({{"cmd", "sim"}, {"key", "time_scale"}, {"value", 0.05}});
+        QVERIFY(w->session()->handle({{"cmd", "measure"}})["ok"].toBool());
+        QTRY_VERIFY(w->session()->state()["progress"].toObject()["done"].toInt() > 10);
+        button(*w, "Stop")->click();
+        QVERIFY(shows(*w, "The instrument first finishes the running part: at most "));
+        QTRY_VERIFY(shows(*w, "stopping: the instrument finishes the running part, at most "));
+        QVERIFY(done());
+        QVERIFY(w->session()->spectrum().meta["stopped"].toBool());
+        QVERIFY(w->session()->spectrum().size() > 100);
     }
 };
 

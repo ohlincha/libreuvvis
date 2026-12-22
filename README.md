@@ -15,6 +15,8 @@ software over their RS-232 ports:
 > serial tap and [LibreTap](https://github.com/ohlincha/libretap)'s Tick recorder on the instrument PCs); the drivers
 > were tested only against simulators that answer as the instruments did in those recordings, and the parsers against
 > the recordings themselves. Try it with the operator watching.
+>
+> **GBC UV/VIS 920: can be used from the window (initialise, spectrum, single wavelength, series, blank), on the simulator only so far; untested on the instrument.**
 
 **0.7.7:** the Lambda 750 reports which detector module is fitted (the standard detector module or the 60 mm
 integrating sphere; both answers seen on the instrument), and the simulator has either (*Instrument → Simulator:

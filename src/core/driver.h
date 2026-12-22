@@ -104,6 +104,12 @@ public:
     void setCancel(const std::atomic_bool* c) { m_cancel = c; }
     virtual bool status(InstrumentStatus* st, QString* error) = 0;
     virtual bool validate(const ScanParams& p, QString* error) const = 0;
+    // Settings that came from another instrument or a method for one: brought to what this one takes. Returns what
+    // changed, for the operator ("slit 2 nm (was 5 nm)"). chosen: "speed" or "step" was just set, and the other one
+    // follows it. Default: nothing is changed.
+    virtual QStringList fitParams(ScanParams* p, const QString& chosen = QString()) const { Q_UNUSED(p); Q_UNUSED(chosen); return {}; }
+    // Before a reading at one wavelength: the settings that a reading uses (the slit), where goto does not set them.
+    virtual bool prepareReading(const ScanParams& p, QString* error) { Q_UNUSED(p); Q_UNUSED(error); return true; }
     // About how long a scan with these parameters takes (s), from the recordings; NaN if not known.
     virtual double estimateScanSeconds(const ScanParams& p) const { Q_UNUSED(p); return NAN; }
     virtual bool scan(const ScanParams& p, Spectrum* out, const ProgressFn& progress, const std::atomic_bool& stop,

@@ -1,4 +1,5 @@
 #include "gui/mainwindow.h"
+#include "core/gbc920.h"
 #include "core/openfile.h"
 
 #include "gui/dialogs.h"
@@ -169,7 +170,8 @@ static bool queueEditing(QWidget* table) {
 
 static QString instrumentModel(const QString& kind) {
     return kind == "lambda750" ? QStringLiteral("PerkinElmer Lambda 750")
-           : kind == "uv2101pc" ? QStringLiteral("Shimadzu UV-2101PC") : kind;
+           : kind == "uv2101pc" ? QStringLiteral("Shimadzu UV-2101PC")
+           : kind == "gbc920" ? QStringLiteral("GBC UV/VIS 920") : kind;
 }
 
 // the instrument switch in the header: short, unless a name was set in Settings
@@ -355,6 +357,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     refresh();
     applySignInSetting();
     refreshMethods();
+    selectInstrument(m_kind);
 }
 
 MainWindow::~MainWindow() {
@@ -574,6 +577,7 @@ QWidget* MainWindow::buildPanel() {
         auto* b = chip(p.id == "vis" ? "Vis" : p.id == "uvvis" ? "UV–Vis" : p.id == "nir" ? "NIR"
                        : p.id == "uvvisnir" ? "UV–NIR" : p.label);
         b->setProperty("maxNm", std::max(p.startNm, p.endNm));
+        b->setProperty("minNm", std::min(p.startNm, p.endNm));
         b->setProperty("small", true);
         b->setToolTip(p.label + ": " + p.tooltip);
         b->setProperty("preset", p.id);
@@ -720,8 +724,19 @@ QWidget* MainWindow::buildRun() {
     m_stop->setCursor(Qt::PointingHandCursor);
     m_stop->setToolTip("Stop the scan, reading or series that is running now.");
     connect(m_stop, &QPushButton::clicked, this, [this] {
+        const QJsonObject st = m_session.state();
+        const QString job = st["job"].toString();
         if (m_wf->series().running || m_wf->series().waitingToStart) run({{"cmd", "series_stop"}});
         run({{"cmd", "stop"}});
+        if (m_session.kind() == "gbc920" && (job == "scan" || job == "baseline")) {   // a part cannot be interrupted
+            const ScanParams p = m_session.params();
+            const gbc920::Speed* sp = gbc920::findSpeed(p.speed);
+            const gbc920::Interval* iv = sp ? gbc920::findInterval(sp->code, p.stepNm) : nullptr;
+            int frames = 0;
+            if (iv) for (const gbc920::Part& q : gbc920::planScan(p.startNm, p.endNm, *iv)) frames = std::max(frames, q.frames);
+            const double s = frames / gbc920::kFramesPerSecond * (m_session.isSimulated() ? m_session.simTimeScale() : 1);
+            message(QStringLiteral("Stopping. The instrument first finishes the running part: at most %1 s.").arg(int(std::ceil(s)) + 2));
+        }
     });
     auto* clear = new QPushButton("Clear");
     m_clearBtn = clear;
@@ -759,6 +774,10 @@ QWidget* MainWindow::buildMain() {
     v->setContentsMargins(16, 12, 16, 12);
     v->setSpacing(10);
 
+    m_doorBanner = new QLabel("Close the sample compartment.");
+    m_doorBanner->setObjectName("doorBanner");
+    m_doorBanner->setVisible(false);
+    v->addWidget(m_doorBanner);
     m_prompt = new QFrame;
     m_prompt->setObjectName("prompt");
     // the instruction on its own line, the answers below it (fits a narrow window)
@@ -1086,6 +1105,27 @@ QWidget* MainWindow::buildModePanel() {
     v->addWidget(section("Method"));
     v->addLayout(head);
     v->addSpacing(6);
+    // which instrument the simulator is
+    m_simBox = new QWidget;
+    auto* simL = new QVBoxLayout(m_simBox);
+    simL->setContentsMargins(0, 0, 0, 6);
+    simL->setSpacing(8);
+    simL->addWidget(section("Simulated instrument"));
+    m_simKind = new QComboBox;
+    m_simKind->setObjectName("simKind");
+    for (const QString& k : driverKinds()) m_simKind->addItem(instrumentModel(k), k);
+    connect(m_simKind, QOverload<int>::of(&QComboBox::activated), this, [this](int i) {
+        const QString k = m_simKind->itemData(i).toString();
+        if (k != m_kind || !m_session.isConnected()) {
+            const QString was = simKind();
+            m_wf->settings().setValue("gui/sim_instrument", k);
+            if (!onInstrumentChosen(InstrumentMenu::simulatorKey())) m_wf->settings().setValue("gui/sim_instrument", was);
+        }
+        refresh();
+    });
+    simL->addWidget(m_simKind);
+    m_simBox->setVisible(false);
+    v->addWidget(m_simBox);
     m_modeList = new QVBoxLayout;
     m_modeList->setSpacing(2);
     for (int i = 0; i < modes.size(); ++i) {
@@ -2053,6 +2093,7 @@ void MainWindow::buildMenus() {
     m_reconnect = inst->addAction("&Reconnect", this, [this] { run({{"cmd", "reconnect"}}); });
     inst->addSeparator();
     auto* lamps = inst->addMenu("&Lamps");
+    m_lampsAct = lamps->menuAction();
     connect(lamps, &QMenu::aboutToShow, this, [this, lamps] { fillLampMenu(lamps); });
     inst->addAction("Ad&vanced settings…", this, &MainWindow::instrumentSettings);
     inst->addAction("&Reset (clear a stuck scan)", this, [this] { run({{"cmd", "reset"}}); })
@@ -2088,11 +2129,13 @@ void MainWindow::buildMenus() {
     });
     inst->addAction(tl);
     auto* raw = inst->addAction("Show raw signal (diagnostics)");
+    m_rawAct = raw;
     raw->setCheckable(true);
     raw->setToolTip("The light reaching the detector, not the sample's spectrum");
     connect(raw, &QAction::toggled, this, [this](bool on) { m_plot->setShowRaw(on); });
     // the simulated Lambda's detector module (read at the next connect to the simulator)
     auto* sphere = inst->addAction("Simulator: integrating sphere fitted");
+    m_simSphere = sphere;
     sphere->setCheckable(true);
     sphere->setChecked(simModule() == "sphere");
     sphere->setToolTip("The simulated Lambda 750 has the integrating sphere instead of the standard detector module "
@@ -2100,6 +2143,12 @@ void MainWindow::buildMenus() {
     connect(sphere, &QAction::toggled, this, [this](bool on) {
         m_wf->settings().setValue("gui/sim_module", on ? "sphere" : "2d");
     });
+    // the simulated GBC 920: its compartment, and a start from switched off
+    m_simDoor = inst->addAction("Simulator: sample compartment open");
+    m_simDoor->setCheckable(true);
+    connect(m_simDoor, &QAction::triggered, this, [this](bool on) { run({{"cmd", "sim"}, {"key", "door_open"}, {"value", on}}); });
+    m_simColdAct = inst->addAction("Simulator: switch the instrument off and on",
+                                   this, [this] { run({{"cmd", "reconnect"}, {"sim_cold", true}}); });
     auto* hide = inst->addAction("Hide idle polling in the log");
     hide->setCheckable(true);
     hide->setChecked(m_logHideIdle);
@@ -2141,8 +2190,8 @@ void MainWindow::buildMenus() {
     help->addSeparator();
     help->addAction("About LibreUVVis", this, [this] {
         QMessageBox::about(this, "About LibreUVVis",
-                           "<b>LibreUVVis " LIBREUVVIS_VERSION "</b><br>Open software for the PerkinElmer Lambda 750/900 "
-                           "and the Shimadzu UV-2101PC.<br><br>"
+                           "<b>LibreUVVis " LIBREUVVIS_VERSION "</b><br>Open software for the PerkinElmer Lambda 750/900, "
+                           "the Shimadzu UV-2101PC and the GBC UV/VIS 920.<br><br>"
                            "Author: <b>C. André Ohlin</b>, Umeå University<br>"
                            "<a href='https://github.com/ohlincha/libreuvvis'>github.com/ohlincha/libreuvvis</a><br><br>"
                            "MIT licence. Fonts: Inter and JetBrains Mono (SIL OFL).<br><br>"
@@ -2150,7 +2199,7 @@ void MainWindow::buildMenus() {
                            "auto zero, scans).<br><br>"
                            "Scripts and agents can control this session: <tt>LibreUVVisCLI --remote state</tt> "
                            "(see AGENTS.md).<br><br>" + m_serverInfo +
-                           "<br><br>Not affiliated with PerkinElmer or Shimadzu.");
+                           "<br><br>Not affiliated with PerkinElmer, Shimadzu or GBC.");
     });
 
 }
@@ -2525,7 +2574,23 @@ void MainWindow::connectDialog() {
     QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d.port()}, {"dry_run", d.dryRun()}, {"yes", true}};
     if (m_simCold && d.port().startsWith("sim")) r["sim_cold"] = true;
     if (d.port().startsWith("sim") && m_kind == "lambda750") r["sim_module"] = simModule();
-    run(r);
+    showChanged(run(r));
+}
+
+QString MainWindow::simKind() const {
+    const QString k = m_wf->settings().value("gui/sim_instrument", "lambda750").toString();
+    return driverKinds().contains(k) ? k : QStringLiteral("lambda750");
+}
+
+void MainWindow::selectInstrument(const QString& kind) {
+    if (m_session.isConnected() || m_session.isActive() || (kind != "gbc920" && m_session.kind() != "gbc920")) return;
+    showChanged(m_session.handle({{"cmd", "select"}, {"instrument", kind}}));
+}
+
+void MainWindow::showChanged(const QJsonObject& r) {
+    QStringList l;
+    for (const QJsonValue& v : r["changed"].toArray()) l << v.toString();
+    if (!l.isEmpty()) message("Settings changed for this instrument: " + l.join(", ") + ".");
 }
 
 QString MainWindow::simModule() {
@@ -2542,8 +2607,11 @@ void MainWindow::offerInitialise() {
     auto* head = new QLabel("Initialise the " + name + "?");
     head->setWordWrap(true);
     head->setStyleSheet("font-size: 16px; font-weight: 600;");
-    auto* text = new QLabel("Keep the sample compartment shut, and don't disconnect or switch off while it initialises "
-                            "(about 4.5 minutes).");
+    auto* text = new QLabel(m_kind == "gbc920"
+                                ? "The beam must be empty and the lid closed: take out all cuvettes and close the sample "
+                                  "compartment. Don't open it, disconnect or switch off while it initialises (about 3 minutes)."
+                                : "Keep the sample compartment shut, and don't disconnect or switch off while it initialises "
+                                  "(about 4.5 minutes).");
     text->setWordWrap(true);
     v->addWidget(head);
     v->addWidget(text);
@@ -2585,7 +2653,10 @@ void MainWindow::refreshInit(const QJsonObject& st) {
         m_initSteps->setMinimumHeight(m_initSteps->fontMetrics().lineSpacing() * 14);   // all 12 steps, no jumping
         m_initClose = new QPushButton("Close");
         m_initClose->setProperty("primary", true);
-        connect(m_initClose, &QPushButton::clicked, m_initDlg, &QDialog::accept);
+        connect(m_initClose, &QPushButton::clicked, this, [this] {
+            if (m_session.isBusy()) m_session.handle({{"cmd", "stop"}});   // Cancel, while it waits for the lid
+            else m_initDlg->accept();
+        });
         v->addWidget(m_initHead);
         v->addWidget(m_initBar);
         v->addWidget(m_initLeft);
@@ -2594,6 +2665,48 @@ void MainWindow::refreshInit(const QJsonObject& st) {
         connect(m_initDlg, &QDialog::finished, this, [this] { m_initShown = false; });
     }
     const QString name = m_wf->settings().nickname(st["instrument"].toString().isEmpty() ? m_kind : st["instrument"].toString());
+    const auto open = [this] {
+        if (!m_initDlg->isVisible()) {
+            m_initDlg->adjustSize();
+            m_initDlg->show();
+        }
+        m_initShown = true;
+    };
+    const bool gbc = (st["instrument"].toString().isEmpty() ? m_kind : st["instrument"].toString()) == "gbc920";
+    m_initSteps->setVisible(!gbc);
+    if (gbc) {   // one run of about 3 min, without steps
+        const QString step = st["connect_step"].toString();
+        const int left = int(in["left_s"].toDouble()), total = st["progress"].toObject()["total"].toInt();
+        m_initDlg->setWindowTitle("Initialising " + name);
+        m_initBar->setVisible(running);
+        if (running) {
+            const bool lid = step.startsWith("Close the sample");
+            m_initBar->setRange(0, std::max(1, total));
+            m_initBar->setValue(total - left);
+            m_initHead->setText(lid ? "Close the sample compartment. The beam must be empty."
+                                    : "Initialising " + name + ". The beam must be empty and the lid closed. Don't disconnect or "
+                                      "switch off.");
+            m_initLeft->setText(lid && left == total ? QStringLiteral("The initialisation starts when it is closed.")
+                                : left > 0 ? QStringLiteral("About %1 left").arg(left >= 60
+                                                 ? QStringLiteral("%1 min %2 s").arg(left / 60).arg(left % 60, 2, 10, QChar('0'))
+                                                 : QStringLiteral("%1 s").arg(left))
+                                : step.startsWith("Initialising") ? QStringLiteral("Finishing") : step);
+            m_initClose->setText("Cancel");
+            m_initClose->setVisible(lid && left == total);
+        } else {
+            const bool ok = st["connected"].toBool(), zero = st["identity"].toObject().contains("a0");
+            m_initHead->setText(ok ? name + " is ready." : "Not initialised: " + st["last_error"].toString());
+            m_initLeft->setText(!ok ? QStringLiteral("Connect to try again.")
+                                : zero ? QStringLiteral("The zero at 800 nm was read with the empty beam.")
+                                       : QStringLiteral("The zero at 800 nm could not be read. Measure a blank before the samples."));
+            m_initClose->setText("Close");
+            m_initClose->setVisible(true);
+        }
+        return open();
+    }
+    m_initBar->setVisible(true);
+    m_initBar->setRange(0, 12);
+    m_initClose->setText("Close");
     const QJsonArray steps = in["steps"].toArray();
     const int done = steps.size();
     QStringList lines;
@@ -2624,11 +2737,7 @@ void MainWindow::refreshInit(const QJsonObject& st) {
         m_initLeft->setText(ok ? QString() : QStringLiteral("Switch the instrument off and on, then initialise again."));
         m_initClose->setVisible(true);
     }
-    if (!m_initDlg->isVisible()) {
-        m_initDlg->adjustSize();
-        m_initDlg->show();
-    }
-    m_initShown = true;
+    open();
 }
 
 void MainWindow::fillInstSelect() {
@@ -2636,20 +2745,22 @@ void MainWindow::fillInstSelect() {
 }
 
 // The instrument menu: files only and an instrument just end the connection there is (Connect connects), the simulator
-// (a Lambda 750) starts at once. Refused while anything runs (refresh() disables the menu then).
+// (the instrument chosen in the left panel) starts at once. Refused while anything runs (refresh() disables the menu then).
 bool MainWindow::onInstrumentChosen(const QString& to) {
     if (m_session.isActive() || m_wf->series().running || m_wf->series().waitingToStart || m_wf->queueRunning()) return false;
     if (m_wf->hasPrompt()) run({{"cmd", "cancel"}});   // a question about the old instrument's blank or sample
     const QScopedValueRollback<bool> switching(m_switching, true);   // (the disconnect refreshes the window too)
     if (m_session.isConnected()) run({{"cmd", "disconnect"}});
     if (to == InstrumentMenu::simulatorKey()) {
-        m_kind = QStringLiteral("lambda750");
-        QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", "sim:" + m_kind}, {"sim_module", simModule()}, {"yes", true}};
+        m_kind = simKind();
+        QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", "sim:" + m_kind}, {"yes", true}};
+        if (m_kind == "lambda750") r["sim_module"] = simModule();
         if (m_simCold) r["sim_cold"] = true;
-        run(r);
+        showChanged(run(r));
     } else if (to != InstrumentMenu::filesKey()) {
         m_kind = to;
         m_wf->settings().setValue("gui/last_instrument", m_kind);
+        selectInstrument(m_kind);
     }
     refresh();
     return true;
@@ -2680,9 +2791,9 @@ void MainWindow::onConnectButton() {
     }
     if (m_instSelect->filesOnly() || m_instSelect->simulator()) return;
     m_kind = m_instSelect->key();
-    if (m_session.state()["initialise"].toObject()["needed"].toBool() && m_kind == "uv2101pc") {
+    if (m_session.state()["initialise"].toObject()["needed"].toBool() && (m_kind == "uv2101pc" || m_kind == "gbc920")) {
         QMenu m(this);
-        m.addAction("Initialise the photometer (about 4.5 min)…", this, &MainWindow::offerInitialise);
+        m.addAction(m_kind == "gbc920" ? "Initialise the instrument (about 3 min)…" : "Initialise the photometer (about 4.5 min)…", this, &MainWindow::offerInitialise);
         m.addAction("Connect…", this, &MainWindow::connectDialog);
         m.exec(m_connectBtn->mapToGlobal(QPoint(0, m_connectBtn->height())));
         return;
@@ -2692,6 +2803,7 @@ void MainWindow::onConnectButton() {
 
 void MainWindow::onBigButton() {
     const Workflow::Series& s = m_wf->series();
+    if (m_doorOpen) return;
     if (m_wf->hasPrompt()) return onEnter();
     if (m_mode == 0) {
         m_wf->setSampleName(m_sample->text());
@@ -2752,6 +2864,7 @@ void MainWindow::onEnter() {
         m_queue->setFocus();   // commits the edit
         return;
     }
+    if (m_doorOpen) return;   // (the message is on the screen; the question stays)
     if (m_wf->hasPrompt()) {
         QJsonObject r{{"cmd", "continue"}};
         if (m_wf->prompt().kind == "blank" && !m_promptBlank->text().trimmed().isEmpty()) r["blank"] = m_promptBlank->text().trimmed();
@@ -2769,6 +2882,10 @@ void MainWindow::applyCustomParams() {
         r["slit"] = m_slitBox->isVisible() ? m_slitBox->currentData().toDouble() : m_slit->value();
     if (m_avgBox->isVisibleTo(this)) r["integration"] = m_avgBox->currentData().toDouble() > 0 ? m_avgBox->currentData().toDouble() : m_resp->value();
     if (m_speed->isVisible()) r["speed"] = m_speed->currentData().toString();
+    if (m_capsKind == "gbc920") {   // speed and step belong together: the one just chosen decides
+        if (sender() == m_speed) r.remove("step");
+        else if (sender() == m_stepBox) r.remove("speed");
+    }
     if (m_ordinate->isVisibleTo(this)) r["ordinate"] = m_ordinate->currentData().toString();
     run(r);
 }
@@ -2829,6 +2946,8 @@ void MainWindow::refresh() {
     const QString kind = connected ? st["instrument"].toString() : m_kind;
     if (connected) m_kind = kind;   // also when connected from the local API: after a disconnect, the same instrument
     const QDateTime now = m_wf->now();
+    m_doorOpen = connected && st["status"].toObject()["extra"].toObject()["door_open"].toBool();
+    m_doorBanner->setVisible(m_doorOpen);
 
     // pill
 
@@ -2850,6 +2969,7 @@ void MainWindow::refresh() {
     else if (m_wf->series().running) state = "series running";
     else if (m_wf->series().waitingToStart) state = "series waiting";
     else if (m_wf->queueRunning()) state = "queue running";
+    else if (m_doorOpen) state = "compartment open";
     else if (warm == "warming up") state = "warming up";
     else if (warm == "not ready") state = "not ready";
     else state = "ready";
@@ -2877,9 +2997,21 @@ void MainWindow::refresh() {
     const QString shown = connected ? (simulated ? InstrumentMenu::simulatorKey() : kind)
                           : m_instSelect->simulator() && !busy && !m_switching ? InstrumentMenu::filesKey() : m_instSelect->key();
     if (shown != m_instSelect->key()) m_instSelect->select(shown);
+    m_simBox->setVisible(m_instSelect->simulator());
+    if (m_simBox->isVisibleTo(this)) m_simKind->setCurrentIndex(std::max(0, m_simKind->findData(kind)));
+    const bool gbc = kind == "gbc920";
+    m_lampsAct->setVisible(!gbc);
+    m_rawAct->setVisible(!gbc);
+    m_simSphere->setVisible(!gbc);
+    m_simDoor->setVisible(gbc && simulated);
+    m_simDoor->setChecked(m_doorOpen);
+    m_simColdAct->setVisible(gbc && simulated);
     const bool files = m_instSelect->filesOnly(), instrument = !files && !m_instSelect->simulator();
     const bool idle = !busy && !m_disconnectWhenIdle && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning();
     m_instSelect->setEnabled(idle);
+    m_simKind->setEnabled(idle);
+    m_simDoor->setEnabled(idle);
+    m_simColdAct->setEnabled(idle && !m_wf->hasPrompt());
     m_connectBtn->setVisible(instrument || connecting);   // files and the simulator have nothing to connect
     m_pillName->parentWidget()->setVisible(!files || connecting);
     if (connected || connecting) m_lastConnected = shown;   // (what Reconnect would connect)
@@ -2903,7 +3035,7 @@ void MainWindow::refresh() {
         lamps = QStringLiteral("visible %1 · UV %2").arg(idn["wi_lamp"].toString(), idn["d2_lamp"].toString());
     else if (connected && idn.contains("d2_lamp") && warm != "warming up")   // Lambda 750: as last switched here
         lamps = QStringLiteral("%1 · UV %2").arg(lamps, idn["d2_lamp"].toString());
-    m_lampBox->setVisible(connected);
+    m_lampBox->setVisible(connected && !gbc);   // (no lamp control, no lamp states)
     m_blankLabel->setVisible(connected);
     m_lamps->setText(QStringLiteral("Lamps: <b style='color:%1'>%2</b>")
                          .arg(warm == "warming up" || d2off ? th.accentHover.name() : th.text.name(), lamps));
@@ -3039,6 +3171,12 @@ void MainWindow::refresh() {
         m_whatSpec->setEnabled(!locked);
         m_whatOneWl->setEnabled(!locked);
     }
+    if (m_doorOpen) {   // enabled again by itself when it is closed
+        enable = false;
+        m_measure->setToolTip("Close the sample compartment.");
+    } else if (m_measure->toolTip() == "Close the sample compartment.") {
+        m_measure->setToolTip({});
+    }
     {   // a long label gets a smaller font and no symbol, so Clear and Stop keep their size and place
         const bool lng = big.size() > 13;
         if (m_measure->property("long").toBool() != lng) {
@@ -3051,7 +3189,7 @@ void MainWindow::refresh() {
     m_measure->setEnabled(enable);
     if (m_samplesRepeat) {
         const bool row = m_samplesTable->currentRow() >= 0 && !m_wf->samples().isEmpty();
-        m_samplesRepeat->setEnabled(row && connected && !busy);
+        m_samplesRepeat->setEnabled(row && connected && !busy && !m_doorOpen);
         m_samplesDelete->setEnabled(row && !busy);
     }
     m_clearBtn->setEnabled(!busy && !s.running && !s.waitingToStart && !m_wf->queueRunning());
@@ -3087,6 +3225,7 @@ void MainWindow::refresh() {
         if (auto d = makeDriver(kind)) caps = d->capabilities().toJson();
     for (QPushButton* c : m_presetChips)   // NIR ranges only where the instrument reaches them (Lambda 750)
         c->setVisible(!readsOneWavelength() && c->property("maxNm").toDouble() <= caps["max_nm"].toDouble(900) + 1e-6
+                      && (!gbc || c->property("minNm").toDouble() >= caps["min_nm"].toDouble() - 1e-6)
                       // %R only with the integrating sphere fitted (the instrument names its detector module)
                       && (c->property("preset").toString() != "sphere"
                           || (kind == "lambda750"
@@ -3120,6 +3259,37 @@ void MainWindow::refresh() {
         fill(m_stepBox, caps["steps"].toArray(), " nm");
         fill(m_slitBox, caps["slits"].toArray(), " nm");
         fill(m_speed, caps["speeds"].toArray(), "");
+        {   // the ordinates this instrument has
+            static const QList<QPair<QString, QString>> all = [this] {
+                QList<QPair<QString, QString>> l;
+                for (int i = 0; i < m_ordinate->count(); ++i) l << qMakePair(m_ordinate->itemText(i), m_ordinate->itemData(i).toString());
+                return l;
+            }();
+            const QSignalBlocker bl(m_ordinate);
+            m_ordinate->clear();
+            for (const auto& o : all)
+                if (kind != "gbc920" || caps["ordinates"].toArray().contains(o.second)) m_ordinate->addItem(o.first, o.second);
+            m_ordinate->setToolTip(kind != "gbc920" ? "A, %T and %R are measured against the blank. E1 and E2 measure one beam "
+                                                      "alone, without a blank."
+                                                    : "A and %T are measured against the blank.");
+        }
+        {   // wavelengths: only what the instrument reaches
+            const bool own = kind == "gbc920";
+            const double lo = own ? caps["min_nm"].toDouble(400) : 175, hi = own ? caps["max_nm"].toDouble(800) : 3300;
+            const double was = m_swNm->value();
+            for (QDoubleSpinBox* s : {m_start, m_end, m_swNm}) {
+                const QSignalBlocker bl(s);
+                s->setRange(lo, hi);
+            }
+            const QSignalBlocker bl(m_calNm);
+            m_calNm->setRange(own ? lo - 0.1 : lo, hi);   // (the lowest value: none chosen, "–")
+            if (was != m_swNm->value()) {
+                m_wf->settings().setValue("gui/single_nm", m_swNm->value());
+                const QString t = QStringLiteral("Wavelength changed for this instrument: %1 nm (was %2 nm).").arg(m_swNm->value()).arg(was);
+                m_session.log()->note(t);
+                message(t);
+            }
+        }
         const bool stepList = m_stepBox->count() > 0, slitList = m_slitBox->count() > 0;
         m_stepBox->setVisible(stepList);
         m_step->setVisible(!stepList);
@@ -3172,6 +3342,7 @@ void MainWindow::refresh() {
         for (int k = 0; k < m_speed->count(); ++k) {
             ScanParams q = base;
             q.speed = m_speed->itemData(k).toString();
+            d->fitParams(&q, "speed");   // (with the step that goes with it)
             const double t = readsOneWavelength() ? NAN : d->estimateScanSeconds(q);   // no scan time for a reading
             const QString name = q.speed.left(1).toUpper() + q.speed.mid(1);   // "Fast", as on every instrument
             m_speed->setItemText(k, name + (std::isfinite(t) ? " · about " + human(t) : QString()));
@@ -3195,8 +3366,8 @@ void MainWindow::refresh() {
         m_slitBox->setEnabled(caps["slit"].toBool());
         m_resp->setEnabled(caps["integration"].toBool());
     }
-    m_newBlank->setEnabled(connected && !busy && !s.running);
-    m_readBtn->setEnabled(connected && !busy && !s.running);   // nothing to the instrument while a job runs
+    m_newBlank->setEnabled(connected && !busy && !s.running && !m_doorOpen);
+    m_readBtn->setEnabled(connected && !busy && !s.running && !m_doorOpen);   // nothing to the instrument while a job runs
     {   // A / %T only mean something for absorbance: off for a raw (no blank) result
         const bool raw = m_current.ordinate == kRaw && !m_current.isEmpty();
         const bool t = m_wf->settings().value("gui/percent_t", false).toBool();
@@ -3221,9 +3392,9 @@ void MainWindow::refresh() {
         m_promptBlank->setVisible(blank);
         m_promptBlankLabel->setVisible(blank);
         if (blank && !m_promptBlank->hasFocus()) m_promptBlank->setText(p["sample"].toString());
-        m_promptGo->setEnabled(!busy);
+        m_promptGo->setEnabled(!busy && !m_doorOpen);
         m_promptSkip->setVisible(blank && p["skippable"].toBool());
-        m_promptSkip->setEnabled(!busy);
+        m_promptSkip->setEnabled(!busy && !m_doorOpen);
     }
 
     // progress
@@ -3526,7 +3697,11 @@ void MainWindow::updateReadout() {
     Q_UNUSED(lm);
     Q_UNUSED(am);
     const QString how = fileSettings(m_current);   // an instrument's own file: how it was measured
-    const QString set = how.isEmpty() ? QString() : " · " + esc(how);
+    QString set = how.isEmpty() ? QString() : " · " + esc(how);
+    if (m_current.instrument == "gbc920" && m_current.meta["zero"].toString() == "none")
+        set += QStringLiteral(" · <span style='color:%1'>no blank and no zero: A has an offset</span>").arg(th.accentHover.name());
+    else if (m_current.instrument == "gbc920" && m_current.meta["zero"].toString() == "800 nm")
+        set += QStringLiteral(" · no blank: A is zero at 800 nm only");
     if (m_current.ordinate == kAbs) {   // λmax and its absorbance are on the plot itself
         // mostly negative A: more light through the sample than through the blank (sample in the reference beam?)
         int neg = 0;
@@ -3804,7 +3979,9 @@ void MainWindow::onActivity() {
             const QString what = job == "baseline" ? QStringLiteral("Blank") : QStringLiteral("Scanning");
             const int phaseS = int(m_tickPhaseClock.elapsed() / 1000);
             QString text;
-            if (before) {
+            if (phase.startsWith("stopping")) {
+                text = QStringLiteral("%1  ·  %2  ·  %3").arg(what, phase, mmss(phaseS));
+            } else if (before) {
                 text = QStringLiteral("%1  ·  %2  ·  %3").arg(what, phase.isEmpty() ? QStringLiteral("setting up the instrument") : phase, mmss(phaseS));
                 if (std::isfinite(m_tickEstimate)) text += QStringLiteral("  ·  then the scan, about %1").arg(mmss(int(m_tickEstimate)));
             } else if (pointsCome || (done == 0 && phase == "scanning")) {
@@ -3904,6 +4081,7 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
     if (kind == "lambda750") demo["sim_module"] = simModule();
     m_session.handle(demo);
     m_session.waitIdle(30000);
+    if (mode == "ready") return refresh();   // connected, nothing measured yet
     if (mode == "series-heatmap")   // a quicker scan: the dye's two bands (420, 520 nm) at 2 nm steps
         m_session.handle({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 650}, {"end", 350}, {"step", 2}});
     else
@@ -3925,6 +4103,7 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
     } else if (mode == "heatmap") {
         m_styleBar->setStyle(PlotWidget::HeatMap);
     }
+    if (mode == "door") m_session.handle({{"cmd", "sim"}, {"key", "door_open"}, {"value", true}});
     if (mode == "blank-prompt") {   // the range changes, so the next scan asks for a blank (skippable)
         m_session.handle({{"cmd", "preset_set"}, {"name", "uvvis"}});
         m_session.handle({{"cmd", "measure"}, {"prompt", true}});
@@ -4031,6 +4210,7 @@ void MainWindow::updateSeriesSummary() {
         if (auto d = makeDriver(m_kind.isEmpty() ? m_session.kind() : m_kind)) need = d->estimateScanSeconds(m_session.params());
     } else if (!wls.isEmpty()) {
         need = wls.size() == 1 ? 1.5 : wls.size() * 10.0;
+        if ((m_kind.isEmpty() ? m_session.kind() : m_kind) == "gbc920") need = 5;   // 2 s of light, and its questions
     }
     if (!std::isfinite(need)) need = 0;
     if (m_session.isConnected() && m_session.isSimulated()) need *= m_session.simTimeScale();   // the simulator runs faster

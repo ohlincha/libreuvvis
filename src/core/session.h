@@ -87,6 +87,8 @@ private:
     QJsonObject handleCommand(const QJsonObject& request);
     QJsonObject cmdConnect(const QJsonObject& r);
     QJsonObject cmdDisconnect();
+    QJsonObject cmdSelect(const QJsonObject& r);
+    QStringList adopt(const QString& kind);   // the settings on a change of instrument; returns what changed
     QJsonObject cmdSet(const QJsonObject& r);
     QJsonObject cmdJob(const QString& job, const QJsonObject& r);
     QJsonObject cmdSpectrum(const QJsonObject& r);

@@ -205,6 +205,14 @@ private:
     qint64 m_actSeq = 0;
     void onActivity();
     QPushButton *m_unitA = nullptr, *m_unitT = nullptr;   // the y axis: A or %T (display only)   // "Scan without a blank"
+    bool m_doorOpen = false;               // the instrument reports its sample compartment open: nothing can be measured
+    QLabel* m_doorBanner = nullptr;
+    QWidget* m_simBox = nullptr;           // left panel: which instrument the simulator is
+    QComboBox* m_simKind = nullptr;
+    QAction *m_lampsAct = nullptr, *m_rawAct = nullptr, *m_simSphere = nullptr, *m_simDoor = nullptr, *m_simColdAct = nullptr;
+    QString simKind() const;               // the simulated instrument chosen last
+    void selectInstrument(const QString& kind);   // GBC 920: its settings shown (and the others' again) before connecting
+    void showChanged(const QJsonObject& response);
     QLabel* m_simBanner = nullptr;         // header: SIMULATOR / DRY RUN, never mistaken for the instrument
     QLabel* m_message = nullptr;
     QProgressBar* m_progress = nullptr;

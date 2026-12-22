@@ -201,12 +201,13 @@ QJsonObject Session::state() const {
             in["elapsed_s"] = el;
             // seconds after I at which each step reported on Frankie, 2026-12-02 (275.5 s in all)
             static const double kStepT[12] = {15, 26, 47, 59, 66, 91, 105, 110, 128, 142, 244, 274};
-            const int d = std::clamp(m_done, 0, 12);
+            const int d = m_kind == "gbc920" ? 0 : std::clamp(m_done, 0, 12);
             // scale by how fast the steps so far came (1 on the instrument; the simulator is faster)
             const double lastAt = m_initLastStepMs ? (m_initLastStepMs - m_initStartMs) / 1000.0 : 0;
             const double scale = d > 0 && lastAt > 0 ? lastAt / kStepT[d - 1] : 1;
             const double since = el - lastAt;
             if (m_initRunning) in["left_s"] = std::max(0.0, (kStepT[11] - (d > 0 ? kStepT[d - 1] : 0)) * scale - since);
+            if (m_initRunning && m_kind == "gbc920") in["left_s"] = std::max(0, m_total - m_done);
         }
         o["initialise"] = in;
     }
@@ -231,6 +232,7 @@ QJsonObject Session::commandHelp() {
         {"state", "everything at a glance: connection, instrument status, job, progress, parameters, capabilities"},
         {"ports", "serial ports, plus sim:lambda750, sim:uv2101pc and sim:gbc920"},
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
+        {"select", "instrument=...: the instrument to connect next, so that its settings are shown and checked (not connected)"},
         {"connect", "instrument=lambda750|uv2101pc|gbc920 port=<name>|sim [dry_run=true] [yes=true]  (a job). A UV-2101PC "
                     "that is not initialised stops the connect (initialise.needed in state) [sim_cold=true simulates that]; "
                     "Lambda simulator: [sim_module=2d|sphere] the detector module fitted (state.identity.module)"},
@@ -308,6 +310,7 @@ QJsonObject Session::handleCommand(const QJsonObject& r) {
     if (cmd == "ports") return cmdPorts();
     if (cmd == "instruments") return cmdInstruments();
     if (cmd == "connect") return cmdConnect(r);
+    if (cmd == "select") return cmdSelect(r);
     if (cmd == "disconnect") return cmdDisconnect();
     if (cmd == "set" || cmd == "params") return cmdSet(r);
     if (cmd == "scan" || cmd == "baseline" || cmd == "autozero" || cmd == "goto" || cmd == "read_at")
@@ -418,6 +421,8 @@ QJsonObject Session::cmdPlan(const QJsonObject& r) {
     return ok({{"instrument", k}, {"plan", QJsonArray::fromStringList(d->scanPlan(p))}});
 }
 
+static bool same(double a, double b) { return (std::isnan(a) && std::isnan(b)) || std::abs(a - b) < 1e-6; }
+
 // Every settable parameter gets a definite value (the instrument's, if it reports one, else the default), so the
 // program never leaves a setting "as it is" without knowing what that is.
 // replaceInvalid: also values the instrument does not take (on connect, after a switch of instrument); a "set"
@@ -434,6 +439,43 @@ static void fillDefaults(ScanParams* p, const Capabilities& c, double slitNow = 
     if (c.integration && !std::isfinite(p->integrationS)) p->integrationS = c.defaultIntegration;
     if (!c.speeds.isEmpty() && (p->speed.isEmpty() || (replaceInvalid && !c.speeds.contains(p->speed))))
         p->speed = c.defaultSpeed;
+}
+
+// GBC 920: its settings are its own (range, step with speed). The other instruments' are brought to what it takes, and
+// what it was set to is not kept for the next one, which starts from its defaults.
+QStringList Session::adopt(const QString& kind) {
+    QStringList changed;
+    {
+        QMutexLocker l(&m_mutex);
+        if (m_kind == "gbc920" && kind != m_kind) {
+            m_params.stepNm = m_params.slitNm = NAN;
+            m_params.speed.clear();
+            changed << "step, slit and speed: the defaults";
+        }
+        changed << makeDriver(kind)->fitParams(&m_params);
+    }
+    if (!changed.isEmpty()) m_log.note("Settings changed for the " + makeDriver(kind)->displayName() + ": " + changed.join(", "));
+    return changed;
+}
+
+// The instrument to be connected next (not connected yet): its settings are shown and checked from now on.
+QJsonObject Session::cmdSelect(const QJsonObject& r) {
+    const QString kind = normalizeKind(r["instrument"].toString());
+    if (!makeDriver(kind)) return err("instrument=" + driverKinds().join("|"));
+    if (m_busy) return err("busy with " + m_job);
+    if (isConnected()) return err("connected; disconnect first");
+    const QStringList changed = adopt(kind);
+    {
+        QMutexLocker l(&m_mutex);
+        if (m_kind != kind) {
+            m_needsInit = false;
+            m_identity = {};
+            m_instSettings = {};
+        }
+        m_kind = kind;
+    }
+    emit stateChanged();
+    return ok({{"instrument", kind}, {"changed", QJsonArray::fromStringList(changed)}});
 }
 
 QJsonObject Session::cmdConnect(const QJsonObject& r) {
@@ -520,6 +562,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             AppLog::instance().setSessionLog(&m_log);
         }
     }
+    const QStringList changed = adopt(kind);
     {
         QMutexLocker l(&m_mutex);
         m_kind = kind;
@@ -618,13 +661,15 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             const double slitNow = caps.slit && m_driver->status(&now, &se) ? now.slitNm : NAN;
             QMutexLocker l(&m_mutex);
             fillDefaults(&m_params, caps, slitNow, true);
+            m_driver->fitParams(&m_params);   // (the pairs that fillDefaults does not know)
         }
         if (m_pollMs > 0) m_pollTimer->start(m_pollMs);
         QMetaObject::invokeMethod(m_worker, [this] { pollStatus(); }, Qt::QueuedConnection);
         return true;
     });
     Q_UNUSED(p);
-    return ok({{"job", "connect"}, {"started", true}, {"port", port}, {"instrument", kind}});
+    return ok({{"job", "connect"}, {"started", true}, {"port", port}, {"instrument", kind},
+               {"changed", QJsonArray::fromStringList(changed)}});
 }
 
 QJsonObject Session::cmdDisconnect() {
@@ -654,6 +699,18 @@ QJsonObject Session::cmdSet(const QJsonObject& r) {
         QString e;
         const Capabilities c = d->capabilities();
         fillDefaults(&p, c);   // null = the instrument's default, never "leave as it is"
+        // fit=true: a method, perhaps from another instrument. Only the speed or only the step: the other one follows.
+        QStringList changed;
+        if (r["fit"].toBool()) changed = d->fitParams(&p);
+        else if (r.contains("speed") != r.contains("step")) {
+            QString what = r.contains("speed") ? "speed" : "step";
+            ScanParams q = p;
+            d->fitParams(&q, what);
+            if (what == "speed" ? q.speed == p.speed : same(q.stepNm, p.stepNm)) {   // (a value it does not take is refused below)
+                p.speed = q.speed;
+                p.stepNm = q.stepNm;
+            }
+        }
         if (!d->validate(p, &e)) return err(e);
         if (!p.ordinate.isEmpty() && !c.ordinates.contains(p.ordinate))
             return err(c.ordinates.isEmpty() ? QStringLiteral("ordinate: absorbance only on this instrument")
@@ -669,6 +726,10 @@ QJsonObject Session::cmdSet(const QJsonObject& r) {
         }
         emit stateChanged();
         QJsonObject o{{"params", p.toJson()}};
+        if (!changed.isEmpty()) {
+            m_log.note("Settings changed for the " + d->displayName() + ": " + changed.join(", "));
+            o["changed"] = QJsonArray::fromStringList(changed);
+        }
         if (!ignored.isEmpty()) o["not_settable_on_this_instrument"] = ignored;
         return ok(o);
     }
@@ -767,6 +828,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                     QMutexLocker l(&m_mutex);
                     m_connectStep = t;
                 };
+                if (!m_driver->prepareReading(params(), e)) return false;
                 if (!there) {
                     step(QStringLiteral("moving to %1 nm").arg(nm, 0, 'g', 6));
                     if (!m_driver->gotoWavelength(nm, e)) return false;
@@ -890,7 +952,9 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         const QString title = r["title"].toString();
         startJob(job, [this, p, progress, title](QString* e) {
             Spectrum s;
-            if (!m_driver->scan(p, &s, progress, m_stop, e)) {
+            ScanParams q = p;   // a result measured against a kept baseline is A; %T is how it is shown (as on the Lambda)
+            if (m_driver->capabilities().baselineKind == "absorbance" && q.ordinate == kPercentT) q.ordinate = kAbs;
+            if (!m_driver->scan(q, &s, progress, m_stop, e)) {
                 // Stop keeps the points so far (as the vendor programs did); a stopped background is not kept
                 if (!s.meta.value("stopped").toBool() || s.size() < 2) return false;
                 m_log.note(*e + "; the points so far are kept");
@@ -967,6 +1031,7 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
         else if (r && (job == "scan" || job == "baseline")) m_scanArmed = false;
         if (job == "connect") {
             m_needsInit = !r && e.startsWith(kNotInitialised);
+            if (r && m_kind == "gbc920") m_lastConnect.remove("sim_cold");   // initialised now: a reconnect finds it so
             m_initRunning = false;
         }
     }
