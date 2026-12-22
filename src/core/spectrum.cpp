@@ -1,4 +1,5 @@
 #include "core/spectrum.h"
+#include "core/gbc.h"
 #include "core/openfile.h"
 
 #include <QFile>
@@ -89,6 +90,37 @@ bool absorbanceFromRatio(const Spectrum& bg, const Spectrum& sample, Spectrum* o
     }
     out->meta["computed"] = QStringLiteral("A = log10(background/sample)");
     return true;
+}
+
+// ---- how a file's spectrum was measured
+static QString metaText(const QJsonValue& v) {   // a number, or text (also a number read back from a CSV)
+    return v.isDouble() ? QString::number(v.toDouble(), 'g', 6) : v.toString();
+}
+
+QString fileSettings(const Spectrum& s) {
+    if (!s.meta.contains("source")) return {};
+    QStringList l;
+    if (s.time.isValid()) l << s.time.toString("yyyy-MM-dd");
+    if (s.meta.contains("slit_nm")) l << "slit " + metaText(s.meta["slit_nm"]) + " nm";
+    if (s.meta.contains("speed_nm_min")) l << metaText(s.meta["speed_nm_min"]) + " nm/min";
+    else if (s.meta.contains("speed")) l << metaText(s.meta["speed"]);
+    if (s.meta.contains("measured")) l << metaText(s.meta["measured"]);
+    return l.join(QStringLiteral(" · "));
+}
+
+QString fileSettingsDetail(const Spectrum& s) {
+    if (!s.meta.contains("source")) return {};
+    QStringList l;
+    if (!s.title.isEmpty()) l << "Sample: " + s.title;
+    if (s.time.isValid()) l << "Measured: " + s.time.toString("yyyy-MM-dd HH:mm:ss");
+    const struct { const char* key; const char* name; const char* unit; } rows[] = {
+        {"start_nm", "Start", " nm"}, {"end_nm", "End", " nm"}, {"step_nm", "Data interval", " nm"},
+        {"slit_nm", "Slit", " nm"}, {"speed_nm_min", "Speed", " nm/min"}, {"speed", "Speed", ""},
+        {"lamp_change_nm", "Lamp change", " nm"}, {"measured", "Kind", ""}, {"unit", "Unit", ""}, {"processing", "Processed", ""}};
+    for (const auto& r : rows)
+        if (s.meta.contains(QLatin1String(r.key)))
+            l << QLatin1String(r.name) + ": " + metaText(s.meta[QLatin1String(r.key)]) + QLatin1String(r.unit);
+    return l.join('\n');
 }
 
 // ---- CSV
@@ -316,10 +348,16 @@ bool readShimadzuSpc(const QString& path, Spectrum* out, QString* error) {
     return true;
 }
 
+static bool isGbcFile(const QString& path) {   // by its first bytes: such files exist without the extension
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) && looksLikeGbcUvd(f.read(4));
+}
+
 bool readSpectrumFile(const QString& path, Spectrum* out, QString* error) {
     const QString ext = QFileInfo(path).suffix().toLower();
     if (ext == "spc") return readShimadzuSpc(path, out, error);
     if (ext == "jdx" || ext == "dx" || ext == "jcamp") return readJcamp(path, out, error);   // our own JCAMP-DX too
+    if (ext == "uvd" || isGbcFile(path)) return readGbcUvd(path, out, error);
     return readCsv(path, out, error);
 }
 

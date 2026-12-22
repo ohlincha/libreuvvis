@@ -1987,8 +1987,8 @@ void MainWindow::buildMenus() {
     file->addAction("&Open…", QKeySequence::Open, this, [this] {
         const QStringList fs = QFileDialog::getOpenFileNames(
             this, "Open", m_wf->currentFolder(),
-            "Spectra, series, tables and calibrations (*.csv *.CSV *.jdx *.JDX *.dx *.DX *.spc *.SPC *.json *.JSON);;"
-            "Shimadzu spectra (*.spc *.SPC);;JCAMP-DX (*.jdx *.JDX *.dx *.DX);;All files (*)");
+            "Spectra, series, tables and calibrations (*.csv *.CSV *.jdx *.JDX *.dx *.DX *.spc *.SPC *.uvd *.UVD *.json *.JSON);;"
+            "Shimadzu spectra (*.spc *.SPC);;GBC spectra (*.uvd *.UVD);;JCAMP-DX (*.jdx *.JDX *.dx *.DX);;All files (*)");
         for (const QString& f : fs) openAnyFile(f);
     });
     file->addAction("Save the shown spectrum &as…", QKeySequence::SaveAs, this, [this] {
@@ -3516,6 +3516,8 @@ void MainWindow::updateReadout() {
     Q_UNUSED(th);
     Q_UNUSED(lm);
     Q_UNUSED(am);
+    const QString how = fileSettings(m_current);   // an instrument's own file: how it was measured
+    const QString set = how.isEmpty() ? QString() : " · " + esc(how);
     if (m_current.ordinate == kAbs) {   // λmax and its absorbance are on the plot itself
         // mostly negative A: more light through the sample than through the blank (sample in the reference beam?)
         int neg = 0;
@@ -3525,18 +3527,22 @@ void MainWindow::updateReadout() {
             lo = std::min(lo, y);
         }
         const bool negative = m_current.size() > 5 && neg > m_current.size() / 2 && lo < -0.02;
-        m_readout->setText(QStringLiteral("%1–%2 nm%3%4").arg(std::min(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
+        m_readout->setText(QStringLiteral("%1–%2 nm%3%4%5").arg(std::min(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
                                .arg(std::max(m_current.x.value(0), m_current.x.value(m_current.size() - 1)), 0, 'g', 5)
-                               .arg(m_readout->property("saved").toBool() ? " · saved" : "")
-                               .arg(negative ? QStringLiteral(" · <span style='color:%1'>negative A: sample in the reference beam (B)?</span>")
+                               .arg(m_readout->property("saved").toBool() ? QStringLiteral(" · saved") : QString(), set,
+                                    negative ? QStringLiteral(" · <span style='color:%1'>negative A: sample in the reference beam (B)?</span>")
                                                    .arg(th.accentHover.name())
                                              : QString()));
+        const QString detail = fileSettingsDetail(m_current);
         m_readout->setToolTip(negative ? "Most of the spectrum is below zero: more light passed the sample than the blank. "
                                          "Usual causes: the sample in the reference position (B) instead of the sample position (A), "
                                          "or the blank and sample cuvettes swapped. Swap them and measure again."
-                                       : QString());
-    } else
-        m_readout->setText(QStringLiteral("%1 points · %2").arg(m_current.size()).arg(m_current.ordinate));
+                                             + (detail.isEmpty() ? QString() : "\n" + detail)
+                                       : detail);
+    } else {
+        m_readout->setText(QStringLiteral("%1 points · %2%3").arg(m_current.size()).arg(m_current.ordinate, set));
+        m_readout->setToolTip(fileSettingsDetail(m_current));
+    }
 }
 
 void MainWindow::updateRatio() {

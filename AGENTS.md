@@ -49,6 +49,7 @@ LibreUVVisCLI scan --instrument lambda750 --dry-run --start 800 --end 700 --step
 LibreUVVisCLI plan --action scan --instrument lambda750 --start 800 --end 400 --step 1
 LibreUVVisCLI batch steps.json                     # a JSON array of {"cmd": ...}; jobs are waited for
 LibreUVVisCLI spc FILE.SPC                         # read a UV-2101PC file
+LibreUVVisCLI convert IN OUT.csv                    # any file it opens (.SPC, GBC .UVD, .jdx, .csv) to .csv or .jdx
 LibreUVVisCLI check-recording SESSION --instrument lambda750|uv2101pc [--compare FILE.SPC]
 ```
 
@@ -78,7 +79,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `stop` | | Lambda: SYST:STOP as the vendor's Stop button. UV-2101PC: ESC ENQ in place of the next ACK, as UVPC's Stop. A stopped scan keeps the points so far: saved (marked `stopped`) like a finished one |
 | `wait` | `timeout` (s) | until the job is done; its result |
 | `spectrum` | `which` (current, background), `ordinate` (A, %T, raw), `points` | |
-| `save` / `open` | `path` | save .csv/.jdx; open .SPC/.csv |
+| `save` / `open` | `path` | save .csv/.jdx; open .SPC/.UVD/.csv/.jdx |
 | `log` | `tail` or `since`, `max` | `entries`: `seq`, `time`, `kind` (out, in, note, error), `hex`, `text` (control bytes as `<ENQ>`, `<ACK>`, `\n`) |
 | `log_file` | `path` | also append the log there (LibreTap session format) |
 | `plan` | `action` (connect, scan), `instrument` | what would be sent |

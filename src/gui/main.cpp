@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
                             "instrument");
     QCommandLineOption mode("mode", "With --demo: single, wavelength, series, spectra, spectra-split, queue or calibration.", "mode", "single");
     for (const auto& o : {server, settings, dataRoot, theme, demo, mode}) cl.addOption(o);
-    cl.addPositionalArgument("file", "A spectrum to open (.SPC, .csv).");
+    cl.addPositionalArgument("file", "A spectrum to open (.SPC, .UVD, .csv).");
     cl.process(app);
 
     QApplication::setStyle(QStyleFactory::create("Fusion"));

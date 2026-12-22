@@ -5,10 +5,11 @@
 
 - synthetic.SPC: a UV-2101PC .SPC laid out like the vendor's files (header fields as documented in
   protocols/shimadzu-uv-2101pc.md), 21 points 800.0 -> 790.0 nm, made-up values, comment "synthetic".
+- synthetic.UVD: a GBC .UVD laid out as protocols/gbc-920.md says, 501 points 350.0 -> 600.0 nm, made-up bands.
 - sim-uv2101pc/, sim-lambda750/: LibreTap-format sessions recorded from LibreUVVis talking to its own simulators
   (connect, a short scan); sim-lambda750-tap/ is the same traffic written as a serial tap (dir a/b).
 """
-import json, os, shutil, struct, subprocess, sys
+import json, math, os, shutil, struct, subprocess, sys
 
 build = sys.argv[1]
 cli = os.path.join(build, "LibreUVVisCLI")
@@ -27,6 +28,28 @@ struct.pack_into("<H", h, 0x76, n)
 vals = [0.1 + 0.01 * i for i in range(n)]
 with open(os.path.join(data, "synthetic.SPC"), "wb") as f:
     f.write(bytes(h) + struct.pack("<%df" % n, *vals))
+
+# --- synthetic.UVD
+n = 501
+x = [350 + 0.5 * i for i in range(n)]
+vals = [0.9 * math.exp(-((v - 440) / 24) ** 2) + 0.35 * math.exp(-((v - 520) / 30) ** 2) + 0.02 for v in x]
+sections = [b"synthetic dye",
+            b"Date: 26-01-02 Time: 09:15:07\r\nDBUV INSTRUMENT \r\nMeasuring mode: Absorbance\r\nScanSpeed: 100.0\r\nSlitWidth: 2.0\r\n",
+            b"[DEVICE]\r\nDEV=SG9XX\r\n\r\n[PARAM]\r\nLXF=350.000000\r\nHXF=600.000000\r\nDXF=0.500000\r\nNDP=501\r\n"
+            b"SLIT=2.000000\r\nSPEED=100.000000\r\nD2W=300.000000\r\n", b""]
+h = bytearray(0x200)
+h[0:4] = b"WU\x96\x00"
+struct.pack_into("<3d", h, 0x06, x[0], x[-1], 0.5)
+h[0x76:0x76 + 17] = b"01/02/26\x0009:15:07"
+h[0xFA:0xFC] = b"nm"
+h[0x10E:0x111] = b"Abs"
+struct.pack_into("<I", h, 0x136, n)
+at = 0x200 + 4 * n
+for i, s in enumerate(sections):
+    struct.pack_into("<2I", h, 0x142 + 8 * i, at, len(s))
+    at += len(s)
+with open(os.path.join(data, "synthetic.UVD"), "wb") as f:
+    f.write(bytes(h) + struct.pack("<%di" % n, *(round(v * 2 ** 24) for v in vals)) + b"".join(sections))
 
 # --- recorded simulator sessions
 def record(kind, cmds, folder):

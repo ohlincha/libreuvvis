@@ -1,6 +1,6 @@
 #pragma once
 // Opening the program's own files again (File > Open), so data can be looked at and processed later or elsewhere:
-// a spectrum (.csv, .jdx/.dx, the Shimadzu .SPC), the day's "all spectra" sheet, a time series (_series.csv),
+// a spectrum (.csv, .jdx/.dx, the Shimadzu .SPC, the GBC .UVD), the day's "all spectra" sheet, a time series (_series.csv),
 // a Single wavelength table (samples_NNN.csv), a calibration (_calibration.csv), or a measurement's .json sidecar
 // (opens the data file next to it).
 #include "core/spectrum.h"

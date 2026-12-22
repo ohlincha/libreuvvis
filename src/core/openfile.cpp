@@ -1,6 +1,7 @@
 #include "core/openfile.h"
 
 #include "core/datastore.h"
+#include "core/gbc.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -47,7 +48,7 @@ QString openKind(const QString& path0, QString* resolved, QString* error) {
     }
     if (resolved) *resolved = path;
     const QString e2 = QFileInfo(path).suffix().toLower();
-    if (e2 == "spc" || e2 == "jdx" || e2 == "dx" || e2 == "jcamp") return "spectrum";
+    if (e2 == "spc" || e2 == "jdx" || e2 == "dx" || e2 == "jcamp" || e2 == "uvd") return "spectrum";
     const QByteArray l = firstLine(path);
     if (l.startsWith("# LibreUVVis")) {
         if (l.contains(" time series ")) return "series";

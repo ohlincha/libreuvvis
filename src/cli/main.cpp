@@ -57,7 +57,7 @@ Output: one JSON object per line.
   ports                        serial ports (and the simulators)
   instruments                  instrument types, serial settings, what each can do
   spc FILE [--format csv|json] read a Shimadzu .SPC file
-  convert IN OUT               .SPC/.csv -> .csv or .jdx (JCAMP-DX)
+  convert IN OUT               .SPC/.UVD/.csv -> .csv or .jdx (JCAMP-DX)
   check-recording PATH --instrument K [--swap] [--compare FILE.SPC] [--save-scans DIR]
                                check recorded traffic (LibreTap/Tick session or a LibreUVVis log) with the
                                parsers and the allowlist; lists the scans in it

@@ -4,6 +4,7 @@
 #include "gui/mainwindow.h"
 
 #include <QJsonArray>
+#include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
@@ -35,6 +36,26 @@ private slots:
         QVERIFY(menu(*w)->filesOnly());
         QVERIFY(!connectButton(*w)->isVisible());
         QVERIFY(!w->session()->isConnected() && !w->session()->isActive());
+    }
+    void opensAnInstrumentsFile() {   // a GBC .UVD: shown with how it was measured; a damaged one changes nothing
+        std::unique_ptr<MainWindow> w(window());
+        w->openPath(TEST_DATA "/synthetic.UVD");
+        const auto shows = [&w](const QString& t) {
+            for (const QLabel* l : w->findChildren<QLabel*>())
+                if (l->text().contains(t)) return true;
+            return false;
+        };
+        QVERIFY(shows("slit 2 nm"));
+        QVERIFY(shows("100 nm/min"));
+        QFile in(TEST_DATA "/synthetic.UVD");
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        QFile cut(m_dir.filePath("cut.UVD"));
+        QVERIFY(cut.open(QIODevice::WriteOnly));
+        cut.write(in.read(1000));
+        cut.close();
+        w->openPath(cut.fileName());
+        QVERIFY(shows("cut.UVD is cut short"));
+        QVERIFY(shows("slit 2 nm"));
     }
     void anInstrumentNeedsConnect() {
         std::unique_ptr<MainWindow> w(window());

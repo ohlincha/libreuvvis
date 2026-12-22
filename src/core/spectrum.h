@@ -34,6 +34,11 @@ struct Spectrum {
 // A = log10(background / sample) point by point (Lambda 750: the PC computes absorbance this way). The axes must match.
 bool absorbanceFromRatio(const Spectrum& background, const Spectrum& sample, Spectrum* out, QString* error);
 
+// How a spectrum read from an instrument's own file was measured: date, slit, speed ("" for others), and one setting
+// per line for a tooltip.
+QString fileSettings(const Spectrum& s);
+QString fileSettingsDetail(const Spectrum& s);
+
 // ---- files
 bool writeCsv(const Spectrum& s, const QString& path, QString* error);
 bool writeJcamp(const Spectrum& s, const QString& path, QString* error);
@@ -45,7 +50,9 @@ bool readCsv(const QString& path, Spectrum* out, QString* error);
 bool parseShimadzuSpc(const QByteArray& bytes, Spectrum* out, QString* error);
 bool readShimadzuSpc(const QString& path, Spectrum* out, QString* error);
 
-// Any supported file by extension/content (.spc, .csv).
+// GBC .UVD: core/gbc.h
+
+// Any supported file by extension/content (.spc, .uvd, .jdx, .csv).
 bool readSpectrumFile(const QString& path, Spectrum* out, QString* error);
 // Save by extension: .jdx/.dx/.jcamp -> JCAMP-DX, anything else CSV.
 bool saveSpectrumFile(const Spectrum& s, const QString& path, QString* error);
