@@ -132,6 +132,7 @@ public:
     // Switches a lamp (key from capabilities().lamps) and reads all lamp states back into *state ({key: "on"|"off"}).
     virtual bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error);
     virtual void disconnect() {}
+    virtual bool lampMayBeOn() const { return false; }   // a lamp that disconnect() would have switched off
     // Handle anything the instrument sent on its own while idle (UV-2101PC frames need an ACK).
     virtual void pump() {}
 

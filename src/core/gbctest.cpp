@@ -608,6 +608,7 @@ void GbcTest::bringToRest(bool moves) {
     const auto restWhen = [&](const std::function<bool()>& done, double limitS) {
         QElapsedTimer t;
         t.start();
+        bool sent = false;   // data came in this time: they may take 150 s
         for (int rest = 0;;) {
             m_why.clear();
             const bool answered = question(3);
@@ -619,7 +620,8 @@ void GbcTest::bringToRest(bool moves) {
             const bool finished = done();
             rest = answered && m_st.idle() && finished ? rest + 1 : 0;
             if (rest >= 2) return true;
-            if (t.elapsed() > scaled(m_st.sending ? 180 : limitS)) return false;
+            sent = sent || m_st.sending || m_st.grating == 4;
+            if (t.elapsed() > scaled(sent ? 200 : limitS)) return false;
             nap(pollMs());
         }
     };
@@ -777,6 +779,9 @@ QJsonObject GbcTest::doInit(bool go) {
     if (!go)
         return {{"ok", false}, {"error", "the initialisation needs \"go\": true (about 3 min; grating, slits, filter wheel, source "
                                          "mirror and cell changer move; beams empty, compartment closed)"}};
+    m_blocked = true;   // until "status" finds it normal, also if this program is ended now
+    m_blockedWhy = "the initialisation did not finish";
+    save();
     Gbc920Driver d;
     d.setConfirmed(Confirmed());
     d.setTransport(m_io);

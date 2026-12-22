@@ -108,7 +108,7 @@ private:
     void pollStatus();
     bool dropIfLost();
     QString lostMessage() const;
-    bool m_lampLeftOn = false;       // GBC 920: the deuterium lamp was on when the connection was lost
+    std::atomic_bool m_lampLeftOn{false};       // GBC 920: the deuterium lamp was on when the connection was lost
     void finishJob(const QString& job, bool ok, const QString& error);
     void setProgress(int done, int total, const Spectrum& partial);
 

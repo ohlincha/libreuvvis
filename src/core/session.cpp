@@ -1004,7 +1004,7 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
         QString e;
         bool r = false;
         if (job != "read_at") m_atNm = NAN;   // anything else may move the monochromator
-        if (job == "connect" || job == "baseline") {
+        if (job == "connect" || job == "baseline" || (job == "autozero" && m_kind == "gbc920")) {
             QMutexLocker l(&m_mutex);
             m_readBlank.clear();
         }
@@ -1133,11 +1133,11 @@ bool Session::dropIfLost() {
     m_pollTimer->stop();
     m_io->note("the port has gone (adapter unplugged): disconnected");
     m_io->close();
+    m_lampLeftOn = m_driver && m_driver->lampMayBeOn();
     m_driver.reset();
     m_io.reset();
     {
         QMutexLocker l(&m_mutex);
-        m_lampLeftOn = m_kind == "gbc920" && m_status.extra["d2_lamp"].toBool();
         m_connected = false;
         m_status = {};
         m_transportDesc.clear();

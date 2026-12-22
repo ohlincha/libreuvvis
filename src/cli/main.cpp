@@ -16,6 +16,11 @@
 #include "core/workflow.h"
 
 #include <csignal>
+#include <QtGlobal>
+#ifndef Q_OS_WIN
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -480,7 +485,8 @@ static int emulate(const QJsonObject& a) {
 }
 
 // ---- gbc-test: the instrument test of the GBC UV/VIS 920
-// Ctrl-C or a closed terminal: a running step ends with the instrument put to rest; without one the program just ends.
+// Ctrl-C or a closed terminal: a running step ends with the instrument put to rest, and so does the wait
+// for the next command (on Windows the program just ends there).
 static volatile std::sig_atomic_t s_gbcStep = 0;
 static void gbcSignal(int sig) {
     if (s_gbcStep) {
@@ -488,6 +494,13 @@ static void gbcSignal(int sig) {
         std::signal(sig, gbcSignal);   // (Windows resets it)
         return;
     }
+#ifndef Q_OS_WIN
+    const int none = ::open("/dev/null", O_RDONLY);   // waiting for a command: the input ends, and the program with it
+    if (none >= 0 && ::dup2(none, 0) == 0) {
+        GbcTest::interrupt();
+        return;
+    }
+#endif
     std::signal(sig, SIG_DFL);
     std::raise(sig);
 }
@@ -556,6 +569,7 @@ static int gbcTest(const QStringList& words, const QJsonObject& args) {
         }
         const bool cut = GbcTest::interrupted();
         GbcTest::clearInterrupt();
+        if (cut) print(handle({{"cmd", "rest"}}));   // the lamp off; the mirror moves only with somebody's go
         const QJsonObject st = handle({{"cmd", "status"}});   // how it is left
         const QJsonObject is = st["status"].toObject();
         QJsonObject o = test.summary();

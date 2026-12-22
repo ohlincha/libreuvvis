@@ -217,6 +217,7 @@ public:
     void setBaselineData(const Spectrum& s) override { m_baseline = s; }
     bool gotoWavelength(double nm, QString* error) override;
     bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error) override;
+    bool lampMayBeOn() const override { return m_st.d2Lamp; }
     double a0() const { return m_a0; }        // NaN: not read on this connection
 
     void setConfirmed(const gbc920::Confirmed& c) { m_may = c; }   // default: labConfirmed()
@@ -245,6 +246,7 @@ private:
     // Lamp and mirror for a wavelength; the deuterium lamp stays on if the lowest wavelength to come needs it.
     bool setSource(double nm, double lowestNm, QString* error);
     bool restoreSource(QString* error);       // mirror to the tungsten lamp (if confirmed), deuterium lamp off
+    bool lampOff(QString* error);
     bool askPort(QString* error);             // accessory port -> m_port
     bool waitChanger(QString* error);
     bool measure(int frames, double* transmittance, QString* error);
@@ -275,7 +277,7 @@ private:
 // "drop_frame" (the next transfer lacks one data frame), "garbage" (some bytes that belong to no frame, now).
 // Misbehaviour of what has not been tried on the instrument: "ignore_stop", "lamp_fails" (the deuterium lamp never
 // gets ready), "changer" ("ok", "jammed": the motor never stops, "stuck": it never moves, "absent"), "single_a5" (a
-// doubled A5 is not understood), "max_speed" (above it data are missing), "no_data" (readings and scans are ignored).
+// doubled A5 is not understood), "max_speed" (above it data are missing), "no_data" (readings and scans are ignored), "mirror_stuck".
 class Gbc920Simulator : public Simulator {
 public:
     QString kind() const override { return QStringLiteral("gbc920"); }
@@ -314,7 +316,7 @@ private:
     bool m_d2 = false, m_d2Pending = false, m_mirror = false, m_double = true;
     int m_changer = 0;                        // steps from home
     QString m_changerState = QStringLiteral("ok");
-    bool m_ignoreStop = false, m_lampFails = false, m_singleA5 = false, m_noData = false;
+    bool m_ignoreStop = false, m_lampFails = false, m_singleA5 = false, m_noData = false, m_mirrorStuck = false;
     int m_maxSpeed = 0;                       // 0: none
     double m_slewStart = 0, m_slewEnd = 0, m_slitEnd = 0, m_filterEnd = 0;
     int m_from = 40200, m_pos = 40200, m_slit = 2, m_filter = 6;

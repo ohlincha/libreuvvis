@@ -557,12 +557,21 @@ QStringList Gbc920Driver::scanPlan(const ScanParams& p) const {
     if (std::isfinite(p.slitNm))
         l << hex(frame(0x06, QByteArray(1, char(std::lround(p.slitNm * 10))))) + QStringLiteral("  slit, if it changes");
     l << hex(frame(0x0A, "\x01")) + QStringLiteral("  prepare");
+    const bool lamp = p.endNm <= kLampChangeNm;
+    bool mirror = false;
+    if (lamp) l << hex(frame(0x09, "\x01")) + QStringLiteral("  deuterium lamp on (off again at the end of the connection)");
+    const auto turn = [&](bool d2) {
+        if (d2 != mirror) l << hex(frame(0x04, QByteArray(1, d2 ? 1 : 0))) + QStringLiteral("  source mirror to the %1 lamp").arg(d2 ? "deuterium" : "tungsten");
+        mirror = d2;
+    };
     for (const Part& q : parts) {
+        turn(wavelength(q.pos) <= kLampChangeNm);
         l << hex(frame(0x03, QByteArray(1, char(q.filter)))) + " " + hex(frame(0x05, u16(q.pos)))
                  + QStringLiteral("  filter %1, go to %2 nm").arg(q.filter).arg(wavelength(q.pos), 0, 'f', 2);
         l << hex(frame(0x07, u16(q.low) + u16(q.high) + u16(sp->code) + u16(q.frames)))
                  + QStringLiteral("  scan %1 points").arg(q.points);
     }
+    turn(wavelength(parts[0].pos) <= kLampChangeNm);
     l << hex(frame(0x05, u16(position(p.startNm)))) + QStringLiteral("  back to %1 nm").arg(p.startNm);
     return l;
 }
@@ -794,16 +803,17 @@ bool Gbc920Driver::waitUntil(const std::function<bool()>& done, int timeoutMs, c
 }
 
 bool Gbc920Driver::waitSettled(int pos, int slit, int filter, int timeoutMs, QString* error) {
-    int still = 0;   // idle, but not where it should be
+    int still = 0, good = 0;   // idle, but not where it should be; idle and there (one reply may be an older one)
     const auto there = [&] {
         return (pos < 0 || m_st.pos == pos) && (slit < 0 || m_st.slit == slit) && (filter < 0 || m_st.filter == filter);
     };
     const auto done = [&] {
         if (!m_st.idle()) {
-            still = 0;
+            still = good = 0;
             return false;
         }
-        return there() || ++still > 5;
+        good = there() ? good + 1 : 0;
+        return good >= 2 || (!good && ++still > 5);
     };
     // a movement that was started is waited for, also after Stop
     const std::atomic_bool* cancel = m_cancel;
@@ -868,9 +878,9 @@ bool Gbc920Driver::connectInstrument(QJsonObject* id, QString* error) {
     }
     if (!ask(error)) return false;
     const bool before = !m_st.needsInit();
-    if (before && m_st.d2Lamp && m_st.idle()) {   // left on: an interrupted initialisation, or a program that was ended
+    if (before && m_st.d2Lamp) {   // left on: an interrupted initialisation, or a program that was ended
         QString e;
-        if (!restoreSource(&e)) m_io->note("the deuterium lamp is still on: " + e);
+        if (!waitSettled(-1, -1, -1, 150000, &e) || !lampOff(&e)) m_io->note("the deuterium lamp is still on: " + e);
     }
     if (!before) {
         if (!m_allowInit) {
@@ -923,6 +933,7 @@ bool Gbc920Driver::initialise(QString* error) {
             sendGroup(Place::HaltChanger, {frame(0x14)}, nullptr);
             return false;
         }
+        if (!changerHome(m_port) && !askPort(error)) return false;   // the first answer may be from before it arrived
         if (!changerHome(m_port)) {
             if (error) *error = "The cell changer did not reach its first position. The initialisation was not started.";
             return false;
@@ -986,7 +997,7 @@ bool Gbc920Driver::ready(QString* error) {
 }
 
 bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
-    if (!m_may.uv()) return !m_st.d2Mirror || restoreSource(error);   // (ready() has refused if it cannot go back)
+    if (!m_may.uv()) return !(m_st.d2Mirror || m_st.d2Lamp) || restoreSource(error);   // (ready() has refused if it cannot go back)
     const bool mirror = nm <= kLampChangeNm, lamp = lowestNm <= kLampChangeNm;
     if (lamp && !m_st.d2Lamp) {
         connectStep("lighting the deuterium lamp");
@@ -1009,17 +1020,22 @@ bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
     return true;
 }
 
-bool Gbc920Driver::restoreSource(QString* error) {
+bool Gbc920Driver::lampOff(QString* error) {
     int rest = 0;
-    if (m_st.d2Mirror && m_may.has("mirror")
-        && (!sendGroup(Place::Mirror, {frame(0x04, QByteArray(1, 0))}, error)
-            || !waitUntil([&] { return (rest = !m_st.d2Mirror && m_st.idle() ? rest + 1 : 0) >= 2; }, 30000, "source mirror", error)))
-        return false;
-    rest = 0;
     return !m_st.d2Lamp
            || (sendGroup(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, error)
                && waitUntil([&] { return (rest = !m_st.d2Lamp && m_st.idle() ? rest + 1 : 0) >= 2; }, 30000,
                             "deuterium lamp off", error));
+}
+
+bool Gbc920Driver::restoreSource(QString* error) {
+    int rest = 0;
+    const bool back = !m_st.d2Mirror || !m_may.has("mirror")
+                      || (sendGroup(Place::Mirror, {frame(0x04, QByteArray(1, 0))}, error)
+                          && waitUntil([&] { return (rest = !m_st.d2Mirror && m_st.idle() ? rest + 1 : 0) >= 2; }, 30000,
+                                       "source mirror", error));
+    const bool off = lampOff(back ? error : nullptr);   // also if the mirror did not go back
+    return back && off;
 }
 
 void Gbc920Driver::disconnect() {

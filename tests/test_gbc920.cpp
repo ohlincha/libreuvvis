@@ -10,6 +10,8 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <chrono>
+#include <thread>
 
 using namespace uvvis;
 using namespace uvvis::gbc920;
@@ -394,7 +396,7 @@ private slots:
         QCOMPARE(Gbc920Driver().capabilities().minNm, 400.0);
         QCOMPARE(Gbc920Driver().capabilities().maxNm, 800.0);
         QCOMPARE(Gbc920Driver().capabilities().speeds, (QStringList{"48 nm/min", "15.6 nm/min"}));
-        QCOMPARE(Gbc920Driver().capabilities().steps, (QList<double>{0.052, 0.06, 0.08}));
+        QCOMPARE(Gbc920Driver().capabilities().steps, (QVector<double>{0.052, 0.06, 0.08}));
         QCOMPARE(d.capabilities().minNm, 190.0);
         QCOMPARE(d.capabilities().maxNm, 900.0);
         QCOMPARE(Confirmed({"range"}).minNm(), 400.0);   // the lamp is needed as well
@@ -567,6 +569,36 @@ private slots:
         QVERIFY(m.sent().contains(frame(0x04, QByteArray(1, 0))) && !lit(m));
     }
 
+    void lampOffWithoutTheMirror() {   // the mirror does not go back: the lamp goes out all the same
+        Rig r;
+        r.d.setConfirmed(Confirmed({"range", "filters", "lamp", "mirror"}));
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QVERIFY2(r.d.gotoWavelength(300, &r.e), qPrintable(r.e));
+        QVERIFY(r.sim->setOption("mirror_stuck", true, nullptr));
+        r.d.disconnect();
+        QCOMPARE(r.sent().last(), frame(0x09, QByteArray(1, 0)));
+        // connecting moves nothing: only the lamp
+        const int n = r.sent().size();
+        r.sim->inject(QByteArray("\x09\x01", 2));
+        QTest::qWait(100);
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QCOMPARE(r.sent().mid(n), (QVector<QByteArray>{frame(0x09, QByteArray(1, 0))}));
+        // the plan names lamp and mirror
+        const QString plan = r.d.scanPlan(params(400, 300)).join("\n");
+        QVERIFY(plan.contains("A5 20 02 09 01") && plan.contains("A5 20 02 04 01") && plan.contains("A5 20 02 04 00"));
+    }
+
+    void changerAwayAtTheStart() {   // it is brought home first, and that counts, not the answer from on the way
+        Rig r;
+        r.sim->inject(changerMove(210).mid(3));
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QTest::qWait(100);
+        r.set("cold", true);
+        r.d.setAllowInitialise(true);
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QVERIFY(r.sent().contains(frame(0x0C)));
+    }
+
     void a5BeforeItMoves() {
         Rig r;
         QVERIFY2(r.connect(), qPrintable(r.e));
@@ -645,6 +677,40 @@ private slots:
         QVERIFY(!t.confirmedKeys().contains("lamp") && !t.confirmedKeys().contains("mirror"));
         QVERIFY(t.handle({{"cmd", "step"}, {"n", 9}, {"go", true}})["passed"].toBool());
         QVERIFY(t.confirmedKeys().contains("lamp") && t.confirmedKeys().contains("mirror"));
+    }
+
+    void interruptedLongPart() {   // 150 s of data are waited for, then the lamp goes off
+        Rig r(0.02);
+        std::atomic_bool cut{false};
+        GbcTest t(r.io.get(), "x", {}, [&](const QJsonObject& o) {
+            if (o["what"].toString().startsWith("scan,")) cut = true;
+        });
+        for (int n : {0, 5}) QVERIFY(t.handle({{"cmd", "step"}, {"n", n}, {"go", true}})["passed"].toBool());
+        std::thread later([&] {
+            while (!cut) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            GbcTest::interrupt();
+        });
+        const QJsonObject o = t.handle({{"cmd", "step"}, {"n", 11}, {"go", true}});
+        later.join();
+        GbcTest::clearInterrupt();
+        QCOMPARE(o["error"].toString(), QStringLiteral("interrupted"));
+        QVERIFY(o["after"].toObject()["at_rest"].toBool() && !o["after"].toObject()["d2_lamp"].toBool());
+    }
+
+    void interruptedInit() {
+        Rig r(0.02);
+        r.set("cold", true);
+        GbcTest t(r.io.get(), "x", {}, [&](const QJsonObject& o) {
+            if (o["text"].toString() == "Initialising") GbcTest::interrupt();
+        });
+        QVERIFY(!t.handle({{"cmd", "init"}, {"go", true}})["ok"].toBool());
+        GbcTest::clearInterrupt();
+        QVERIFY(t.blocked());
+        QTest::qWait(4500);   // it goes on by itself, and the lamp stays on
+        QVERIFY(!t.handle({{"cmd", "status"}})["normal"].toBool());
+        QVERIFY(t.handle({{"cmd", "rest"}, {"go", true}})["ok"].toBool());
+        QVERIFY(t.handle({{"cmd", "status"}})["normal"].toBool());
     }
 
     void interruptedStep() {
