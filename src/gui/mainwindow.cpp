@@ -728,7 +728,7 @@ QWidget* MainWindow::buildRun() {
         const QString job = st["job"].toString();
         if (m_wf->series().running || m_wf->series().waitingToStart) run({{"cmd", "series_stop"}});
         run({{"cmd", "stop"}});
-        if (m_session.kind() == "gbc920" && (job == "scan" || job == "baseline")) {   // a part cannot be interrupted
+        if (m_session.kind() == "gbc920" && (job == "scan" || job == "baseline") && !gbc920::labConfirmed().has("stop")) {   // a part cannot be interrupted
             const ScanParams p = m_session.params();
             const gbc920::Speed* sp = gbc920::findSpeed(p.speed);
             const gbc920::Interval* iv = sp ? gbc920::findInterval(sp->code, p.stepNm) : nullptr;
@@ -2609,7 +2609,8 @@ void MainWindow::offerInitialise() {
     head->setStyleSheet("font-size: 16px; font-weight: 600;");
     auto* text = new QLabel(m_kind == "gbc920"
                                 ? "The beam must be empty and the lid closed: take out all cuvettes and close the sample "
-                                  "compartment. Don't open it, disconnect or switch off while it initialises (about 3 minutes)."
+                                  "compartment. The cell changer moves to its first position: it must be empty and free to move. "
+                                  "Don't open the compartment, disconnect or switch off while it initialises (about 3 minutes)."
                                 : "Keep the sample compartment shut, and don't disconnect or switch off while it initialises "
                                   "(about 4.5 minutes).");
     text->setWordWrap(true);
@@ -2973,6 +2974,7 @@ void MainWindow::refresh() {
     else if (warm == "warming up") state = "warming up";
     else if (warm == "not ready") state = "not ready";
     else state = "ready";
+    if (connected && kind == "gbc920" && st["status"].toObject()["extra"].toObject()["d2_lamp"].toBool()) state += " · UV lamp on";
     const bool simulated = connected && st["simulated"].toBool();
     // "simulated" is the red banner right next to the pill
     m_simBanner->setVisible(simulated);

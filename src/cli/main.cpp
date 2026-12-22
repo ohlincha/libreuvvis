@@ -15,6 +15,7 @@
 #include "core/spectrum.h"
 #include "core/workflow.h"
 
+#include <csignal>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -479,8 +480,24 @@ static int emulate(const QJsonObject& a) {
 }
 
 // ---- gbc-test: the instrument test of the GBC UV/VIS 920
+// Ctrl-C or a closed terminal: a running step ends with the instrument put to rest; without one the program just ends.
+static volatile std::sig_atomic_t s_gbcStep = 0;
+static void gbcSignal(int sig) {
+    if (s_gbcStep) {
+        GbcTest::interrupt();
+        std::signal(sig, gbcSignal);   // (Windows resets it)
+        return;
+    }
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+}
+
 static int gbcTest(const QStringList& words, const QJsonObject& args) {
     const QString port = args["port"].toString();
+    for (auto it = args.begin(); it != args.end(); ++it)   // before the port is opened: --dry-run would otherwise be ignored
+        if (!QStringList{"port", "log", "time_scale", "go", "holder"}.contains(it.key()))
+            return fail("gbc-test has no option --" + QString(it.key()).replace('_', '-')
+                        + (it.key() == "dry_run" ? " (a step without --go only tells what it would do)" : ""), 2);
     if (port.isEmpty() || port == "true") return fail("gbc-test --port /dev/ttyUSB0 (or sim:gbc920)", 2);
     QString dir = args["log"].toString();
     if (dir.isEmpty() || dir == "true") dir = QDir::homePath() + "/LibreUVVis/gbc-test";
@@ -503,12 +520,29 @@ static int gbcTest(const QStringList& words, const QJsonObject& args) {
     GbcTest test(io.get(), port, dir + "/results.json", print);
     print({{"event", "open"}, {"port", io->describe()}, {"log", file}, {"results", dir + "/results.json"},
            {"note", "nothing has been sent yet"}});
+    GbcTest::clearInterrupt();
+    s_gbcStep = 0;
+    for (int s : {SIGINT, SIGTERM
+#ifndef Q_OS_WIN
+                  , SIGHUP
+#endif
+                  })
+        std::signal(s, gbcSignal);
+#ifndef Q_OS_WIN
+    std::signal(SIGPIPE, SIG_IGN);   // nobody reads any more: the step still ends properly
+#endif
+    const auto handle = [&](const QJsonObject& req) {
+        s_gbcStep = 1;
+        const QJsonObject r = test.handle(req);
+        s_gbcStep = 0;
+        return r;
+    };
     bool ok = true;
     if (!words.isEmpty()) {   // one command, then the end
         QJsonObject req = GbcTest::parseLine(words.join(' '));
         for (const char* k : {"go", "holder"})
             if (args.contains(k)) req[k] = args[k];
-        const QJsonObject r = test.handle(req);
+        const QJsonObject r = handle(req);
         print(r);
         ok = r["ok"].toBool();
     } else {
@@ -517,11 +551,15 @@ static int gbcTest(const QStringList& words, const QJsonObject& args) {
             if (line.trimmed().isEmpty()) continue;
             const QJsonObject req = GbcTest::parseLine(line);
             if (req["cmd"].toString() == "quit") break;
-            print(test.handle(req));
+            print(handle(req));
+            if (GbcTest::interrupted()) break;
         }
-        const QJsonObject st = test.handle({{"cmd", "status"}});   // how it is left
+        const bool cut = GbcTest::interrupted();
+        GbcTest::clearInterrupt();
+        const QJsonObject st = handle({{"cmd", "status"}});   // how it is left
+        const QJsonObject is = st["status"].toObject();
         QJsonObject o = test.summary();
-        o["ok"] = ok = st["normal"].toBool();
+        o["ok"] = ok = !cut && st["normal"].toBool() && !is["d2_lamp"].toBool() && !is["d2_mirror"].toBool();
         o["cmd"] = "quit";
         o["left_as"] = st;
         o["settings_file"] = WorkflowSettings::defaultFile();

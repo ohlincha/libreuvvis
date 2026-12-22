@@ -1,6 +1,7 @@
 // GBC UV/VIS 920: framing, allow-list, scan parts, and the driver against the simulator.
 #include "core/gbc920.h"
 #include "core/gbctest.h"
+#include "core/recording.h"
 #include "core/session.h"
 #include "core/trafficlog.h"
 #include "core/workflow.h"
@@ -141,7 +142,7 @@ private slots:
         // every part of any allowed scan passes the allow-list, covers all points once
         for (const Interval& iv : intervals()) {
             const bool recorded = iv.speed == 0x30 || iv.speed == 0x10;
-            const Confirmed may(recorded ? QStringList() : QStringList{"speeds"});
+            const Confirmed may(recorded ? QStringList{"a5"} : QStringList{"a5", "speeds"});
             QCOMPARE(checkGroup(Place::Scan, {frame(0x07, u16(20199) + u16(21203) + u16(iv.speed) + u16(iv.frames * int(20 / iv.nm)))}, nullptr), recorded);
             for (double start = 800; start > 402; start -= 7.13)
                 for (double end : {400.0, 549.99, 550.0, 700.0, start - 1}) {
@@ -152,7 +153,7 @@ private slots:
                         points += q.points;
                         QString why;
                         QVERIFY2(checkGroup(Place::Scan, {frame(0x07, u16(q.low) + u16(q.high) + u16(iv.speed) + u16(q.frames))}, &why, may), qPrintable(why));
-                        QVERIFY2(checkGroup(Place::MovePart, {frame(0x03, QByteArray(1, char(q.filter))), frame(0x05, u16(q.pos))}, &why), qPrintable(why));
+                        QVERIFY2(checkGroup(Place::MovePart, {frame(0x03, QByteArray(1, char(q.filter))), frame(0x05, u16(q.pos))}, &why, may), qPrintable(why));
                     }
                     QCOMPARE(points, scanPoints(start, end, iv));
                 }
@@ -161,13 +162,13 @@ private slots:
 
     void allowlist() {
         Gbc920Driver d;
-        for (const char* ok : {"a5200101", "a520020a01", "a52002a5" /* cut */ })
+        for (const char* ok : {"a5200101", "a520020a01", "a520020900", "a5200114", "a52002a5" /* cut */ })
             QCOMPARE(d.checkCommand(h(ok), nullptr), QByteArray(ok) != "a52002a5");
         for (const char* ok : {"a5200102a52003058089", "a5200102a520020305a52003058089", "a520020602", "a520020614",
                                "a52003085000", "a5200308a000", "a52003081000", "a5200907e14fde503000fe01",
                                "a520010ca520010ca520021141"})
             QVERIFY2(d.checkCommand(h(ok), nullptr), ok);
-        for (const char* no : {"", "a5200102", "a520010c", "a5200114", "a520010d", "a520010e", "a5300105", "a520020900",
+        for (const char* no : {"", "a5200102", "a520010c", "a520010d", "a520010e", "a5300105", "a5200305a5a562" /* 501.06 nm */,
                                "a520020600", "a520020615", "a520020304", "a5200305204e" /* 396 nm */, "a5200305099d",
                                "a520020304a52003058089" /* wrong filter */, "a5200308ffff", "a5200907e14fde502000fe01",
                                "a5200907e04ede503000fe01", "a5200907e14fde503000ff01", "a5200101a5200101", "a5200a01",
@@ -376,6 +377,7 @@ private slots:
         };
         QVERIFY(refused("a5200102", {"stop"}));
         QVERIFY(refused("a520020901", {"lamp"}));
+        QVERIFY(refused("a5200305a5a562", {"a5"}));
         QVERIFY(refused("a520020401", {"mirror"}));
         QVERIFY(refused("a52006130041010002", {"cells"}));
         QVERIFY(refused("a520051201d20001", {"cells"}));
@@ -519,7 +521,173 @@ private slots:
         QCOMPARE(r.e, QStringLiteral("No cell changer is fitted."));
     }
 
+    void changerTooEarly() {   // the start-up drives the accessory only if it is the recorded one, and waits for it
+        for (const char* state : {"absent", "jammed"}) {
+            Rig r;
+            r.set("cold", true);
+            QVERIFY(r.sim->setOption("changer", state, nullptr));
+            if (state == QByteArray("jammed")) r.sim->inject(changerMove(210).mid(3));
+            r.d.setAllowInitialise(true);
+            QVERIFY(!r.connect());
+            QVERIFY2(!r.sent().contains(frame(0x0C)), state);
+            if (state == QByteArray("absent")) QCOMPARE(r.sent(), (QVector<QByteArray>{frame(0x11, "\x41")}));
+        }
+    }
+
+    void lampLeftOn() {
+        const auto lit = [](Rig& r) {
+            InstrumentStatus st;
+            return r.d.status(&st, &r.e) && (st.extra["d2_lamp"].toBool() || st.extra["d2_mirror"].toBool());
+        };
+        // at the end of the connection, also while the program is being closed
+        Rig r;
+        r.d.setConfirmed(Confirmed({"range", "filters", "lamp", "mirror"}));
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QVERIFY2(r.d.gotoWavelength(300, &r.e), qPrintable(r.e));
+        QVERIFY(lit(r));
+        r.cancel = true;
+        r.d.disconnect();
+        QVERIFY(!lit(r));
+        // by the next connection, if the program was ended before
+        Rig q;
+        QVERIFY2(q.connect(), qPrintable(q.e));
+        q.sim->inject(QByteArray("\x09\x01", 2));
+        QTest::qWait(100);
+        QVERIFY2(q.connect(), qPrintable(q.e));
+        QCOMPARE(q.sent(), (QVector<QByteArray>{frame(0x09, QByteArray(1, 0))}));
+        QVERIFY(!lit(q));
+        // the mirror goes back also if the ultraviolet as a whole is not confirmed
+        Rig m;
+        m.d.setConfirmed(Confirmed({"mirror"}));
+        QVERIFY2(m.connect(), qPrintable(m.e));
+        m.sim->inject(QByteArray("\x04\x01", 2));
+        QTest::qWait(100);
+        QVERIFY2(m.connect(), qPrintable(m.e));
+        QVERIFY2(m.d.gotoWavelength(500, &m.e), qPrintable(m.e));
+        QVERIFY(m.sent().contains(frame(0x04, QByteArray(1, 0))) && !lit(m));
+    }
+
+    void a5BeforeItMoves() {
+        Rig r;
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QVERIFY(!r.d.gotoWavelength(501.06, &r.e));
+        QVERIFY(!r.scan(params(501.06, 490), nullptr));
+        QVERIFY2(r.e.contains("not yet tried"), qPrintable(r.e));
+        QVERIFY(r.sent().isEmpty());
+        r.d.setConfirmed(Confirmed({"a5"}));
+        QVERIFY2(r.d.gotoWavelength(501.06, &r.e), qPrintable(r.e));
+        QString why;   // the usual ranges are not concerned
+        for (const auto& sp : {qMakePair("48 nm/min", 0.06), qMakePair("48 nm/min", 0.08), qMakePair("15.6 nm/min", 0.052)})
+            for (const auto& range : {qMakePair(800, 400), qMakePair(700, 400), qMakePair(600, 400), qMakePair(800, 500)})
+                if (!Gbc920Driver().validate(params(range.first, range.second, sp.first, sp.second), &why))
+                    qWarning("%d-%d nm, %s, %g: %s", range.first, range.second, sp.first, sp.second, qPrintable(why));
+    }
+
+    void doorForAMoment() {   // open and closed again within one read
+        Rig r;
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        Spectrum s;
+        bool once = false;
+        QVERIFY(!r.scan(params(600, 560), &s, [&](int, int, const Spectrum&) {
+            if (once) return;
+            once = true;
+            QByteArray open(26, 0), shut(26, 0);
+            for (QByteArray* f : {&open, &shut}) {
+                (*f)[0] = 25;
+                (*f)[1] = 'S';
+                (*f)[11] = 1;
+            }
+            open[10] = 1;
+            r.sim->reply(open + shut);
+        }));
+        QVERIFY2(r.e.contains("was open"), qPrintable(r.e));
+        QVERIFY(s.isEmpty());
+    }
+
+    void recordingAfterAStop() {   // the data of the next scan do not complete the one before
+        const QByteArray ask = frame(0x07, h("7062885830000600")), at = frame(0x05, u16(position(500)));
+        QByteArray data;
+        for (int i = 0; i < 6; ++i) data += h("054310271027");
+        QByteArray rest(26, 0);
+        rest[0] = 25;
+        rest[1] = 'S';
+        for (bool stop : {true, false}) {
+            QVector<RecordedChunk> c;
+            const auto add = [&](bool pc, const QByteArray& b) { RecordedChunk k; k.fromPc = pc; k.bytes = b; c.append(k); };
+            add(true, at + ask);
+            add(false, data.left(18));
+            if (stop) add(true, frame(0x02));
+            else add(false, rest + rest);
+            add(true, ask);
+            add(false, data);
+            QVector<Spectrum> v;
+            const QJsonObject o = analyzeRecording("gbc920", c, &v);
+            QCOMPARE(v.size(), 1);
+            QCOMPARE(o["unfinished_transfers"].toInt(), 1);
+        }
+    }
+
     // ---- the instrument test
+
+    void stopNeedsData() {   // no data at all is no proof of the stop
+        Rig r(0.02);
+        GbcTest t(r.io.get(), "x", {}, {});
+        QVERIFY(t.handle({{"cmd", "step"}, {"n", 0}})["passed"].toBool());
+        QVERIFY(r.sim->setOption("no_data", true, nullptr));
+        QVERIFY(!t.handle({{"cmd", "step"}, {"n", 1}})["passed"].toBool());
+        QVERIFY(!r.sent().contains(frame(0x02)));
+    }
+
+    void wayBackShown() {   // step 9 with nothing to switch back confirms nothing
+        Rig r(0.02);
+        GbcTest t(r.io.get(), "x", {}, {});
+        for (int n : {0, 9, 5, 6}) QVERIFY(t.handle({{"cmd", "step"}, {"n", n}, {"go", true}})["passed"].toBool());
+        QVERIFY(!t.confirmedKeys().contains("lamp") && !t.confirmedKeys().contains("mirror"));
+        QVERIFY(t.handle({{"cmd", "step"}, {"n", 9}, {"go", true}})["passed"].toBool());
+        QVERIFY(t.confirmedKeys().contains("lamp") && t.confirmedKeys().contains("mirror"));
+    }
+
+    void interruptedStep() {
+        Rig r(0.02);
+        QTemporaryDir dir;
+        const QString file = dir.path() + "/r.json";
+        bool cut = false;
+        GbcTest t(r.io.get(), "x", file, [&](const QJsonObject& o) {
+            if (cut && o["what"].toString().startsWith("go to 300")) GbcTest::interrupt();
+        });
+        const auto go = [&](int n) { return t.handle({{"cmd", "step"}, {"n", n}, {"go", true}}); };
+        QVERIFY(go(0)["passed"].toBool() && go(5)["passed"].toBool());
+        cut = true;
+        const QJsonObject o = go(6);
+        GbcTest::clearInterrupt();
+        QVERIFY(!o["passed"].toBool());
+        QCOMPARE(o["error"].toString(), QStringLiteral("interrupted"));
+        const QJsonObject after = o["after"].toObject();   // mirror and lamp are back, although step 6 has not passed
+        QVERIFY(after["at_rest"].toBool() && !after["d2_lamp"].toBool() && !after["d2_mirror"].toBool());
+        // a program ended in the middle of a step: the next one knows it, and keeps to it while the lamp is on
+        QVERIFY(t.handle({{"cmd", "status"}})["normal"].toBool());
+        bool checked = false;
+        GbcTest dies(r.io.get(), "x", file, [&](const QJsonObject& e) {
+            if (e["event"] != "send" || checked) return;
+            checked = true;
+            QVERIFY(GbcTest(r.io.get(), "x", file, {}).blocked());
+        });
+        QVERIFY(dies.handle({{"cmd", "step"}, {"n", 5}, {"go", true}})["passed"].toBool() && checked);
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::ReadWrite));
+        QJsonObject kept = QJsonDocument::fromJson(f.readAll()).object();
+        kept["blocked"] = true;
+        f.resize(0);
+        f.seek(0);
+        f.write(QJsonDocument(kept).toJson());
+        f.close();
+        GbcTest next(r.io.get(), "x", file, {});
+        QVERIFY(!next.handle({{"cmd", "status"}})["normal"].toBool());
+        QVERIFY(next.blocked());
+        QVERIFY(next.handle({{"cmd", "rest"}, {"go", true}})["ok"].toBool());
+        QVERIFY(next.handle({{"cmd", "status"}})["normal"].toBool());
+        QVERIFY(!next.blocked());
+    }
 
     void testLines() {
         QCOMPARE(GbcTest::parseLine("step 4 go"), (QJsonObject{{"cmd", "step"}, {"n", 4}, {"go", true}}));
@@ -558,7 +726,7 @@ private slots:
             QCOMPARE(o["n"].toInt(), n);
         }
         QVERIFY(t.handle({{"cmd", "next"}})["done"].toBool());
-        QCOMPARE(t.settingsLine(), QStringLiteral("confirmed=stop, filters, lamp, mirror, range, long_parts, cells, speeds"));
+        QCOMPARE(t.settingsLine(), QStringLiteral("confirmed=a5, stop, filters, lamp, mirror, range, long_parts, cells, speeds"));
         const QJsonObject st = t.handle({{"cmd", "status"}});
         QVERIFY(st["normal"].toBool());
         QCOMPARE(st["status"].toObject()["nm"].toDouble(), 500.0);
@@ -646,6 +814,8 @@ private slots:
                 if (!x.isEmpty()) l << QJsonDocument::fromJson(x).object();
             return l;
         };
+        QVERIFY(call({"step", "0", "--dry-run"}).isEmpty() || !QDir(dir.path()).exists("results.json"));
+        QVERIFY(QDir(dir.path()).isEmpty());   // refused before anything was opened
         QVERIFY(call({"step", "0"}).last()["passed"].toBool());
         QVERIFY(!call({"step", "4"}).last()["ok"].toBool());
         QVERIFY(call({"step", "4", "--go"}).last()["passed"].toBool());   // step 0 is remembered
@@ -687,7 +857,18 @@ private slots:
         QCOMPARE(run({{"cmd", "scan"}}), QString());
         QCOMPARE(s.spectrum().meta["zero"].toString(), QStringLiteral("baseline"));
         QVERIFY(std::abs(s.spectrum().y[167] - 0.82) < 0.01);
+        // the blank skipped: the older baseline is not used either, and is still there for the next one
+        QCOMPARE(run({{"cmd", "scan"}, {"no_baseline", true}}), QString());
+        QVERIFY(s.spectrum().meta["zero"].toString() != "baseline");
+        QCOMPARE(s.background().size(), 335);
+        QCOMPARE(run({{"cmd", "scan"}}), QString());
+        QCOMPARE(s.spectrum().meta["zero"].toString(), QStringLiteral("baseline"));
+        // a reading that failed on the way: the wavelength is set again, not taken as still valid
         QCOMPARE(run({{"cmd", "read_at"}, {"nm", 520}}), QString());
+        s.handle({{"cmd", "sim"}, {"key", "drop_frame"}, {"value", true}});
+        QVERIFY(!run({{"cmd", "read_at"}, {"nm", 515}}).isEmpty());
+        QCOMPARE(run({{"cmd", "read_at"}, {"nm", 520}}), QString());
+        QCOMPARE(s.state()["status"].toObject()["wavelength_nm"].toDouble(), 520.0);
         QVERIFY(std::abs(s.state()["readings"].toArray().last().toObject()["A"].toDouble() - 0.82) < 0.01);
     }
 };

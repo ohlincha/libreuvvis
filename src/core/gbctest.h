@@ -8,6 +8,7 @@
 // - The results are kept in a file, so that each step can also be a call of its own.
 #include "core/gbc920.h"
 
+#include <atomic>
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QMap>
@@ -30,6 +31,10 @@ public:
     QString settingsLine() const;
     QJsonObject summary() const;
     bool blocked() const { return m_blocked; }
+    // From a signal handler (Ctrl-C, the terminal closed): the running step ends and the instrument is put to rest.
+    static void interrupt() { s_interrupted = true; }
+    static bool interrupted() { return s_interrupted; }
+    static void clearInterrupt() { s_interrupted = false; }
 
 private:
     struct Step {
@@ -80,7 +85,7 @@ private:
     bool run(int n, const QJsonObject& request);
     bool speedSteps();
     bool line(double from, double to, double expected, const char* key);
-    void bringToRest();
+    void bringToRest(bool moves);          // moves: the mirror may go back too
     QJsonObject doStep(int n, const QJsonObject& request);
     QJsonObject doStatus();
     QJsonObject doInit(bool go);
@@ -106,7 +111,11 @@ private:
     QElapsedTimer m_clock;
     QString m_why;                         // why the step failed
     QJsonObject m_found;
-    bool m_lampAsked = false, m_changerAsked = false, m_noAnswer = false;
+    static std::atomic_bool s_interrupted;
+    bool m_lampAsked = false, m_noAnswer = false;
+    bool m_lost = false;                   // the port is gone
+    bool m_resting = false;                // in bringToRest: not to be interrupted
+    bool m_changerAsked = false;           // kept: moved since the last step 14
     // kept
     QMap<int, QString> m_results;          // "passed", "failed"
     QMap<int, QString> m_reasons;
@@ -114,6 +123,8 @@ private:
     QString m_blockedWhy;
     int m_topSpeed = 0;
     double m_counts500 = NAN;
+    bool m_changerMoving = false;          // a movement was started and not seen to end
+    bool m_wentBack = false;               // step 9 has switched lamp and mirror back, not only found them so
 };
 
 }  // namespace uvvis

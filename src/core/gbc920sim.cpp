@@ -30,6 +30,7 @@ bool Gbc920Simulator::setOption(const QString& key, const QJsonValue& value, QSt
     else if (key == "ignore_stop") m_ignoreStop = on;
     else if (key == "lamp_fails") m_lampFails = on;
     else if (key == "single_a5") m_parser.setDoubled(!(m_singleA5 = on));
+    else if (key == "no_data") m_noData = on;
     else if (key == "max_speed") m_maxSpeed = value.toInt();
     else if (key == "changer") {
         const QString s = value.toString();
@@ -41,7 +42,7 @@ bool Gbc920Simulator::setOption(const QString& key, const QJsonValue& value, QSt
     } else if (key == "garbage") {
         if (on) sendAt(QByteArray("\x81\x19\x07", 3), now());
     } else if (!Simulator::setOption(key, value, error)) {
-        if (error && error->endsWith(")")) error->insert(error->size() - 1, ", cold, door_open, off, drop_frame, garbage, ignore_stop, lamp_fails, changer, single_a5, max_speed");
+        if (error && error->endsWith(")")) error->insert(error->size() - 1, ", cold, door_open, off, drop_frame, garbage, ignore_stop, lamp_fails, changer, single_a5, max_speed, no_data");
         return false;
     }
     return true;
@@ -56,6 +57,7 @@ QJsonValue Gbc920Simulator::option(const QString& key) const {
     if (key == "lamp_fails") return m_lampFails;
     if (key == "changer") return m_changerState;
     if (key == "single_a5") return m_singleA5;
+    if (key == "no_data") return m_noData;
     if (key == "max_speed") return m_maxSpeed;
     return Simulator::option(key);
 }
@@ -132,6 +134,7 @@ QByteArray Gbc920Simulator::dataFrame(double nm) {
 void Gbc920Simulator::start(const QByteArray& body, double t) {
     const auto word = [&body](int i) { return quint8(body[i]) | (quint8(body[i + 1]) << 8); };
     const int cmd = quint8(body[0]), n = body.size();
+    if (m_noData && (cmd == 0x07 || cmd == 0x08)) return;
     if (cmd == 0x05 && n == 3) {
         m_from = posAt(t);
         m_pos = word(1);

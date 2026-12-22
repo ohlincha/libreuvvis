@@ -13,6 +13,8 @@ namespace uvvis {
 
 using namespace gbc920;
 
+std::atomic_bool GbcTest::s_interrupted{false};
+
 static QString hex(const QByteArray& b) { return QString::fromLatin1(b.toHex(' ')).toUpper(); }
 static double round2(double v) { return std::round(v * 100) / 100; }
 static const QByteArray kHome = QByteArray("\x00\x41\x01\x00\x02", 5);
@@ -27,7 +29,7 @@ const QVector<GbcTest::Step>& GbcTest::steps() {
         {1, "Stop a reading", {"08, 800 data (10 s)", "02 after 2 s"},
          "the data end early and the instrument is at rest within two status replies",
          "the data run on to 800: 02 does not stop, and a scan can only be left to end", "", 10, false, {0}},
-        {2, "Stop a scan", {"05 to 520 nm", "07, 520 to 500 nm at 48 nm/min", "02 after 5 s", "05 to 500 nm"},
+        {2, "Stop a scan", {"05 to 520 nm", "07, 520 to 500 nm at 48 nm/min", "02 after 5 s, once data come", "05 to 500 nm"},
          "the grating stops, then goes to 500 nm",
          "if the grating is heard to go on past the end of the scan: switch the instrument off", "grating", 20, true, {0, 1}},
         {3, "Go to 501.06 nm (a byte A5 in the command)", {"05 A5 A5 62"}, "the instrument reports 501.06 nm",
@@ -48,7 +50,7 @@ const QVector<GbcTest::Step>& GbcTest::steps() {
         {9, "Back to the tungsten lamp, 900 nm, 500 nm", {"04 00", "09 00", "05 to 900 nm with filter 6", "05 to 500 nm with filter 4"},
          "mirror back, lamp off, counts at 500 nm as before", "the mirror or the lamp does not go back",
          "source mirror, grating, filter wheel", 30, true, {0}},
-        {10, "Scan speeds", {"07, 520 to 500 nm at 100, 200, 500, 1000, then 10"},
+        {10, "Scan speeds", {"07, 520 to 500 nm at 10, 100, 200, 500, 1000"},
          "all data at each speed, 80 per second, and the grating at rest near 500 nm",
          "data are missing: that speed is too high, and no faster one is tried", "grating", 200, true, {0}},
         {11, "One long part", {"07, 530 to 410 nm at 48 nm/min, 12000 data"}, "all 12000 data come",
@@ -110,6 +112,8 @@ void GbcTest::load() {
     m_topSpeed = o["top_speed"].toInt();
     m_counts500 = o["counts_500"].toDouble(NAN);
     m_changerAsked = o["changer_used"].toBool();
+    m_changerMoving = o["changer_moving"].toBool();
+    m_wentBack = o["lamp_went_back"].toBool();
 }
 
 void GbcTest::save() const {
@@ -118,7 +122,8 @@ void GbcTest::save() const {
     for (auto it = m_results.begin(); it != m_results.end(); ++it) r[QString::number(it.key())] = it.value();
     for (auto it = m_reasons.begin(); it != m_reasons.end(); ++it) w[QString::number(it.key())] = it.value();
     QJsonObject o{{"port", m_port}, {"results", r}, {"reasons", w}, {"blocked", m_blocked}, {"blocked_why", m_blockedWhy},
-                  {"top_speed", m_topSpeed}, {"changer_used", m_changerAsked}, {"settings_line", settingsLine()}};
+                  {"top_speed", m_topSpeed}, {"changer_used", m_changerAsked}, {"changer_moving", m_changerMoving},
+                  {"lamp_went_back", m_wentBack}, {"settings_line", settingsLine()}};
     if (std::isfinite(m_counts500)) o["counts_500"] = m_counts500;
     QSaveFile f(m_file);
     if (f.open(QIODevice::WriteOnly)) {
@@ -133,7 +138,7 @@ QStringList GbcTest::confirmedKeys() const {
     QStringList l;
     for (const auto& p : proofs()) {
         bool all = true;
-        for (int n : p.second) all = all && passed(n);
+        for (int n : p.second) all = all && passed(n) && (n != 9 || m_wentBack);
         if (all) l << QLatin1String(p.first);
     }
     if (m_topSpeed >= 1000) l << "speeds";
@@ -142,8 +147,7 @@ QStringList GbcTest::confirmedKeys() const {
 }
 
 QString GbcTest::settingsLine() const {
-    QStringList l = confirmedKeys();
-    l.removeAll("a5");   // in use already
+    const QStringList l = confirmedKeys();
     return l.isEmpty() ? QString() : "confirmed=" + l.join(", ");
 }
 
@@ -212,8 +216,10 @@ bool GbcTest::send(Place place, const QVector<QByteArray>& g, const QString& wha
         m_io->note("refused, not sent: " + hex(b) + " (" + why + ")");
         return fail("command refused: " + why);
     }
+    if (s_interrupted && !m_resting) return fail("interrupted");   // (every wait asks for the status, so it ends here)
     if (!what.isEmpty()) m_io->note(what);
-    return m_io->send(b) || fail("the connection was lost");
+    m_lost = !m_io->send(b);
+    return !m_lost || fail("the connection was lost");
 }
 
 bool GbcTest::question(int tries) {
@@ -253,9 +259,10 @@ bool GbcTest::ask(int tries) {
 bool GbcTest::waitFor(const std::function<bool()>& done, double limitS, const QString& what, bool giveUpEarly) {
     QElapsedTimer t;
     t.start();
-    for (int still = 0;;) {
+    for (int still = 0, good = 0;;) {
         if (!ask()) return false;
-        if (done() && m_st.idle()) return true;
+        good = done() && m_st.idle() ? good + 1 : 0;
+        if (good >= 2) return true;   // one reply may be older than the movement
         still = m_st.idle() ? still + 1 : 0;
         if (giveUpEarly && still > 8) return fail(what + ": the instrument is at rest, but this did not happen");
         if (t.elapsed() > scaled(limitS)) return fail(QStringLiteral("%1: not finished after %2 s").arg(what).arg(limitS));
@@ -264,8 +271,7 @@ bool GbcTest::waitFor(const std::function<bool()>& done, double limitS, const QS
 }
 
 bool GbcTest::settle(double limitS) {
-    int rest = 0;
-    return waitFor([&] { return (rest = m_st.idle() ? rest + 1 : 0) >= 2; }, limitS, "coming to rest");
+    return waitFor([] { return true; }, limitS, "coming to rest");
 }
 
 bool GbcTest::port() {
@@ -337,7 +343,7 @@ bool GbcTest::transfer(Place place, const QByteArray& command, int n, double sto
     while (halted || m_data.size() < n) {
         receive(std::max(1, std::min(50, pollMs() / 4)));
         if (m_parser.skipped() != junk) return fail("bytes came that belong to no known reply");
-        if (stopAfterS > 0 && !halted && t.elapsed() >= stopAfterS * 1000 * k) {
+        if (stopAfterS > 0 && !halted && m_data.size() >= 16 && t.elapsed() >= stopAfterS * 1000 * k) {   // data are coming
             before = m_data.size();
             if (!send(Place::Stop, {frame(0x02)}, "stop", "the data end, and the instrument comes to rest",
                       place == Place::Read ? QString() : "grating, until it stops"))
@@ -369,6 +375,7 @@ bool GbcTest::transfer(Place place, const QByteArray& command, int n, double sto
         }
         if (t.elapsed() > limit) break;
     }
+    if (stopAfterS > 0 && !halted) return fail(QStringLiteral("only %1 data came: there was nothing to stop").arg(m_data.size()));
     if (halted) r->stopS = stopped.elapsed() / 1000.0 / k;
     if (!settle(30)) return false;
     nap(int(1000 * k));   // nothing may follow
@@ -398,11 +405,14 @@ bool GbcTest::scan(double from, double to, const Interval& iv, int maxFrames, do
 }
 
 bool GbcTest::changer(const QByteArray& command, const QString& what, bool homeAfter) {
-    m_changerAsked = true;
+    m_changerAsked = m_changerMoving = true;
+    save();   // known also if this program is ended now
     if (!send(command[3] == 0x13 ? Place::ChangerHome : Place::ChangerMove, {command}, what, "the changer moves and stops",
               "cell changer"))
         return false;
-    if (!waitFor([] { return true; }, 30, "cell changer") || !settle(30) || !port()) return false;
+    if (!waitFor([] { return true; }, 30, "cell changer")) return false;
+    m_changerMoving = false;
+    if (!port()) return false;
     if (changerHome(m_portValue) == homeAfter) return true;
     return fail(homeAfter ? "the changer is not at its first position" : "the changer has not left its first position");
 }
@@ -438,7 +448,7 @@ bool GbcTest::speedSteps() {
     m_topSpeed = 0;
     int good = 0;
     QJsonObject l;
-    for (int code : {100, 200, 500, 1000, 10}) {
+    for (int code : {10, 100, 200, 500, 1000}) {   // the slowest first: a confirmed speed covers all below it
         const Interval* iv = findInterval(code, NAN);
         Transfer t;
         bool ok = scan(520, 500, *iv, kMaxFrames, -1, &t);
@@ -451,10 +461,10 @@ bool GbcTest::speedSteps() {
             ok = fail(QStringLiteral("speed %1: the data took %2 s instead of %3 s").arg(code).arg(t.seconds, 0, 'f', 1).arg(want, 0, 'f', 1));
         if (ok && std::abs(end - 500) > 5) ok = fail(QStringLiteral("speed %1: the grating stopped at %2 nm").arg(code).arg(end));
         if (!ok) {
-            if (code != 10) m_topSpeed = good;   // the slower ones worked
+            m_topSpeed = good;   // the slower ones worked
             return false;
         }
-        if (code != 10) good = code;
+        good = code;
     }
     m_topSpeed = good;
     return true;
@@ -521,9 +531,9 @@ bool GbcTest::run(int n, const QJsonObject& request) {
         return true;
     }
     case 5:
-        return lamp(true);
+        return (!m_st.d2Lamp || lamp(false)) && lamp(true);   // from off to on, else it shows nothing
     case 6:
-        if (!lamp(true) || !mirror(true) || !goTo(300, 3) || !read(&a)) return false;
+        if ((m_st.d2Mirror && !mirror(false)) || !lamp(true) || !mirror(true) || !goTo(300, 3) || !read(&a)) return false;
         m_found = {{"nm", 300}, {"counts", light(a.sample, a.reference)}, {"voltage", m_st.gain}};
         return a.reference - kDark > 50 || fail("no light from the deuterium lamp at 300 nm");
     case 7:
@@ -540,7 +550,8 @@ bool GbcTest::run(int n, const QJsonObject& request) {
             if (nm == 250 && x.reference - kDark < 50) return fail("no light at 250 nm");
         }
         return true;
-    case 9:
+    case 9: {
+        const bool wasInUse = m_st.d2Lamp && m_st.d2Mirror;
         if (!mirror(false) || !lamp(false) || !goTo(900, 6) || !read(&a) || !goTo(500, 4) || !read(&b)) return false;
         m_found = {{"900_nm", light(a.sample, a.reference)}, {"500_nm", light(b.sample, b.reference)}};
         if (std::isfinite(m_counts500)) {
@@ -548,7 +559,11 @@ bool GbcTest::run(int n, const QJsonObject& request) {
             if (std::abs(b.reference - m_counts500) > 0.1 * std::max(100.0, m_counts500 - kDark))
                 return fail("the counts at 500 nm are not as before");
         }
-        return b.reference - kDark > 50 || fail("no light at 500 nm");
+        if (b.reference - kDark <= 50) return fail("no light at 500 nm");
+        if (wasInUse) m_wentBack = true;
+        else m_found["note"] = "lamp and mirror were not both in use: the way back was not shown; repeat after step 6";
+        return true;
+    }
     case 10:
         return speedSteps();
     case 11:
@@ -578,58 +593,66 @@ bool GbcTest::run(int n, const QJsonObject& request) {
     return fail("no such step");
 }
 
-// After something unexpected: only what is recorded or has worked before in this test. The grating is left where it is.
-void GbcTest::bringToRest() {
+// After something unexpected. The grating is left where it is. The mirror goes back only where movements were agreed to
+// (moves), and only with the instrument at rest: if it is at the deuterium lamp, the command for it has worked.
+void GbcTest::bringToRest(bool moves) {
     const QString why = m_why;
-    const bool halt = m_changerAsked && m_st.motor1;
-    const auto off = [&] {
-        say({{"event", "attention"}, {"text", "The instrument does not come to rest. Switch it off, wait 10 s, switch it on, and "
-                                              "initialise it (init) before anything else."}});
-    };
+    m_resting = true;
+    const auto attention = [&](const QString& t) { say({{"event", "attention"}, {"text", t}}); };
     say({{"event", "to_rest"}, {"why", why}});
     m_io->note("step ended: " + why);
-    if (halt) send(Place::HaltChanger, {frame(0x14)}, "halt the cell changer", "it stops");
-    if (m_noAnswer && !question(3)) {
-        off();
-        m_why = why;
-        return;
+    if (m_changerMoving) {   // also if no status has shown the motor yet
+        if (send(Place::HaltChanger, {frame(0x14)}, "halt the cell changer", "it stops")) m_changerMoving = false;
     }
-    // a transfer that runs on is ended if the stop is known to work, else waited for (at most 150 s and a little)
-    QElapsedTimer t;
-    t.start();
-    bool stopped = false, answered = true;
-    for (int rest = 0; rest < 2;) {
-        m_why.clear();
-        if (!question(3) && m_noAnswer) {
-            answered = false;
-            break;
+    // two status replies in a row at rest, and done(); a question that failed counts for nothing
+    const auto restWhen = [&](const std::function<bool()>& done, double limitS) {
+        QElapsedTimer t;
+        t.start();
+        for (int rest = 0;;) {
+            m_why.clear();
+            const bool answered = question(3);
+            if (!answered && (m_noAnswer || m_lost)) return false;
+            if (answered && m_lampAsked && !m_st.d2Lamp && m_st.source) {   // it does not light: this keeps the instrument busy
+                m_lampAsked = false;
+                send(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, "deuterium lamp off", "the instrument reports it");
+            }
+            const bool finished = done();
+            rest = answered && m_st.idle() && finished ? rest + 1 : 0;
+            if (rest >= 2) return true;
+            if (t.elapsed() > scaled(m_st.sending ? 180 : limitS)) return false;
+            nap(pollMs());
         }
+    };
+    // a transfer that runs on is ended if the stop is known to work, else waited for (at most 150 s and a little)
+    bool stopped = false;
+    const bool safe = restWhen([&] {
         if (m_st.sending && passed(1) && passed(2) && !stopped) {
             stopped = true;
             send(Place::Stop, {frame(0x02)}, "stop", "the data end");
         }
-        rest = m_st.idle() ? rest + 1 : 0;
-        if (t.elapsed() > scaled(m_st.sending ? 180 : 60)) break;
-        nap(pollMs());
+        return true;
+    }, 60);
+    if (!safe) {
+        attention(m_lost ? "The connection was lost, so the state of the instrument is not known: look and listen. Put the cable "
+                           "right and ask for \"status\". If something still moves, or no status comes, switch the instrument off, "
+                           "wait 10 s, switch it on, and initialise it (init)."
+                         : "The instrument does not come to rest. Switch it off, wait 10 s, switch it on, and initialise it "
+                           "(init) before anything else.");
+    } else if (!m_st.needsInit()) {
+        if (m_st.d2Mirror && moves
+            && send(Place::Mirror, {frame(0x04, QByteArray(1, 0))}, "source mirror to the tungsten lamp",
+                    "the instrument reports it", "source mirror"))
+            restWhen([this] { return !m_st.d2Mirror; }, 30);
+        if ((m_st.d2Lamp || m_lampAsked) && m_st.idle()
+            && send(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, "deuterium lamp off", "the instrument reports it"))
+            m_lampAsked = !restWhen([this] { return !m_st.d2Lamp; }, 30);
+        if (m_st.d2Lamp || m_st.d2Mirror || !m_st.idle())
+            attention(QStringLiteral("Not back yet:%1%2%3. Ask for \"rest\" with go; if that does not help, switch the instrument "
+                                     "off, wait 10 s, switch it on and initialise it (init).")
+                          .arg(m_st.d2Lamp ? " deuterium lamp on" : "", m_st.d2Mirror ? " source mirror at the deuterium lamp" : "",
+                               m_st.idle() ? "" : " something still moves"));
     }
-    if (!answered) off();
-    else if (!m_st.needsInit()) {
-        const bool idle = m_st.idle();
-        // not repeated and not judged here: "status" tells how the instrument is
-        if (m_st.d2Mirror && passed(6))
-            send(Place::Mirror, {frame(0x04, QByteArray(1, 0))}, "source mirror to the tungsten lamp", "the instrument reports it",
-                 "source mirror");
-        if (m_st.d2Lamp || m_lampAsked) {
-            send(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, "deuterium lamp off", "the instrument reports it");
-            m_lampAsked = false;
-        }
-        nap(int(3000 * scale()));
-        question(3);
-        if (!idle && !m_st.idle()) off();
-        else if (m_st.d2Mirror)
-            say({{"event", "attention"}, {"text", "The source mirror is still at the deuterium lamp. Before normal use switch the "
-                                                  "instrument off and on and initialise it."}});
-    }
+    m_resting = false;
     m_why = why;
 }
 
@@ -668,7 +691,9 @@ QJsonObject GbcTest::doStatus() {
                 {"advice", "Check the cable and that the instrument is on; if it is, switch it off and on."}};
     }
     const QString a = abnormal();
-    const bool normal = a.isEmpty() && m_st.idle();
+    const bool inUse = m_st.d2Lamp || m_st.d2Mirror;
+    const bool left = m_blocked && inUse && a.isEmpty() && m_st.idle();   // after an ended step this is not as it should be
+    const bool normal = a.isEmpty() && m_st.idle() && !left;
     if (normal && m_blocked) {
         m_blocked = false;
         m_blockedWhy.clear();
@@ -676,9 +701,10 @@ QJsonObject GbcTest::doStatus() {
     }
     save();
     QJsonObject o{{"ok", true}, {"normal", normal}, {"status", statusJson()}};
-    if (!a.isEmpty()) o["why"] = a;
+    if (left) o["why"] = "the deuterium lamp or its mirror is still in use after an ended step: \"rest\" with go puts them back";
+    else if (!a.isEmpty()) o["why"] = a;
     else if (!normal) o["why"] = "busy";
-    if (m_st.d2Lamp || m_st.d2Mirror) o["note"] = "the deuterium lamp or its mirror is in use: step 14 or \"rest\" puts them back";
+    if (inUse && !left) o["note"] = "the deuterium lamp or its mirror is in use: step 14 or \"rest\" with go puts them back";
     return o;
 }
 
@@ -707,6 +733,12 @@ QJsonObject GbcTest::doStep(int n, const QJsonObject& request) {
     m_results.remove(n);
     m_reasons.remove(n);
     if (n == 10) m_topSpeed = 0;
+    if (n == 9) m_wentBack = false;
+    // written before anything is sent: if this program is ended now, the next one starts with "status"
+    m_results[n] = "interrupted";
+    m_blocked = true;
+    m_blockedWhy = QStringLiteral("step %1 was interrupted").arg(n);
+    save();
     // before the first command of the step: is everything as it should be?
     bool ok = ask() && (m_st.idle() || fail("the instrument is busy"));
     if (ok) o["before"] = statusJson();
@@ -719,8 +751,10 @@ QJsonObject GbcTest::doStep(int n, const QJsonObject& request) {
         m_reasons[n] = m_why;
         m_blocked = true;
         m_blockedWhy = QStringLiteral("step %1: ").arg(n) + m_why;
-        bringToRest();
+        bringToRest(s->go);
     } else {
+        m_blocked = false;
+        m_blockedWhy.clear();
         m_io->note(QStringLiteral("step %1 passed").arg(n));
         if (n == 14) m_changerAsked = false;
     }
@@ -747,6 +781,7 @@ QJsonObject GbcTest::doInit(bool go) {
     d.setConfirmed(Confirmed());
     d.setTransport(m_io);
     d.setAllowInitialise(true);
+    d.setCancel(&s_interrupted);
     QString shown;
     d.setConnectStep([&](const QString& t) {
         const QString text = t.section(QStringLiteral(" · "), 0, 0);
@@ -765,11 +800,14 @@ QJsonObject GbcTest::doInit(bool go) {
 QJsonObject GbcTest::doRest(bool go) {
     m_why = "asked for";
     m_noAnswer = false;
-    bringToRest();
+    bringToRest(go);
     m_why.clear();
-    bool ok = question(3);
+    bool ok = question(3) && (m_st.idle() || fail("the instrument does not come to rest"));
     if (ok && go && abnormal().isEmpty() && m_st.idle()) ok = goTo(500, 4);
-    if (!ok) return {{"ok", false}, {"error", m_why}};
+    if (ok && (m_st.d2Lamp || m_st.d2Mirror))
+        ok = fail(go ? "the deuterium lamp or its mirror did not go back" : "the source mirror moves back only with \"go\": true");
+    save();
+    if (!ok) return {{"ok", false}, {"error", m_why}, {"status", statusJson()}};
     QJsonObject o{{"ok", true}, {"status", statusJson()}};
     if (!go) o["note"] = "the grating stays where it is; with \"go\": true it goes to 500 nm";
     return o;

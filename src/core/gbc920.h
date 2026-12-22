@@ -200,6 +200,7 @@ public:
     bool checkCommand(const QByteArray& command, QString* why) const override;
 
     bool connectInstrument(QJsonObject* identity, QString* error) override;
+    void disconnect() override;   // the deuterium lamp off and its mirror back, if they were in use
     // Asks for the status only, except right after gotoWavelength: then it also takes one reading.
     bool status(InstrumentStatus* st, QString* error) override;
     bool readValue(InstrumentStatus* st, QString* error) override;   // one reading (absorbance)
@@ -243,6 +244,7 @@ private:
                  const std::function<void()>& onData = {}, const std::atomic_bool* stop = nullptr);
     // Lamp and mirror for a wavelength; the deuterium lamp stays on if the lowest wavelength to come needs it.
     bool setSource(double nm, double lowestNm, QString* error);
+    bool restoreSource(QString* error);       // mirror to the tungsten lamp (if confirmed), deuterium lamp off
     bool askPort(QString* error);             // accessory port -> m_port
     bool waitChanger(QString* error);
     bool measure(int frames, double* transmittance, QString* error);
@@ -255,6 +257,7 @@ private:
     gbc920::Parser m_parser;
     gbc920::Status m_st;
     qint64 m_answers = 0;        // status replies so far
+    bool m_doorSeen = false;     // open in any reply since the transfer began
     QVector<gbc920::Data> m_data;
     double m_a0 = NAN;
     Spectrum m_baseline;
@@ -272,7 +275,7 @@ private:
 // "drop_frame" (the next transfer lacks one data frame), "garbage" (some bytes that belong to no frame, now).
 // Misbehaviour of what has not been tried on the instrument: "ignore_stop", "lamp_fails" (the deuterium lamp never
 // gets ready), "changer" ("ok", "jammed": the motor never stops, "stuck": it never moves, "absent"), "single_a5" (a
-// doubled A5 is not understood), "max_speed" (above it data are missing).
+// doubled A5 is not understood), "max_speed" (above it data are missing), "no_data" (readings and scans are ignored).
 class Gbc920Simulator : public Simulator {
 public:
     QString kind() const override { return QStringLiteral("gbc920"); }
@@ -280,6 +283,9 @@ public:
     double offsetAt(double nm) const;         // the empty beams' own absorbance (what A0 or a baseline removes)
     bool setOption(const QString& key, const QJsonValue& value, QString* error) override;
     QJsonValue option(const QString& key) const override;
+    // For tests: a command (cmd + data) carried out as if sent earlier by another program, and bytes sent out of turn.
+    void inject(const QByteArray& body) { m_queue.push_back({now(), body}); }
+    void reply(const QByteArray& bytes) { sendAt(bytes, now()); }
 
 protected:
     void onBytes(const QByteArray& bytes) override;
@@ -308,7 +314,7 @@ private:
     bool m_d2 = false, m_d2Pending = false, m_mirror = false, m_double = true;
     int m_changer = 0;                        // steps from home
     QString m_changerState = QStringLiteral("ok");
-    bool m_ignoreStop = false, m_lampFails = false, m_singleA5 = false;
+    bool m_ignoreStop = false, m_lampFails = false, m_singleA5 = false, m_noData = false;
     int m_maxSpeed = 0;                       // 0: none
     double m_slewStart = 0, m_slewEnd = 0, m_slitEnd = 0, m_filterEnd = 0;
     int m_from = 40200, m_pos = 40200, m_slit = 2, m_filter = 6;

@@ -810,7 +810,9 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         // one wavelength for that long. A wavelength already set is not set again.
         const bool asBlank = r["blank"].toBool(false), zero = r["zero"].toBool(false) && caps.autoZero && nms.size() == 1;
         const double forS = nms.size() == 1 ? std::max(0.0, r["for_s"].toDouble(0)) : 0.0;
-        startJob(job, [this, nms, asBlank, zero, forS](QString* e) {
+        const bool bare = r["no_baseline"].toBool() && caps.baselineKind == "absorbance";   // the blank was skipped
+        startJob(job, [this, nms, asBlank, zero, forS, bare](QString* e) {
+            if (bare) m_driver->setBaselineData({});
             QJsonArray out;
             QVector<QPair<double, double>> blanks;
             for (double nm : nms) {
@@ -830,6 +832,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                 };
                 if (!m_driver->prepareReading(params(), e)) return false;
                 if (!there) {
+                    m_atNm = NAN;   // unknown until it has arrived
                     step(QStringLiteral("moving to %1 nm").arg(nm, 0, 'g', 6));
                     if (!m_driver->gotoWavelength(nm, e)) return false;
                     m_atNm = nm;
@@ -860,7 +863,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                         bool fromRead = false;
                         {
                             QMutexLocker l(&m_mutex);
-                            for (const auto& q : m_readBlank)
+                            if (!bare) for (const auto& q : m_readBlank)
                                 if (std::abs(q.first - nm) < 1e-6) { b = q.second; fromRead = true; }
                         }
                         if (st.readingOrdinate == kAbs && std::isfinite(st.reading))
@@ -950,8 +953,10 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         });
     } else {
         const QString title = r["title"].toString();
-        startJob(job, [this, p, progress, title](QString* e) {
+        const bool bare = r["no_baseline"].toBool() && caps.baselineKind == "absorbance";
+        startJob(job, [this, p, progress, title, bare](QString* e) {
             Spectrum s;
+            if (bare) m_driver->setBaselineData({});
             ScanParams q = p;   // a result measured against a kept baseline is A; %T is how it is shown (as on the Lambda)
             if (m_driver->capabilities().baselineKind == "absorbance" && q.ordinate == kPercentT) q.ordinate = kAbs;
             if (!m_driver->scan(q, &s, progress, m_stop, e)) {
@@ -1008,6 +1013,7 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
             if (m_driver) m_driver->setBaselineData(background());
             r = work(&e);
         }
+        if (!r && m_kind == "gbc920") m_atNm = NAN;   // it may have stopped anywhere
         if (!r && m_io && !m_io->fault().isEmpty()) e = m_io->fault();
         if (!r && job != "connect" && dropIfLost()) e = lostMessage();
         QMetaObject::invokeMethod(this, [this, job, r, e] { finishJob(job, r, e); }, Qt::QueuedConnection);
@@ -1117,7 +1123,8 @@ void Session::pollStatus() {   // worker thread
 }
 
 QString Session::lostMessage() const {
-    return QStringLiteral("The serial adapter was unplugged. Plug it in and connect again.");
+    return QStringLiteral("The serial adapter was unplugged. Plug it in and connect again.")
+           + (m_lampLeftOn ? QStringLiteral(" The deuterium lamp may still be on; it is switched off when you connect.") : QString());
 }
 
 // worker thread: if the port itself has gone (adapter unplugged), close everything so Connect works again
@@ -1130,6 +1137,7 @@ bool Session::dropIfLost() {
     m_io.reset();
     {
         QMutexLocker l(&m_mutex);
+        m_lampLeftOn = m_kind == "gbc920" && m_status.extra["d2_lamp"].toBool();
         m_connected = false;
         m_status = {};
         m_transportDesc.clear();

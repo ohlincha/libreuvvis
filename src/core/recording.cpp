@@ -263,6 +263,8 @@ static QJsonObject analyzeGbc920(const QVector<RecordedChunk>& chunks, QVector<S
     QMap<QString, int> commands, answers;
     int pos = 0, asked = 0, came = 0, extra = 0, doorOpen = 0, framesOut = 0, framesIn = 0;
     double a0 = 0;
+    int unfinished = 0, idle = 0;   // idle: status replies at rest since the last data
+    bool stopped = false;
     const auto absorbance = [](const QVector<Data>& d, int from, int n) {
         double s = 0, r = 0;
         for (int i = from; i < from + n; ++i) {
@@ -298,10 +300,16 @@ static QJsonObject analyzeGbc920(const QVector<RecordedChunk>& chunks, QVector<S
                 commands[QString::fromLatin1(f.mid(1, 1).toHex() + " " + f.mid(3, 1).toHex())]++;
                 const auto word = [&f](int i) { return quint8(f[i]) | (quint8(f[i + 1]) << 8); };
                 if (f[1] != char(0x20)) continue;
+                if (f[3] == 0x02) stopped = true;   // ends the running transfer and empties the queue
                 if (f[3] == 0x05 && f.size() == 6) pos = word(4);
                 const bool read = f[3] == 0x08 && f.size() == 6, scan = f[3] == 0x07 && f.size() == 12;
                 if (!read && !scan) continue;
                 Transfer t{read ? word(4) : word(10), read ? 0 : word(8), pos, read ? 0 : word(6), c.t, {}};
+                if (stopped) {   // what did not come before does not come any more
+                    unfinished += int(open.size());
+                    open.clear();
+                }
+                stopped = false;
                 asked += t.n;
                 if (t.n) open.push_back(t);
             }
@@ -312,9 +320,17 @@ static QJsonObject analyzeGbc920(const QVector<RecordedChunk>& chunks, QVector<S
             answers[QString(QLatin1Char(f[1]))]++;
             Status st;
             Data d;
-            if (parseStatus(f, &st)) doorOpen += st.door;
+            if (parseStatus(f, &st)) {
+                doorOpen += st.door;
+                idle = st.idle() ? idle + 1 : 0;
+                if (idle >= 2 && !open.empty() && !open.front().data.isEmpty()) {   // at rest: the missing data do not come
+                    ++unfinished;
+                    open.pop_front();
+                }
+            }
             if (!parseData(f, &d)) continue;
             ++came;
+            idle = 0;
             if (open.empty()) {
                 ++extra;
                 continue;
@@ -331,7 +347,7 @@ static QJsonObject analyzeGbc920(const QVector<RecordedChunk>& chunks, QVector<S
     return {{"pc", QJsonObject{{"frames", framesOut}, {"bytes_left_out", out.skipped()}}},
             {"from_instrument", QJsonObject{{"frames", framesIn}, {"bytes_left_out", in.skipped()}}},
             {"pc_commands", cmds}, {"instrument_answers_by_letter", ans}, {"data_asked", asked}, {"data_came", came},
-            {"data_not_asked_for", extra}, {"unfinished_transfers", int(open.size())},
+            {"data_not_asked_for", extra}, {"unfinished_transfers", unfinished + int(open.size())},
             {"status_with_door_open", doorOpen}};
 }
 

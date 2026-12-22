@@ -718,7 +718,9 @@ bool Workflow::startMeasure(const QString& name0, const QString& logKind, EndFn 
     const bool zero = m_settings.autoZeroEach() && caps.autoZero && caps.autoZeroKind == "dark";
     if (zero) steps << Step{[s] { return s->handle({{"cmd", "autozero"}}); }, nullptr};
     const QDateTime started = now();
-    steps << Step{[s, name] { return s->handle({{"cmd", "scan"}, {"title", name}}); },
+    // a skipped blank: also no older baseline (only instruments whose baseline is kept as absorbance look at this)
+    const bool bare = !m_blankSkipped.isEmpty();
+    steps << Step{[s, name, bare] { return s->handle({{"cmd", "scan"}, {"title", name}, {"no_baseline", bare}}); },
                   [this, name, logKind, extraSidecar, zero, started](QString* e) {
                       Spectrum sp = m_session->spectrum();
                       if (sp.isEmpty()) {
@@ -872,7 +874,8 @@ bool Workflow::startRead(const QVector<double>& nms, const QString& name0, bool 
     for (double nm : nms) a.append(nm);
     QList<Step> steps = simSample(true);
     const QString name = sanitizeSampleName(name0);
-    steps << Step{[s, a] { return s->handle({{"cmd", "read_at"}, {"nm", a}}); }, [this, nms, name, save](QString* e) {
+    const bool bare = !m_blankSkipped.isEmpty();
+    steps << Step{[s, a, bare] { return s->handle({{"cmd", "read_at"}, {"nm", a}, {"no_baseline", bare}}); }, [this, nms, name, save](QString* e) {
         const QJsonArray rd = m_session->readings();
         m_lastValues.clear();
         Spectrum sp;
@@ -1749,7 +1752,8 @@ bool Workflow::startSampleRead(double nm, double seconds, const QString& name0, 
     QList<Step> steps = simSample(true);
     // a repeat keeps the row's name; its file is <row name>_repeat_NNN
     const QString name = replace >= 0 ? sanitizeSampleName(m_samples[replace].name + "_repeat") : sanitizeSampleName(name0);
-    steps << Step{[s, nm, seconds] { return s->handle({{"cmd", "read_at"}, {"nm", nm}, {"for_s", seconds}}); },
+    const bool bare = !m_blankSkipped.isEmpty();
+    steps << Step{[s, nm, seconds, bare] { return s->handle({{"cmd", "read_at"}, {"nm", nm}, {"for_s", seconds}, {"no_baseline", bare}}); },
                   [this, nm, seconds, name, replace](QString* e) {
         const QJsonArray rd = m_session->readings();
         QVector<double> a;

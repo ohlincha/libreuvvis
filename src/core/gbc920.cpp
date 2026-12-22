@@ -50,7 +50,7 @@ const QVector<Capability>& capabilityTable() {
         {"lamp_off", "deuterium lamp off", true, true},
         {"accessory", "accessory port read; accessory motor halted", true, true},
         // not yet tried on the instrument
-        {"a5", "a byte A5 inside a command sent twice (501.06 nm and every 5.12 nm from there)", false, false},
+        {"a5", "a byte A5 inside a command sent twice (501.06 nm and every 5.12 nm from there)", false, true},
         {"stop", "stop of a running scan or reading", false, true},
         {"filters", "filters below 375 nm", false, true},
         {"lamp", "deuterium lamp on", false, true},
@@ -260,7 +260,7 @@ double trueSpeed(int code) {
 const QVector<Speed>& speeds() {
     static const QVector<Speed> v = [] {
         QVector<Speed> l = {{0x30, 48.0, "48 nm/min", true}, {0x10, 15.6, "15.6 nm/min", true}};
-        for (int code : {2, 5, 10, 20, 100, 200, 500, 1000}) {
+        for (int code : {10, 100, 200, 500, 1000}) {   // those of the instrument test; none that it does not try
             const double nm = trueSpeed(code);
             l.append({code, nm, QString::number(nm, 'f', 1) + " nm/min", false});
         }
@@ -364,6 +364,9 @@ bool checkGroup(Place place, const QVector<QByteArray>& g, QString* why, const C
         const QByteArray d = body(f, 0x06, 1);
         return !d.isEmpty() && d[0] >= 1 && d[0] <= 20;
     };
+    if (!may.has("a5"))
+        for (const QByteArray& f : g)
+            if (f.mid(2).contains(char(0xA5))) return no("not yet tried on the instrument: a byte A5 in the command");
     const int minPos = position(may.minNm()), maxPos = position(may.maxNm());
     const QString range = QStringLiteral(" outside %1 to %2 nm").arg(may.minNm()).arg(may.maxNm());
     switch (place) {
@@ -426,9 +429,9 @@ bool checkGroup(Place place, const QVector<QByteArray>& g, QString* why, const C
     case Place::Port:
         return g == QVector<QByteArray>{frame(0x11, "\x41")} || no("only the accessory question");
     case Place::LampOff:
-        return needs("lamp") && (g == QVector<QByteArray>{frame(0x09, QByteArray(1, 0))} || no("only the deuterium lamp off"));
+        return needs("lamp_off") && (g == QVector<QByteArray>{frame(0x09, QByteArray(1, 0))} || no("only the deuterium lamp off"));
     case Place::HaltChanger:
-        return needs("cells") && (g == QVector<QByteArray>{frame(0x14)} || no("only the halt of the changer motor"));
+        return needs("accessory") && (g == QVector<QByteArray>{frame(0x14)} || no("only the halt of the changer motor"));
     case Place::Model:
         return needs("test") && (g == QVector<QByteArray>{frame(0x0D)} || no("only the model question"));
     case Place::Stop:
@@ -536,7 +539,8 @@ Capabilities Gbc920Driver::capabilities() const {
 }
 
 QStringList Gbc920Driver::connectPlan() const {
-    return {"the status question (A5 20 01 01); nothing else if the instrument is initialised",
+    return {"the status question (A5 20 01 01); nothing else if the instrument is initialised, except the deuterium lamp off "
+            "(A5 20 02 09 00) if it was left on",
             "only when it is not initialised and the operator chooses Initialise: the recorded start-up commands and "
             "initialisation (about 3 min; the instrument checks its lamps itself), then 800 nm, slit 0.2 nm and a "
             "1 s reading as zero"};
@@ -592,6 +596,10 @@ bool Gbc920Driver::validate(const ScanParams& p, QString* error) const {
             if (i.speed == s->code) l << QString::number(i.nominal);
         return no(QStringLiteral("at %1 the data interval is %2 nm").arg(s->name, l.join(" or ")));
     }
+    if (!m_may.has("a5"))   // known before anything moves, not in the middle of the scan
+        for (const Part& q : planScan(p.startNm, p.endNm, *findInterval(s->code, p.stepNm), m_may.maxFrames()))
+            if ((u16(q.pos) + u16(q.low) + u16(q.high) + u16(q.frames)).contains(char(0xA5)))
+                return no("this range needs a command not yet tried on the instrument; start 0.1 nm higher or lower");
     if (std::isfinite(p.slitNm)) {
         const double t = p.slitNm * 10;
         if (t < 0.999 || t > 20.001 || std::abs(t - std::round(t)) > 1e-6) return no("slit 0.1 to 2.0 nm in steps of 0.1 nm");
@@ -731,8 +739,10 @@ void Gbc920Driver::receive(int ms) {
     const qint64 before = m_parser.skipped();
     for (const QByteArray& f : m_parser.feed(m_io->receive(ms))) {
         Data d;
-        if (parseStatus(f, &m_st)) ++m_answers;
-        else if (parseData(f, &d)) m_data.append(d);
+        if (parseStatus(f, &m_st)) {
+            ++m_answers;
+            m_doorSeen = m_doorSeen || m_st.door;
+        } else if (parseData(f, &d)) m_data.append(d);
         else if (f[1] == 'P') {
             m_port = quint8(f[3]);
             ++m_ports;
@@ -858,6 +868,10 @@ bool Gbc920Driver::connectInstrument(QJsonObject* id, QString* error) {
     }
     if (!ask(error)) return false;
     const bool before = !m_st.needsInit();
+    if (before && m_st.d2Lamp && m_st.idle()) {   // left on: an interrupted initialisation, or a program that was ended
+        QString e;
+        if (!restoreSource(&e)) m_io->note("the deuterium lamp is still on: " + e);
+    }
     if (!before) {
         if (!m_allowInit) {
             if (error)
@@ -887,13 +901,32 @@ bool Gbc920Driver::initialise(QString* error) {
                        "waiting for the sample compartment to be closed", error,
                        [this] { connectStep(m_st.door ? kDoor : QStringLiteral("Starting the initialisation")); }))
             return false;
+        // The start-up commands drive the accessory: only the one they were recorded with, and only when it answers.
+        qint64 ports = m_ports;
+        int rest = 0;
+        const auto quiet = [&] {   // two replies in a row, and the answer about the accessory
+            rest = !m_st.queued && !m_st.motor1 && !m_st.motor2 ? rest + 1 : 0;
+            return rest >= 2 && m_ports != ports;
+        };
         if (!sendGroup(Place::DoorClosed, {frame(0x11, "\x41")}, error)) return false;
-        const auto quiet = [this] { return m_st.queued == 0; };
-        if (!waitUntil(quiet, 10000, "start-up", error)) return false;
+        if (!waitUntil(quiet, 10000, "accessory question", error)) return false;
+        if (!isChanger(m_port)) {
+            if (error) *error = "No cell changer is reported. The start-up is only known with it; nothing was moved.";
+            return false;
+        }
+        ports = m_ports;
+        rest = 0;
         const QByteArray f13 = frame(0x13, QByteArray("\x00\x41\x01\x00\x02", 5));
         if (!sendGroup(Place::StartUp, {frame(0x14), frame(0x17), f13, frame(0x14), frame(0x17), f13, frame(0x11, "\x41")}, error))
             return false;
-        if (!waitUntil(quiet, 10000, "start-up", error)) return false;
+        if (!waitUntil(quiet, 30000, "cell changer", error)) {
+            sendGroup(Place::HaltChanger, {frame(0x14)}, nullptr);
+            return false;
+        }
+        if (!changerHome(m_port)) {
+            if (error) *error = "The cell changer did not reach its first position. The initialisation was not started.";
+            return false;
+        }
         if (m_st.door) {
             if (error) *error = kDoor;
             return false;
@@ -913,8 +946,10 @@ bool Gbc920Driver::initialise(QString* error) {
         if (m_initProgress) m_initProgress(std::min(s, kInitSeconds), kInitSeconds, QString());
     };
     const std::atomic_bool* cancel = m_cancel;   // it cannot be interrupted; Stop only ends the waiting
-    if (!waitUntil([this] { return !m_st.queued && !m_st.needsInit(); }, 300000, "initialisation", error, progress)) {
-        if (cancel && *cancel && error) *error = "stopped; the instrument goes on with its initialisation (about 3 min)";
+    int done = 0;   // byte 9 also goes to 0 for a while on the way: two replies in a row, and everything still
+    if (!waitUntil([&] { return (done = m_st.idle() && !m_st.needsInit() ? done + 1 : 0) >= 2; }, 300000, "initialisation", error, progress)) {
+        if (cancel && *cancel && error) *error = "stopped; the instrument goes on with its initialisation (about 3 min). Its deuterium "
+                                                "lamp is then on until the next connection";
         return false;
     }
     connectStep("Going to 800 nm");
@@ -951,7 +986,7 @@ bool Gbc920Driver::ready(QString* error) {
 }
 
 bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
-    if (!m_may.uv()) return true;
+    if (!m_may.uv()) return !m_st.d2Mirror || restoreSource(error);   // (ready() has refused if it cannot go back)
     const bool mirror = nm <= kLampChangeNm, lamp = lowestNm <= kLampChangeNm;
     if (lamp && !m_st.d2Lamp) {
         connectStep("lighting the deuterium lamp");
@@ -974,6 +1009,30 @@ bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
     return true;
 }
 
+bool Gbc920Driver::restoreSource(QString* error) {
+    int rest = 0;
+    if (m_st.d2Mirror && m_may.has("mirror")
+        && (!sendGroup(Place::Mirror, {frame(0x04, QByteArray(1, 0))}, error)
+            || !waitUntil([&] { return (rest = !m_st.d2Mirror && m_st.idle() ? rest + 1 : 0) >= 2; }, 30000, "source mirror", error)))
+        return false;
+    rest = 0;
+    return !m_st.d2Lamp
+           || (sendGroup(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, error)
+               && waitUntil([&] { return (rest = !m_st.d2Lamp && m_st.idle() ? rest + 1 : 0) >= 2; }, 30000,
+                            "deuterium lamp off", error));
+}
+
+void Gbc920Driver::disconnect() {
+    if (!m_io || m_io->lost() || !m_answers || !(m_st.d2Lamp || m_st.d2Mirror)) return;
+    m_cancel = nullptr;   // the program may be closing: this is still done
+    QString e;
+    if (ask(&e) && !m_st.needsInit() && (m_st.idle() || waitSettled(-1, -1, -1, 30000, &e)) && restoreSource(&e)
+        && !m_st.d2Mirror)
+        return;
+    m_io->note("left with the deuterium lamp " + QString(m_st.d2Lamp ? "on" : "off") + ", its mirror "
+               + (m_st.d2Mirror ? "in use" : "back") + (e.isEmpty() ? QString() : ": " + e));
+}
+
 bool Gbc920Driver::askPort(QString* error) {
     const qint64 n = m_ports;
     if (!sendGroup(Place::Port, {frame(0x11, "\x41")}, error)) return false;
@@ -988,7 +1047,8 @@ bool Gbc920Driver::askPort(QString* error) {
 bool Gbc920Driver::waitChanger(QString* error) {
     const std::atomic_bool* cancel = m_cancel;   // a movement that was started is waited for
     m_cancel = nullptr;
-    const bool ok = waitUntil([this] { return m_st.idle(); }, 30000, "cell changer", error);
+    int rest = 0;
+    const bool ok = waitUntil([&] { return (rest = m_st.idle() ? rest + 1 : 0) >= 2; }, 30000, "cell changer", error);
     m_cancel = cancel;
     if (!ok) sendGroup(Place::HaltChanger, {frame(0x14)}, nullptr);
     return ok;
@@ -1061,6 +1121,10 @@ bool Gbc920Driver::gotoWavelength(double nm, QString* error) {
         if (error) *error = rangeText(m_may);
         return false;
     }
+    if (!m_may.has("a5") && u16(position(nm)).contains(char(0xA5))) {
+        if (error) *error = QStringLiteral("%1 nm needs a command not yet tried on the instrument; use 0.1 nm more or less").arg(nm);
+        return false;
+    }
     if (!ready(error) || !sendGroup(Place::Prepare, {frame(0x0A, "\x01")}, error) || !waitSettled(-1, -1, -1, 10000, error)
         || !setSource(nm, nm, error) || !moveTo(position(nm), filterFor(nm), false, error))
         return false;
@@ -1072,7 +1136,12 @@ bool Gbc920Driver::gotoWavelength(double nm, QString* error) {
 
 bool Gbc920Driver::collect(Place place, const QByteArray& command, int n, const QString& what, QString* error,
                            const std::function<void()>& onData, const std::atomic_bool* stop) {
+    if (m_st.door) {
+        if (error) *error = kDoor;
+        return false;
+    }
     m_data.clear();
+    m_doorSeen = false;
     const qint64 skipped = m_parser.skipped();
     if (!sendGroup(place, {command}, error)) return false;
     bool door = false, unanswered = false, lost = false, ended = false;
@@ -1103,7 +1172,7 @@ bool Gbc920Driver::collect(Place place, const QByteArray& command, int n, const 
         if (m_answers != answers) {
             answers = m_answers;
             waiting = false;
-            if (m_st.door && !door) {
+            if (m_doorSeen && !door) {
                 door = true;   // the instrument goes on; it is read to the end of this part
                 connectStep(kDoor + QStringLiteral(" · reading out the rest"));
             }
@@ -1133,7 +1202,7 @@ bool Gbc920Driver::collect(Place place, const QByteArray& command, int n, const 
         if (error) *error = unanswered ? "The instrument stopped answering; the data were discarded." : e;
         return false;
     }
-    if (m_st.door || door) {
+    if (m_doorSeen) {
         if (error) *error = kDoor + QStringLiteral(": it was open during the %1. The data were discarded.").arg(what);
         return false;
     }
