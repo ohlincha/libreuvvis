@@ -1004,6 +1004,10 @@ bool Gbc920Driver::initialise(QString* error) {
                                                 "lamp is then on until the next connection";
         return false;
     }
+    if (m_st.door) {   // nothing moves while the compartment is open
+        connectStep(kDoor);
+        if (!waitUntil([this] { return !m_st.door && m_st.idle(); }, 600000, kDoor, error)) return false;
+    }
     connectStep("Going to 800 nm");
     const int slit = 2;
     if (!sendGroup(Place::AfterInit, {frame(0x05, u16(position(kZeroNm))), frame(0x06, QByteArray(1, char(slit))),
@@ -1047,6 +1051,10 @@ bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
     if (!m_may.uv()) return !(m_st.d2Mirror || m_st.d2Lamp) || restoreSource(error);   // (ready() has refused if it cannot go back)
     const bool mirror = nm <= kLampChangeNm, lamp = lowestNm <= kLampChangeNm;
     if (lamp && !m_st.d2Lamp) {
+        if (cancelled()) {
+            if (error) *error = "stopped";
+            return false;
+        }
         connectStep("lighting the deuterium lamp");
         QString e;
         if (!sendGroup(Place::LampOn, {frame(0x09, "\x01")}, error)) return false;
@@ -1085,10 +1093,12 @@ bool Gbc920Driver::lampOff(QString* error) {
 
 bool Gbc920Driver::restoreSource(QString* error) {
     int rest = 0;
-    const bool back = !m_st.d2Mirror || !m_may.has("mirror")
+    const bool open = m_st.door && m_st.d2Mirror;   // the mirror does not move then; the lamp goes off all the same
+    if (open && error) *error = kDoor;
+    const bool back = !open && (!m_st.d2Mirror || !m_may.has("mirror")
                       || (sendGroup(Place::Mirror, {frame(0x04, QByteArray(1, 0))}, error)
                           && waitUntil([&] { return (rest = !m_st.d2Mirror && m_st.idle() ? rest + 1 : 0) >= 2; }, 30000,
-                                       "source mirror", error));
+                                       "source mirror", error)));
     const bool off = lampOff(back ? error : nullptr);   // also if the mirror did not go back
     return back && off;
 }
@@ -1191,6 +1201,10 @@ bool Gbc920Driver::moveTo(int pos, int filter, bool betweenParts, QString* error
     if (m_st.pos == pos && m_st.filter == filter) return true;
     if (m_st.door) {   // opened while the lamp or the mirror was waited for
         if (error) *error = kDoor;
+        return false;
+    }
+    if (cancelled()) {   // after Stop no new movement; one that runs is waited for
+        if (error) *error = "stopped";
         return false;
     }
     QVector<QByteArray> g;
@@ -1469,7 +1483,10 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
         const Part& q = parts[i];
         if (stop) break;
         connectStep(QStringLiteral("going to %1 nm").arg(wavelength(q.pos), 0, 'f', 1));
-        if (!setSource(wavelength(q.pos), p.endNm, error) || !moveTo(q.pos, q.filter, i > 0, error)) return false;
+        if (!setSource(wavelength(q.pos), p.endNm, error) || !moveTo(q.pos, q.filter, i > 0, error)) {
+            if (stop && !s.isEmpty()) break;   // stopped between two parts: what was measured is kept
+            return false;
+        }
         if (m_st.door) {
             if (error) *error = kDoor + (i ? ": it was open during the scan. The data were discarded." : "");
             return false;
@@ -1521,9 +1538,10 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
                                 .arg(weakLow, 0, 'f', 0).arg(weakHigh, 0, 'f', 0);
     if (stopped) s.meta["stopped"] = true;
     *out = s;
-    connectStep(QStringLiteral("returning to %1 nm").arg(p.startNm, 0, 'g', 6));
+    if (!stopped) connectStep(QStringLiteral("returning to %1 nm").arg(p.startNm, 0, 'g', 6));
     QString e2;
-    if (!setSource(wavelength(parts[0].pos), p.endNm, &e2) || !moveTo(parts[0].pos, parts[0].filter, true, &e2)) m_io->note("going back to the start failed: " + e2);
+    if (stopped) {}   // it stays where it is
+    else if (!setSource(wavelength(parts[0].pos), p.endNm, &e2) || !moveTo(parts[0].pos, parts[0].filter, true, &e2)) m_io->note("going back to the start failed: " + e2);
     if (stopped) {
         if (error) *error = QStringLiteral("stopped after %1 of %2 points").arg(s.size()).arg(total);
         return false;

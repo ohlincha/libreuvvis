@@ -291,6 +291,7 @@ public:
     QString kind() const override { return QStringLiteral("gbc920"); }
     double absorbanceAt(double nm) const;     // the simulated sample, without noise
     double offsetAt(double nm) const;         // the empty beams' own absorbance (what A0 or a baseline removes)
+    double offsetAt(double nm, bool deuterium) const;   // with that lamp
     bool setOption(const QString& key, const QJsonValue& value, QString* error) override;
     QJsonValue option(const QString& key) const override;
     // For tests: a command (cmd + data) carried out as if sent earlier by another program, and bytes sent out of turn.

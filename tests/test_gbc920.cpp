@@ -526,10 +526,37 @@ private slots:
             } else {
                 QVERIFY2(r.e.startsWith("stopped after"), qPrintable(r.e));
                 QVERIFY(s.size() > 0 && s.size() < 300);
+                QVERIFY(r.sent().last()[3] != char(0x05));   // no way back after Stop
             }
             r.stop = false;
             QVERIFY2(r.scan(params(410, 405), &s), qPrintable(r.e));
             QCOMPARE(s.size(), 85);
+        }
+    }
+
+    void nothingMovesWithTheCompartmentOpen() {
+        {   // disconnecting: the lamp goes off, its mirror stays
+            Rig r;
+            QVERIFY2(r.connect(), qPrintable(r.e));
+            QVERIFY2(r.d.gotoWavelength(300, &r.e), qPrintable(r.e));
+            r.set("door_open", true);
+            const int n = r.sent().size();
+            r.d.disconnect();
+            const auto after = r.sent().mid(n);
+            QVERIFY(after.contains(frame(0x09, QByteArray(1, 0))));
+            QVERIFY(!after.contains(frame(0x04, QByteArray(1, 0))));
+        }
+        {   // opened during the initialisation: it waits before it goes to 800 nm
+            Rig r;
+            r.set("cold", true);
+            QVERIFY2(r.connect(), qPrintable(r.e));
+            r.d.setAllowInitialise(true);
+            r.d.setInitProgress([&](int s, int, const QString&) { if (s > 60) r.sim->setOption("door_open", true, nullptr); });
+            std::thread t([&] { std::this_thread::sleep_for(std::chrono::seconds(5)); r.cancel = true; });
+            QVERIFY(!r.connect());
+            t.join();
+            const auto all = r.sent();
+            for (const QByteArray& f : all) QVERIFY(f[3] != char(0x05));
         }
     }
 
@@ -1092,7 +1119,7 @@ private slots:
         QVERIFY(std::abs(s.state()["readings"].toArray().last().toObject()["A"].toDouble() - 0.82) < 0.01);
         // a baseline that does not belong to the scan is not used, and not without saying so
         for (const QJsonObject& change : {QJsonObject{{"blank_cell", 2}}, QJsonObject{{"slit", 0.4}}, QJsonObject{{"end", 515}},
-                                          QJsonObject{{"speed", "200 nm/min"}}}) {
+                                          QJsonObject{{"speed", "199.5 nm/min"}}}) {
             const QJsonObject was = s.params().toJson();
             QJsonObject c = change;
             c["cmd"] = "set";

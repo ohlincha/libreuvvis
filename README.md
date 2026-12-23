@@ -39,7 +39,7 @@ reports another module.
   forms. (GBC UV/VIS 920: also the few commands that were tried one by one on the instrument, listed in its
   protocol file.) Every outgoing command is checked against an allowlist right before it is written; anything else is refused
   and logged.
-- **Lamps only on the operator's command**: the UV-2101PC's lamps are switched only when the operator asks
+- **Lamps**: the UV-2101PC's lamps are switched only when the operator asks
   (click the lamp status, or Instrument → Lamps), with a confirmation before switching one off; their state is read
   only after the photometer is initialised, because the query hangs an uninitialised one. The Lambda's UV (deuterium)
   lamp is switched the same way (0.6.28, untested on the instrument); its tungsten lamp never. The GBC UV/VIS 920's deuterium lamp is lit by itself when a wavelength of 350 nm or less is measured, and stays on until a measurement above it, or until disconnecting (it needs to be steady between blank and sample). No Energy mode (UVPC switches the other lamp off in it). No raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,

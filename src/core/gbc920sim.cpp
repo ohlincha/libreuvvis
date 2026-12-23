@@ -29,10 +29,11 @@ static double table(const QVector<QPair<double, double>>& t, double x) {
 }
 
 // Measured with empty beams, 2026-12-23: the sample beam is the weaker one, more so with the tungsten lamp.
-double Gbc920Simulator::offsetAt(double nm) const {
+double Gbc920Simulator::offsetAt(double nm) const { return offsetAt(nm, nm <= kLampChangeNm); }
+double Gbc920Simulator::offsetAt(double nm, bool deuterium) const {
     static const QVector<QPair<double, double>> d2 = {{190, 0.003}, {200, 0.007}, {250, 0.013}, {300, 0.018}, {350, 0.022}},
                                                 w = {{350, 0.050}, {520, 0.050}, {800, 0.0465}, {900, 0.045}};
-    return table(nm <= kLampChangeNm ? d2 : w, nm);
+    return table(deuterium ? d2 : w, nm);
 }
 
 // The detector voltage the instrument sets, and the counts it then gets in the reference beam (slit 0.2 nm). Measured at
@@ -165,7 +166,7 @@ QByteArray Gbc920Simulator::dataFrame(double nm) {
             const bool lit = m_d2 || (m_d2Pending && !m_lampFails);
             r = !lit ? 0 : countsAt(nm, true) + 28000 * band(nm, 485.74, 0.15) + 35000 * band(nm, 655.68, 0.13);   // as read there
         }
-        s = r * std::pow(10.0, -(offsetAt(nm) + absorbanceAt(nm)));
+        s = r * std::pow(10.0, -(offsetAt(nm, m_mirror) + absorbanceAt(nm)));
         // the holder: windows 90 steps wide at half height, their middles 15 steps beyond the cells' places, walls between
         const int cell = int(std::lround((m_changer - 15) / m_spacing));
         s *= cell + 1 == m_blockedCell ? 0 : std::clamp((60 - std::abs(m_changer - 15 - cell * m_spacing)) / 30, 0.0, 1.0);

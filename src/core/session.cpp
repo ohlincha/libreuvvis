@@ -447,6 +447,10 @@ QString blankMisfit(const Blank& b, const Blank& now) {
                 const double lo = std::isfinite(b.lowNm) ? b.lowNm - 0.01 : std::min(was.startNm, was.endNm);
                 const double hi = std::isfinite(b.highNm) ? b.highNm + 0.01 : std::max(was.startNm, was.endNm);
                 if (nm < lo || nm > hi) return QStringLiteral("the blank does not cover %1 nm").arg(nm, 0, 'g', 6);
+                // a scan across the lamp change measures its first points below it still with the tungsten lamp, a
+                // reading there uses the deuterium lamp (up to 0.03 A apart)
+                if (b.instrument == "gbc920" && nm <= 350 && nm > 349 && std::max(was.startNm, was.endNm) > 350)
+                    return QStringLiteral("the blank was taken with the other lamp at %1 nm: read a blank there").arg(nm, 0, 'g', 6);
             } else if (std::none_of(b.nms.begin(), b.nms.end(), [nm](double x) { return sameNm(x, nm); })) {
                 return QStringLiteral("the wavelength changed");
             }
@@ -581,8 +585,9 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         // a plain question first; the bytes after the "\n---\n" go under Details in the GUI
         const QString text =
             QStringLiteral("Close any other program that uses this port and shut the sample compartment.\n---\n"
-                           "Port %1 (%2). It will send:\n\n• %3\n\nNone of these commands switches a lamp.")
-                .arg(port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "));
+                           "Port %1 (%2). It will send:\n\n• %3%4")
+                .arg(port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "),
+                     kind == "gbc920" ? QString() : QStringLiteral("\n\nNone of these commands switches a lamp."));
         bool approved = false;
         if (m_confirm) approved = m_confirm(QStringLiteral("Connect to the %1?").arg(probe->displayName()), text);
         else approved = r["yes"].toBool(false);

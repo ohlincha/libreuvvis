@@ -12,7 +12,7 @@ as the raw signal.</p>
 A = log<sub>10</sub>(E<sub>blank</sub>/E<sub>sample</sub>) at each wavelength. Measure runs an auto zero (0 %T) before
 each scan, as the vendor software does.</li>
 <li><b>GBC UV/VIS 920:</b> the blank is a scan kept by the program; its absorbance is subtracted at each wavelength. Without a
-blank, A is set to zero at 800 nm only. Each point is the mean from half a data interval above to half an interval below its
+blank, the absorbance read at 800 nm (at initialisation or Auto zero) is subtracted; if there is none, A keeps an offset and the file says so. Each point is the mean from half a data interval above to half an interval below its
 wavelength.</li>
 <li><b>UV-2101PC:</b> the blank is the instrument's own baseline, followed by an auto zero with the blank in; the
 instrument returns A.</li>
