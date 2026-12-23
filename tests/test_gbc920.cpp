@@ -800,7 +800,7 @@ private slots:
         QVERIFY(lines.last()["event"] == "table" || std::any_of(lines.begin(), lines.end(), [](const QJsonObject& o) { return o["event"] == "table"; }));
         r.sim->setOption("blocked_cell", 0, nullptr);
         f = step(16)["found"].toObject();
-        QVERIFY2(std::abs(f["spacing"].toDouble() - 210) < 4, QJsonDocument(f).toJson().constData());
+        QVERIFY2(std::abs(f["spacing"].toDouble() - 210) < 2, QJsonDocument(f).toJson().constData());
         r.sim->setOption("cell_spacing", 255.9, nullptr);      // the other holder: seen in both
         f = step(16)["found"].toObject();
         QVERIFY2(std::abs(f["spacing"].toDouble() - 255.9) < 5, QJsonDocument(f).toJson().constData());

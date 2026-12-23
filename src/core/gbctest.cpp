@@ -459,18 +459,24 @@ bool GbcTest::everyCell(const QString& holder) {
     }
     if (!moveCells(-at, QStringLiteral("back by all %1 steps").arg(at)) || !port()) return false;
     const bool back = changerHome(m_portValue);   // no steps lost
-    QJsonArray table, blocked;
+    QJsonArray table, blocked, dimmer;
+    QVector<double> ratios;
+    for (const QJsonObject& r : rows) ratios << r["ratio"].toDouble();
+    std::sort(ratios.begin(), ratios.end());
+    const double usual = ratios[ratios.size() / 2];
     QString text = QStringLiteral("cell  steps  sample  reference  ratio  voltage  home\n");
     for (QJsonObject& r : rows) {
         const bool dark = r["ratio"].toDouble() < 0.5 * most;
         r["blocked"] = dark;
+        const bool dim = !dark && r["ratio"].toDouble() < 0.8 * usual;   // something in it absorbs
         if (dark) blocked.append(r["cell"]);
+        if (dim) dimmer.append(r["cell"]);
         table.append(r);
         text += QStringLiteral("%1 %2 %3 %4 %5 %6  %7%8\n").arg(r["cell"].toInt(), 4).arg(r["steps_from_home"].toInt(), 6)
                     .arg(r["sample"].toInt(), 7).arg(r["reference"].toInt(), 10).arg(r["ratio"].toDouble(), 6, 'f', 3)
-                    .arg(r["voltage"].toInt(), 8).arg(r["home"].toBool() ? "yes" : "no", dark ? "   little light" : "");
+                    .arg(r["voltage"].toInt(), 8).arg(r["home"].toBool() ? "yes" : "no", dark ? "   little light" : dim ? "   absorbs" : "");
     }
-    m_found = {{"holder", holder}, {"nm", 500}, {"cells", table}, {"little_light_at", blocked}, {"home_after_the_same_steps", back}};
+    m_found = {{"holder", holder}, {"nm", 500}, {"cells", table}, {"little_light_at", blocked}, {"less_light_at", dimmer}, {"home_after_the_same_steps", back}};
     say({{"event", "table"}, {"text", text}});
     if (!back) m_found["note"] = "steps were lost on the way: the changer was not home after the same number of steps back";
     return back || changer(frame(0x13, kHome), "cell changer to its first position", true);
@@ -512,16 +518,19 @@ bool GbcTest::acrossHolder(const QString& holder) {
         return a;
     };
     m_found = {{"holder", holder}, {"nm", 500}, {"points", points}, {"light_middles", list(light)}, {"shade_middles", list(shade)}};
-    // the spacing that puts every middle of light on a whole number of cells from home
+    // the spacing: a straight line through the middles of light, numbered by the cells between them (home need not be the
+    // middle of cell 1: on the instrument the middles lie 15 steps further)
     if (light.size() >= 2) {
-        double best = 0, least = 1e9;
+        double best = 0, first = 0, least = 1e9;
         for (double d = 180; d <= 290; d += 0.5) {
-            double sum = 0;
-            for (double m : light) sum += std::pow(m - d * std::round(m / d), 2);
-            if (sum < least) least = sum, best = d;
+            double o = 0, sum = 0;
+            for (double m : light) o += (m - d * std::round((m - light[0]) / d)) / light.size();
+            for (double m : light) sum += std::pow(m - o - d * std::round((m - light[0]) / d), 2);
+            if (sum < least) least = sum, best = d, first = o - d * std::round(o / d);
         }
         m_found["spacing"] = best;
         m_found["spacing_misfit"] = std::round(std::sqrt(least / light.size()));
+        m_found["middle_of_cell_1"] = std::round(first);
     } else {
         m_found["note"] = "too few windows for a spacing: no walls in the beam, or the light is blocked";
     }
