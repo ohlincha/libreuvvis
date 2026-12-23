@@ -1043,9 +1043,9 @@ private slots:
             const QJsonObject o = QJsonDocument::fromJson(f.readLine()).object();
             if (o["kind"] != "data") continue;
             QVERIFY(o["t"].toDouble() > 0 && !o["hex"].toString().isEmpty());
-            (o["dir"] == "out" ? out : in)++;
+            (o["dir"] == "out" ? out : in) += int(o["hex"].toString().size() / 2);   // bytes: Windows gives them in larger pieces
         }
-        QVERIFY(out > 10 && in > 100);
+        QVERIFY2(out > 40 && in > 600, qPrintable(QStringLiteral("%1 bytes out, %2 in").arg(out).arg(in)));
     }
 
     void inTheSession() {   // baseline kept by the session, also over a new connection
