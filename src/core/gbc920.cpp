@@ -49,16 +49,16 @@ const QVector<Capability>& capabilityTable() {
         {"beam_mode", "double beam", true, true},
         {"lamp_off", "deuterium lamp off", true, true},
         {"accessory", "accessory port read; accessory motor halted", true, true},
-        // not yet tried on the instrument
-        {"a5", "a byte A5 inside a command sent twice (501.06 nm and every 5.12 nm from there)", false, true},
-        {"stop", "stop of a running scan or reading", false, true},
-        {"filters", "filters below 375 nm", false, true},
-        {"lamp", "deuterium lamp on", false, true},
-        {"mirror", "source mirror", false, true},
-        {"range", "190 to 900 nm", false, true},
-        {"speeds", "scan speeds by formula", false, true},
-        {"long_parts", "scan parts of up to 12,000 data", false, true},
-        {"cells", "cell changer", false, true},
+        // tried on the instrument with gbc-test, 2026-12-23: all steps passed
+        {"a5", "a byte A5 inside a command sent twice (501.06 nm and every 5.12 nm from there)", true, true},
+        {"stop", "stop of a running scan or reading", true, true},
+        {"filters", "filters below 375 nm", true, true},
+        {"lamp", "deuterium lamp on", true, true},
+        {"mirror", "source mirror", true, true},
+        {"range", "190 to 900 nm", true, true},
+        {"speeds", "scan speeds by formula", true, true},
+        {"long_parts", "scan parts of up to 12,000 data", true, true},
+        {"cells", "cell changer", true, true},
     };
     return t;
 }
