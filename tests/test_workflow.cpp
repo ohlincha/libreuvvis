@@ -211,25 +211,32 @@ private slots:
         p.endNm = 400;
         p.stepNm = 1;
         BlankInfo b;
-        QCOMPARE(blankStaleReason(b, "uv2101pc", p, t0, 60), QStringLiteral("no blank yet"));
+        const auto reason = [&b](const QString& kind, const ScanParams& q, const QDateTime& t, int max) {
+            Blank n = b;
+            n.instrument = kind;
+            n.params = q;
+            const QString why = blankMisfit(b, n);
+            return why.isEmpty() ? blankAgeReason(b, t, max) : why;
+        };
+        QCOMPARE(reason("uv2101pc", p, t0, 60), QStringLiteral("no blank yet"));
         b.valid = true;
         b.name = "water";
         b.time = t0;
         b.instrument = "uv2101pc";
         b.params = p;
-        QVERIFY(blankStaleReason(b, "uv2101pc", p, t0.addSecs(59 * 60), 60).isEmpty());
-        QVERIFY(blankStaleReason(b, "uv2101pc", p, t0.addSecs(61 * 60), 60).contains("older than 60 min"));
-        QVERIFY(blankStaleReason(b, "uv2101pc", p, t0.addSecs(600 * 60), 0).isEmpty());   // no age limit
-        QVERIFY(blankStaleReason(b, "lambda750", p, t0, 60).contains("another instrument"));
+        QVERIFY(reason("uv2101pc", p, t0.addSecs(59 * 60), 60).isEmpty());
+        QVERIFY(reason("uv2101pc", p, t0.addSecs(61 * 60), 60).contains("older than 60 min"));
+        QVERIFY(reason("uv2101pc", p, t0.addSecs(600 * 60), 0).isEmpty());   // no age limit
+        QVERIFY(reason("lambda750", p, t0, 60).contains("another instrument"));
         ScanParams q = p;
         q.endNm = 200;
-        QCOMPARE(blankStaleReason(b, "uv2101pc", q, t0, 60), QStringLiteral("the range changed"));
+        QCOMPARE(reason("uv2101pc", q, t0, 60), QStringLiteral("the range changed"));
         q = p;
         q.slitNm = 2;
-        QCOMPARE(blankStaleReason(b, "uv2101pc", q, t0, 60), QStringLiteral("the settings changed"));
+        QCOMPARE(reason("uv2101pc", q, t0, 60), QStringLiteral("the settings changed"));
         q = p;
         q.stepNm = 0.5;
-        QCOMPARE(blankStaleReason(b, "uv2101pc", q, t0, 60), QStringLiteral("the settings changed"));
+        QCOMPARE(reason("uv2101pc", q, t0, 60), QStringLiteral("the settings changed"));
     }
 
     // ---------------------------------------------------------------- series scheduling (pure)
@@ -909,6 +916,109 @@ private slots:
         bool reconnected = false;
         for (const auto& e : rig.session.log()->tail(5000)) reconnected = reconnected || e.text.contains("reconnecting");
         QVERIFY(reconnected);
+    }
+
+    // ---------------------------------------------------------------- a blank is used only where it belongs
+    void gbcSeriesSuspendedWithoutItsBlank() {
+        Rig rig("gbc920");
+        rig.h({{"cmd", "blank"}, {"nm", 520}});
+        QVERIFY(rig.h({{"cmd", "series_start"}, {"every", 10}, {"count", 3}, {"wavelengths", "520"}})["ok"].toBool());
+        const auto tick = [&rig] { rig.wf->tick(); rig.session.waitIdle(30000); };
+        tick();
+        QCOMPARE(rig.wf->series().points, 1);
+        rig.h({{"cmd", "reconnect"}});
+        rig.advance(10);
+        tick();
+        tick();
+        QCOMPARE(rig.wf->series().points, 1);   // not measured with another zero
+        QVERIFY(rig.wf->series().running);
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("blank"));
+        QVERIFY2(rig.wf->prompt().text.contains("suspended"), qPrintable(rig.wf->prompt().text));
+        rig.h({{"cmd", "continue"}});   // the blank
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("sample"));
+        rig.h({{"cmd", "continue"}});
+        tick();
+        QCOMPARE(rig.wf->series().points, 2);
+        // the slit changed between two points; no new blank: the series ends
+        QVERIFY(rig.h({{"cmd", "set"}, {"slit", 0.5}})["ok"].toBool());
+        rig.advance(10);
+        tick();
+        QCOMPARE(rig.wf->series().points, 2);
+        QVERIFY(rig.wf->prompt().text.contains("the slit changed"));
+        rig.h({{"cmd", "cancel"}});
+        QVERIFY(!rig.wf->series().running && !rig.wf->hasPrompt());
+    }
+    void lambdaReadBlankOverAReconnect() {   // raw energies: still good on the same connection
+        Rig rig("lambda750");
+        rig.h({{"cmd", "blank"}, {"nm", 520}});
+        rig.h({{"cmd", "reconnect"}});
+        QCOMPARE(rig.wf->readBlankReason({520}), QString());
+        QVERIFY(rig.h({{"cmd", "read"}, {"nm", 520}})["ok"].toBool());
+        QVERIFY(rig.session.readings().last().toObject()["A"].isDouble());
+        QCOMPARE(rig.session.usedBlank(), rig.wf->blank().id);
+        rig.h({{"cmd", "set"}, {"slit", 1.5}});
+        QCOMPARE(rig.wf->readBlankReason({520}), QStringLiteral("the slit changed"));
+    }
+    void readBlankFitsSlitAndHolder() {
+        Rig rig("gbc920");
+        rig.h({{"cmd", "set"}, {"slit", 2.0}, {"start", 600}, {"end", 500}});
+        for (const bool scan : {false, true}) {
+            rig.h(scan ? QJsonObject{{"cmd", "blank"}} : QJsonObject{{"cmd", "blank"}, {"nm", 520}});
+            QVERIFY2(rig.session.state()["last_ok"].toBool(), qPrintable(rig.session.state()["last_error"].toString()));
+            QCOMPARE(rig.wf->readBlankReason({520}), QString());
+            rig.h({{"cmd", "set"}, {"slit", 0.2}});
+            QCOMPARE(rig.wf->readBlankReason({520}), QStringLiteral("the slit changed"));
+            QVERIFY(!rig.h({{"cmd", "read"}, {"nm", 520}, {"prompt", false}})["ok"].toBool());
+            QVERIFY(rig.session.handle({{"cmd", "read_at"}, {"nm", 520}})["error"].toString().contains("the slit changed"));
+            rig.h({{"cmd", "set"}, {"slit", 2.0}});
+            QCOMPARE(rig.wf->readBlankReason({520}), QString());
+            rig.h({{"cmd", "instrument"}, {"cell_holder", "standard"}});
+            QCOMPARE(rig.wf->readBlankReason({520}), QStringLiteral("the cell holder changed"));
+            rig.h({{"cmd", "instrument"}, {"cell_holder", "thermostatted"}});
+        }
+    }
+    void clearedOrReplacedBlank() {
+        Rig rig("gbc920");
+        rig.h({{"cmd", "set"}, {"start", 600}, {"end", 500}});
+        rig.h({{"cmd", "blank"}, {"name", "water"}});
+        QCOMPARE(rig.wf->blankReason(), QString());
+        rig.h({{"cmd", "background"}, {"clear", true}});
+        QCOMPARE(rig.wf->blankReason(), QStringLiteral("no blank yet"));
+        QVERIFY(!rig.h({{"cmd", "measure"}, {"prompt", false}})["ok"].toBool());
+        rig.h({{"cmd", "blank"}, {"name", "water"}});
+        rig.h({{"cmd", "baseline"}});   // not the one the workflow would name
+        QCOMPARE(rig.wf->blankReason(), QStringLiteral("another blank was taken since"));
+        rig.h({{"cmd", "blank"}, {"name", "buffer"}});
+        QVERIFY(rig.h({{"cmd", "measure"}, {"name", "s"}, {"prompt", false}})["ok"].toBool());
+        QFile f(rig.folder() + "/s_001.json");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QJsonObject side = QJsonDocument::fromJson(f.readAll()).object();
+        QCOMPARE(side["blank"].toObject()["name"].toString(), QStringLiteral("buffer"));
+        QCOMPARE(side["blank"].toObject()["id"].toString(), rig.session.spectrum().meta["blank_id"].toString());
+    }
+    void settingsStayDuringAMeasurement() {
+        Rig rig("gbc920");
+        rig.h({{"cmd", "set"}, {"start", 600}, {"end", 500}, {"slit", 1.0}});
+        rig.h({{"cmd", "blank"}});
+        QVERIFY(rig.session.handle({{"cmd", "measure"}, {"name", "s"}, {"prompt", false}})["ok"].toBool());
+        QVERIFY(!rig.session.handle({{"cmd", "set"}, {"slit", 0.2}})["ok"].toBool());
+        rig.session.waitIdle(60000);
+        QFile f(rig.folder() + "/s_001.json");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(f.readAll()).object()["params"].toObject()["slit"].toDouble(), 1.0);
+        QCOMPARE(rig.session.spectrum().meta["slit_nm"].toDouble(), 1.0);
+    }
+    void queueAsksForANewBlank() {   // changed while it asks for the cuvette
+        Rig rig("gbc920");
+        rig.h({{"cmd", "set"}, {"start", 600}, {"end", 500}});
+        rig.h({{"cmd", "blank"}});
+        rig.h({{"cmd", "queue_set"}, {"names", "a,b"}});
+        rig.h({{"cmd", "queue_run"}});
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("queue"));
+        rig.h({{"cmd", "set"}, {"slit", 0.5}});
+        rig.h({{"cmd", "continue"}});
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("blank"));
+        QVERIFY(!QFile::exists(rig.folder() + "/a_001.json"));
     }
 
     // ---------------------------------------------------------------- the queue

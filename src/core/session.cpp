@@ -2,6 +2,7 @@
 
 #include "core/applog.h"
 
+#include <algorithm>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -246,7 +247,8 @@ QJsonObject Session::commandHelp() {
         {"disconnect", "close the port"},
         {"set", "start= end= step= slit= integration= speed= ordinate= sample_cell= blank_cell=  (nm, nm, nm, nm, s, fast|medium|slow|very slow, "
                 "A|%T|%R|E1|E2; null = the instrument's default)"},
-        {"scan", "measure with the parameters (a job; Lambda: shown as A when a background exists)"},
+        {"scan", "measure with the parameters (a job; Lambda: shown as A when a background exists). Refused if the blank kept does not "
+                 "fit the settings; no_baseline=true: uncorrected, and the file says so"},
         {"baseline", "UV-2101PC: the instrument's baseline (M); Lambda: a background scan kept here (a job)"},
         {"autozero", "auto zero (UV-2101PC X; Lambda 0%T calibration) (a job)"},
         {"goto", "nm=<wavelength>  (a job)"},
@@ -259,7 +261,7 @@ QJsonObject Session::commandHelp() {
                  "state.scan_armed (Lambda ERROR 140), clear the scan left armed on the instrument"},
         {"wait", "timeout=<s>: wait until the running job is done; returns its result"},
         {"spectrum", "which=current|background ordinate=A|%T|raw points=true|false"},
-        {"background", "clear=true to forget the Lambda background"},
+        {"background", "clear=true to forget the blank (UV-2101PC: its baseline stays in the instrument)"},
         {"save", "path=<file.csv|file.jdx> [which=current|background] [ordinate=A|%T|raw]"},
         {"open", "path=<file.SPC|file.csv>: show a file as the current spectrum"},
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
@@ -426,6 +428,69 @@ QJsonObject Session::cmdPlan(const QJsonObject& r) {
 
 static bool same(double a, double b) { return (std::isnan(a) && std::isnan(b)) || std::abs(a - b) < 1e-6; }
 
+static bool sameNm(double a, double b) { return std::abs(a - b) < 0.01; }
+
+QString blankMisfit(const Blank& b, const Blank& now) {
+    const ScanParams &was = b.params, &p = now.params;
+    if (!b.valid) return QStringLiteral("no blank yet");
+    if (b.instrument != now.instrument) return QStringLiteral("the blank was on another instrument");
+    if (b.connection != now.connection) return QStringLiteral("the blank was on another connection");
+    if (now.nms.isEmpty()) {
+        if (!b.nms.isEmpty()) return QStringLiteral("the blank was read at one wavelength only");
+        if (!same(was.startNm, p.startNm) || !same(was.endNm, p.endNm)) return QStringLiteral("the range changed");
+        if (!same(was.stepNm, p.stepNm) || !same(was.slitNm, p.slitNm) || !same(was.integrationS, p.integrationS) ||
+            was.speed != p.speed)
+            return QStringLiteral("the settings changed");
+    } else {
+        for (double nm : now.nms) {
+            if (b.nms.isEmpty()) {   // a scan that covers the wavelengths
+                const double lo = std::isfinite(b.lowNm) ? b.lowNm - 0.01 : std::min(was.startNm, was.endNm);
+                const double hi = std::isfinite(b.highNm) ? b.highNm + 0.01 : std::max(was.startNm, was.endNm);
+                if (nm < lo || nm > hi) return QStringLiteral("the blank does not cover %1 nm").arg(nm, 0, 'g', 6);
+            } else if (std::none_of(b.nms.begin(), b.nms.end(), [nm](double x) { return sameNm(x, nm); })) {
+                return QStringLiteral("the wavelength changed");
+            }
+        }
+        const auto d = makeDriver(b.instrument);
+        if (d && d->capabilities().slit && !same(was.slitNm, p.slitNm)) return QStringLiteral("the slit changed");
+    }
+    if (isEnergy(was) && !isEnergy(p)) return QStringLiteral("the settings changed");
+    if (was.blankCell != p.blankCell) return QStringLiteral("the blank is in another cell");
+    if (b.holder != now.holder) return QStringLiteral("the cell holder changed");
+    return {};
+}
+
+QString Session::connKey() const { return m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real"); }
+
+Blank Session::blankFor(const ScanParams& p, const QVector<double>& nms) const {
+    static std::atomic_int n{0};
+    Blank b;
+    b.params = p;
+    b.nms = nms;
+    b.time = QDateTime::currentDateTime();
+    b.id = b.time.toString("yyyyMMdd-HHmmss-") + QString::number(++n);
+    QMutexLocker l(&m_mutex);
+    b.instrument = m_kind;
+    b.connection = connKey();
+    if (m_kind == "gbc920") {   // as sent, else the default
+        QJsonObject v = m_instSettings;
+        for (const QJsonValue& s : makeDriver(m_kind)->capabilities().settings)
+            if (const QString k = s.toObject()["key"].toString(); !v.contains(k)) v[k] = s.toObject()["default"];
+        b.holder = v["cell_holder"].toString();
+        b.readingS = v["reading_s"].toString();
+    }
+    return b;
+}
+
+QString Session::blankReason(const Blank& b, const QVector<double>& nms) const {
+    const ScanParams p = params();
+    if (isEnergy(p)) return {};
+    const Blank kept = b.nms.isEmpty() ? scanBlank() : readBlank();
+    if (!b.valid || !kept.valid) return QStringLiteral("no blank yet");
+    if (b.instrument == kind() && b.id != kept.id) return QStringLiteral("another blank was taken since");
+    return blankMisfit(b, blankFor(p, nms));
+}
+
 // Every settable parameter gets a definite value (the instrument's, if it reports one, else the default), so the
 // program never leaves a setting "as it is" without knowing what that is.
 // replaceInvalid: also values the instrument does not take (on connect, after a switch of instrument); a "set"
@@ -585,7 +650,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         m_dryRun = dryRun;
         AppLog::instance().setSimulated(sim);
         m_identity = {};
-        m_instSettings = {};
+        m_instSettings = m_gbcSettings.value(connKey());   // the same connection again: the holder is still that one
         m_status = {};
         m_statusTime = 0;
         m_statusError.clear();
@@ -652,6 +717,15 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             io->close();
             return false;
         }
+        QJsonObject kept;   // GBC 920: the holder and reading time chosen on this connection (nothing is sent)
+        {
+            QMutexLocker l(&m_mutex);
+            kept = m_gbcSettings.value(connKey());
+        }
+        if (!kept.isEmpty() && !driver->applySettings(kept, &kept, e)) {
+            io->close();
+            return false;
+        }
         m_io = std::move(io);
         m_driver = std::move(driver);
         {
@@ -660,11 +734,14 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             m_identity = id;
             m_transportDesc = m_io->describe();
             // a background from another connection (the simulator, another port) is never used on this one
-            const QString conn = m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real");
-            if (!m_background.isEmpty() && (m_backgroundConn != conn || !id["initialised_before"].toBool(true))) {
+            const bool cold = !id["initialised_before"].toBool(true);
+            if (m_scanBlank.valid && (m_scanBlank.connection != connKey() || cold)) {
                 m_background = {};
+                m_scanBlank = {};
                 m_log.note("the background was dropped: a different connection");
             }
+            // readings: the GBC 920's were taken with a zero that the new connection does not know
+            if (m_readBlank.valid && (m_readBlank.connection != connKey() || cold || m_kind == "gbc920")) m_readBlank = {};
         }
         m_log.note("connected");
         m_log.event({{"kind", "identity"}, {"identity", id}, {"transport", m_io->describe()}});
@@ -729,6 +806,14 @@ QJsonObject Session::cmdSet(const QJsonObject& r) {
         const ScanParams was = params();   // a result is saved with the cell it was measured in
         if (isActive() && was.sampleCell && (p.sampleCell != was.sampleCell || p.blankCell != was.blankCell))
             return err("the cells cannot be changed during a measurement");
+        {   // one set of settings for the whole job, its result and its files
+            ScanParams q = was;
+            fillDefaults(&q, c);
+            QMutexLocker l(&m_mutex);
+            static const QStringList other{"connect", "instrument", "lamp", "clear"};
+            const bool measuring = m_job.isEmpty() ? m_ext && m_ext->active() : !other.contains(m_job);
+            if (measuring && p.toJson() != q.toJson()) return err("the settings cannot be changed during a measurement");
+        }
         if (!p.ordinate.isEmpty() && !c.ordinates.contains(p.ordinate))
             return err(c.ordinates.isEmpty() ? QStringLiteral("ordinate: absorbance only on this instrument")
                                              : "ordinate: one of " + c.ordinates.join(", "));
@@ -794,6 +879,7 @@ QJsonObject Session::cmdInstrumentSettings(const QJsonObject& r) {
         if (!m_driver->applySettings(values, &now, e)) return false;
         QMutexLocker l(&m_mutex);
         m_instSettings = now;
+        if (m_kind == "gbc920") m_gbcSettings[connKey()] = now;
         return true;
     });
     return ok({{"job", "instrument"}, {"started", true}, {"values", values}});
@@ -827,10 +913,20 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         // one wavelength for that long. A wavelength already set is not set again.
         const bool asBlank = r["blank"].toBool(false), zero = r["zero"].toBool(false) && caps.autoZero && nms.size() == 1;
         const double forS = nms.size() == 1 ? std::max(0.0, r["for_s"].toDouble(0)) : 0.0;
-        const bool bare = r["no_baseline"].toBool() && caps.baselineKind == "absorbance";   // the blank was skipped
-        const int cell = asBlank ? params().blankCell : params().sampleCell;
-        startJob(job, [this, nms, asBlank, zero, forS, bare, cell](QString* e) {
-            if (bare) m_driver->setBaselineData({});
+        const bool bare = r["no_baseline"].toBool();   // said to be uncorrected
+        const ScanParams p = params();   // for the whole job
+        Blank taken = blankFor(p, nms);
+        // which blank corrects it: the one read at these wavelengths, else the scan
+        const Blank onRead = readBlank(), onScan = scanBlank();
+        const bool fromRead = !asBlank && !bare && blankMisfit(onRead, taken).isEmpty();
+        const bool fromScan = !asBlank && !bare && !fromRead && blankMisfit(onScan, taken).isEmpty();
+        if (!asBlank && !bare && !fromRead && !fromScan && !isEnergy(p) && (onRead.valid || onScan.valid))
+            return err("The blank does not fit: " + blankMisfit(onRead.valid ? onRead : onScan, taken) +
+                       ". Take a new one, or read uncorrected with no_baseline=true.");
+        const QString used = fromRead ? onRead.id : fromScan ? onScan.id : QString();
+        const int cell = asBlank ? p.blankCell : p.sampleCell;
+        startJob(job, [this, nms, asBlank, zero, forS, fromRead, fromScan, used, taken, p, cell](QString* e) {
+            if (!fromScan) m_driver->setBaselineData({});
             if (!toCell(cell, e)) return false;
             QJsonArray out;
             QVector<QPair<double, double>> blanks;
@@ -849,7 +945,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                     QMutexLocker l(&m_mutex);
                     m_connectStep = t;
                 };
-                if (!m_driver->prepareReading(params(), e)) return false;
+                if (!m_driver->prepareReading(p, e)) return false;
                 if (!there) {
                     m_atNm = NAN;   // unknown until it has arrived
                     step(QStringLiteral("moving to %1 nm").arg(nm, 0, 'g', 6));
@@ -880,16 +976,17 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                         o["blank"] = true;
                     } else {
                         double b = NAN;
-                        bool fromRead = false;
-                        {
+                        if (fromRead) {
                             QMutexLocker l(&m_mutex);
-                            if (!bare) for (const auto& q : m_readBlank)
-                                if (std::abs(q.first - nm) < 1e-6) { b = q.second; fromRead = true; }
+                            for (const auto& q : m_blankReadings)
+                                if (sameNm(q.first, nm)) b = q.second;
                         }
+                        if (used.isEmpty()) o["uncorrected"] = true;
+                        else o["blank_id"] = used;
                         if (st.readingOrdinate == kAbs && std::isfinite(st.reading))
                             o["A"] = fromRead ? st.reading - b : st.reading;
                         if (st.readingOrdinate == kRaw && std::isfinite(st.reading)) {
-                            if (!fromRead) {   // Lambda: A from the background (blank) scan at this wavelength
+                            if (fromScan) {   // Lambda: A from the background (blank) scan at this wavelength
                                 const Spectrum bg = background();
                                 for (int i = 0; i + 1 < bg.size(); ++i)
                                     if ((nm - bg.x[i]) * (nm - bg.x[i + 1]) <= 0) {
@@ -925,8 +1022,12 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                     *e = "no reading on the blank";
                     return false;
                 }
-                m_readBlank = blanks;
+                m_blankReadings = blanks;
+                m_readBlank = taken;
+                m_readBlank.time = QDateTime::currentDateTime();
+                m_readBlank.valid = true;
             }
+            m_usedBlank = used;
             m_readings = out;
             return true;
         });
@@ -940,41 +1041,66 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
     ScanParams p = ScanParams::fromJson(r, params());
     QString e;
     if (!probe->validate(p, &e)) return err(e);
+    const Blank taken = blankFor(p, {}), kept = scanBlank();
+    const QString misfit = isEnergy(p) || !kept.valid ? QString() : blankMisfit(kept, taken);
+    if (job == "scan" && !misfit.isEmpty() && !r["no_baseline"].toBool())
+        return err("The blank does not fit: " + misfit +
+                   ". Take a new one (baseline), or scan uncorrected with no_baseline=true.");
     {
         QMutexLocker l(&m_mutex);
         m_params = p;
     }
+    const auto keep = [this, taken](const Spectrum& s) {   // caller holds m_mutex
+        m_scanBlank = taken;
+        m_scanBlank.time = QDateTime::currentDateTime();
+        m_scanBlank.valid = true;
+        if (s.isEmpty()) return;
+        m_scanBlank.lowNm = std::min(s.x.first(), s.x.last());
+        m_scanBlank.highNm = std::max(s.x.first(), s.x.last());
+        m_background = s;
+        m_background.meta["blank_id"] = taken.id;
+    };
     auto progress = [this](int done, int total, const Spectrum& part) { setProgress(done, total, part); };
     if (job == "baseline" && caps.baselineKind == "instrument") {
-        startJob(job, [this, p, progress](QString* e) { return m_driver->baseline(p, progress, m_stop, e); });
+        startJob(job, [this, p, progress, keep](QString* e) {
+            {
+                QMutexLocker l(&m_mutex);
+                m_scanBlank = {};   // the one in the instrument is replaced from here on
+            }
+            if (!m_driver->baseline(p, progress, m_stop, e)) return false;
+            QMutexLocker l(&m_mutex);
+            keep({});
+            return true;
+        });
     } else if (job == "baseline" && caps.baselineKind == "absorbance") {   // the driver's scan, kept here
-        startJob(job, [this, p, progress](QString* e) {
+        startJob(job, [this, p, progress, keep](QString* e) {
             if (!toCell(p.blankCell, e) || !m_driver->baseline(p, progress, m_stop, e)) return false;
             Spectrum s = m_driver->baselineData();
             s.title = "baseline";
             QMutexLocker l(&m_mutex);
             markSimulated(&s);
-            m_background = s;
-            m_backgroundConn = m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real");
+            keep(s);
             m_spectrum = s;
             return true;
         });
     } else if (job == "baseline") {   // Lambda: a background scan, kept here
-        startJob(job, [this, p, progress](QString* e) {
+        startJob(job, [this, p, progress, keep](QString* e) {
             Spectrum s;
             if (!m_driver->scan(p, &s, progress, m_stop, e)) return false;
             s.title = "background";
             QMutexLocker l(&m_mutex);
             markSimulated(&s);
-            m_background = s;
-            m_backgroundConn = m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real");
+            keep(s);
             m_spectrum = s;
             return true;
         });
     } else {
         const QString title = r["title"].toString();
-        const bool bare = r["no_baseline"].toBool() && caps.baselineKind == "absorbance";
-        startJob(job, [this, p, progress, title, bare](QString* e) {
+        const bool bare = r["no_baseline"].toBool();   // said to be uncorrected
+        const QString used = bare || isEnergy(p) || !kept.valid ? QString() : kept.id;
+        // the UV-2101PC corrects with the baseline in it, whatever is asked for: said in the file
+        const bool still = bare && kept.valid && caps.baselineKind == "instrument";
+        startJob(job, [this, p, progress, title, bare, used, still, misfit](QString* e) {
             Spectrum s;
             if (bare) m_driver->setBaselineData({});
             if (!toCell(p.sampleCell, e)) return false;
@@ -988,8 +1114,15 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
             }
             s.title = title.isEmpty() ? QStringLiteral("scan ") + s.time.toString("yyyy-MM-dd HH:mm:ss") : title;
             QMutexLocker l(&m_mutex);
-            if (p.ordinate == "E1" || p.ordinate == "E2") {   // single beam: the energy itself, no blank
+            m_usedBlank = used;
+            if (!used.isEmpty()) s.meta["blank_id"] = used;
+            else if (!isEnergy(p)) s.meta["uncorrected"] = true;
+            if (still) s.meta["note"] = "no new blank: the instrument still applied its last baseline" +
+                                        (misfit.isEmpty() ? QString() : " (" + misfit + ")");
+            if (isEnergy(p)) {   // single beam: the energy itself, no blank
                 s.meta["energy"] = p.ordinate;
+            } else if (s.ordinate == kRaw && used.isEmpty()) {
+                if (bare) s.meta["note"] = "raw: no blank was used";
             } else if (s.ordinate == kRaw && !m_background.isEmpty()) {
                 Spectrum a;
                 QString e2;
@@ -998,6 +1131,9 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                     s = a;
                 } else {
                     s.meta["note"] = "raw: background does not match (" + e2 + "); take a new baseline";
+                    s.meta.remove("blank_id");
+                    s.meta["uncorrected"] = true;
+                    m_usedBlank.clear();
                 }
             }
             markSimulated(&s);
@@ -1025,9 +1161,9 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
         QString e;
         bool r = false;
         if (job != "read_at") m_atNm = NAN;   // anything else may move the monochromator
-        if (job == "connect" || job == "baseline" || (job == "autozero" && m_kind == "gbc920")) {
+        if (job == "baseline" || (job == "autozero" && m_kind != "lambda750")) {   // (the Lambda's is only a 0 %T)
             QMutexLocker l(&m_mutex);
-            m_readBlank.clear();
+            m_readBlank = {};
         }
         if (job != "connect" && !m_driver) e = "not connected";
         else {
@@ -1186,8 +1322,11 @@ QJsonObject Session::cmdSpectrum(const QJsonObject& r) {
 
 QJsonObject Session::cmdBackground(const QJsonObject& r) {
     if (r["clear"].toBool()) {
+        if (m_busy) return err("busy with " + m_job);
         QMutexLocker l(&m_mutex);
         m_background = {};
+        m_readBlank = {};
+        if (m_kind != "uv2101pc") m_scanBlank = {};   // (that one stays in the instrument)
     }
     return ok({{"background", background().toJson(false)}});
 }

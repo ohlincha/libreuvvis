@@ -7,6 +7,7 @@
 #include "core/spectrum.h"
 #include "core/trafficlog.h"
 
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSet>
@@ -21,6 +22,23 @@ class QThread;
 class QTimer;
 
 namespace uvvis {
+
+// What a blank was taken with. The session gives every blank an id, which the saved files name. nms empty: a scan;
+// else read at these wavelengths only.
+struct Blank {
+    bool valid = false;
+    QString id;
+    QString instrument;      // driver kind
+    QString connection;      // instrument, port and simulated/real
+    ScanParams params;
+    QVector<double> nms;
+    double lowNm = NAN, highNm = NAN;   // a scan: where its points really end (NaN: as params)
+    QString holder, readingS;           // GBC 920: cell holder, reading time
+    QDateTime time;
+};
+// The one rule: does this blank fit a measurement with the settings of `now` (its nms empty: a scan)? "" or why not.
+QString blankMisfit(const Blank& b, const Blank& now);
+inline bool isEnergy(const ScanParams& p) { return p.ordinate == "E1" || p.ordinate == "E2"; }   // single beam: no blank
 
 // Something that adds commands to a Session (the measuring workflow: autosave, blanks, series, queue). Its commands
 // are tried before the Session's own; its state appears under "workflow" in "state".
@@ -69,11 +87,11 @@ public:
     // The extension's procedure state changed (emits idle() when nothing is running any more).
     void checkIdle();
     QJsonArray readings() const;   // the result of the last read_at job
-    bool hasReadBlank(double nm) const {   // a blank reading at this wavelength is kept
-        QMutexLocker l(&m_mutex);
-        for (const auto& q : m_readBlank) if (std::abs(q.first - nm) < 1e-6) return true;
-        return false;
-    }
+    Blank scanBlank() const { QMutexLocker l(&m_mutex); return m_scanBlank; }   // the last baseline (background) scan
+    Blank readBlank() const { QMutexLocker l(&m_mutex); return m_readBlank; }   // the last blank read at wavelengths
+    // Is b still the blank kept here, and does it fit the settings now (nms empty: a scan, else readings at nms)?
+    QString blankReason(const Blank& b, const QVector<double>& nms) const;
+    QString usedBlank() const { QMutexLocker l(&m_mutex); return m_usedBlank; }   // the id the last scan or reading used ("": none)
     bool needsInit() const { QMutexLocker l(&m_mutex); return m_needsInit; }   // (also while not connected)
     bool isConnected() const;
     bool waitIdle(int timeoutMs);   // runs an event loop until no job is running
@@ -111,6 +129,8 @@ private:
     QJsonObject cmdReconnect(const QJsonObject& r);
     QJsonObject cmdInstrumentSettings(const QJsonObject& r);
 
+    QString connKey() const;     // caller holds m_mutex
+    Blank blankFor(const ScanParams& p, const QVector<double>& nms) const;   // a blank or measurement with p, now
     void startJob(const QString& job, std::function<bool(QString*)> work);
     void pollStatus();
     bool toCell(int cell, QString* e);   // (nothing without a cell changer)
@@ -132,7 +152,6 @@ private:
     bool m_connected = false;
     QString m_kind, m_port, m_transportDesc;
     bool m_simulated = false, m_dryRun = false;
-    QString m_backgroundConn;   // the connection the background was measured on
     void markSimulated(Spectrum* s) const;   // caller holds m_mutex
     QJsonObject m_identity;
     InstrumentStatus m_status;
@@ -153,7 +172,10 @@ private:
     Spectrum m_spectrum, m_background, m_partial;
     QString m_logFile;
     QJsonArray m_readings;
-    QVector<QPair<double, double>> m_readBlank;   // nm, the blank's reading (read_at blank=true)
+    Blank m_scanBlank, m_readBlank;   // m_scanBlank: of m_background (UV-2101PC: of the baseline in the instrument)
+    QVector<QPair<double, double>> m_blankReadings;   // m_readBlank's: nm, reading (read_at blank=true)
+    QString m_usedBlank;
+    QHash<QString, QJsonObject> m_gbcSettings;   // GBC 920: holder and reading time by connection, for connecting again
     QJsonObject m_lastConnect;      // the last successful connect request (for reconnect)
     QSet<QString> m_approvedPorts;  // "kind|port" the operator approved (the GUI restores them at start)
 

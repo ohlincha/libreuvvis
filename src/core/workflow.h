@@ -36,22 +36,14 @@ QVector<Preset> rangePresets();   // vis, uvvis, nir, uvvisnir, then sphere (%R,
 QString presetFor(const ScanParams& p);   // the preset id these parameters match, or "custom"
 
 // ---- blanks
-struct BlankInfo {
-    bool valid = false;
+struct BlankInfo : Blank {   // (session.h: what it was taken with, and whether it fits)
     QString name;            // what the blank was, e.g. "water"
-    QDateTime time;
-    QString instrument;      // driver kind
-    ScanParams params;
     QString file;            // the saved record (name_NNN), if any
     bool autoZeroed = false;
-    QString connection;      // port and simulated/real when it was measured: a new connection drops the blank
-    QVector<double> nms;     // a blank read at these wavelengths only (Single wavelength, readings); empty: a scan
     QJsonObject toJson(const QDateTime& now) const;
 };
-// Why a new blank is needed now ("" = the blank is still good): none yet, another instrument, other range or
-// settings, or older than maxAgeMin minutes (0 = no age limit).
-QString blankStaleReason(const BlankInfo& b, const QString& instrument, const ScanParams& p, const QDateTime& now,
-                         int maxAgeMin);
+// "" or: the blank is older than maxAgeMin minutes (0 = no age limit).
+QString blankAgeReason(const Blank& b, const QDateTime& now, int maxAgeMin);
 
 // ---- time series scheduling
 struct SeriesSchedule {
@@ -178,6 +170,9 @@ public:
     BlankInfo blank() const { return m_blank; }
     QString blankReason() const;   // "" if the blank is still good
     QString readBlankReason(const QVector<double>& nms) const;   // the same, for readings at these wavelengths
+    // Why the blank does not fit a scan (nms empty) or readings, whatever its age ("": it fits, or was skipped).
+    QString blankMisfits(const QVector<double>& nms) const;
+    bool blankUsed() const;        // the last scan or reading was corrected with blank()
     QList<QJsonObject> today(bool allOperators = false) const;
 
     struct SeriesPoint { double t; QDateTime time; QVector<double> values; QString file; };   // file: the spectrum (full scans)

@@ -173,10 +173,26 @@ private slots:
         QCOMPARE(a.ordinate, kAbs);
         QCOMPARE(a.x[15], 970.0);
         QVERIFY(std::abs(a.y[15] - 0.27) < 0.01);
-        // a background from another range does not apply
-        QVERIFY(s.handle({{"cmd", "scan"}, {"start", 800}, {"end", 790}, {"step", 1}})["ok"].toBool());
+        QVERIFY(!s.spectrum().meta["blank_id"].toString().isEmpty());
+        // a background from another range does not apply: refused, unless it is said to be uncorrected
+        const QJsonObject no = s.handle({{"cmd", "scan"}, {"start", 800}, {"end", 790}, {"step", 1}});
+        QVERIFY(!no["ok"].toBool());
+        QVERIFY2(no["error"].toString().contains("the range changed"), qPrintable(no["error"].toString()));
+        QCOMPARE(s.params().startNm, 1000.0);
+        QVERIFY(s.handle({{"cmd", "scan"}, {"start", 800}, {"end", 790}, {"step", 1}, {"no_baseline", true}})["ok"].toBool());
         QVERIFY(waitJob(s));
         QCOMPARE(s.spectrum().ordinate, kRaw);
+        QVERIFY(s.spectrum().meta["uncorrected"].toBool());
+        // the settings are those of the job until it is done
+        s.handle({{"cmd", "sim"}, {"key", "time_scale"}, {"value", 1}});
+        QVERIFY(s.handle({{"cmd", "scan"}, {"no_baseline", true}})["ok"].toBool());
+        QVERIFY(s.handle({{"cmd", "set"}, {"step", 1}})["ok"].toBool());   // (nothing changed)
+        QVERIFY(s.handle({{"cmd", "set"}, {"step", 2}})["error"].toString().contains("during a measurement"));
+        QVERIFY(!s.handle({{"cmd", "background"}, {"clear", true}})["ok"].toBool());
+        s.handle({{"cmd", "stop"}});
+        QVERIFY(waitJob(s));
+        QCOMPARE(s.params().stepNm, 1.0);
+        QVERIFY(s.handle({{"cmd", "set"}, {"step", 2}})["ok"].toBool());
     }
 
     void lambdaDetectorModule() {   // Banshee: 60 mm sphere until 2026-12-03, standard 2D module from 2026-12-07

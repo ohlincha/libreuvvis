@@ -1090,6 +1090,33 @@ private slots:
         QCOMPARE(run({{"cmd", "read_at"}, {"nm", 520}}), QString());
         QCOMPARE(s.state()["status"].toObject()["wavelength_nm"].toDouble(), 520.0);
         QVERIFY(std::abs(s.state()["readings"].toArray().last().toObject()["A"].toDouble() - 0.82) < 0.01);
+        // a baseline that does not belong to the scan is not used, and not without saying so
+        for (const QJsonObject& change : {QJsonObject{{"blank_cell", 2}}, QJsonObject{{"slit", 0.4}}, QJsonObject{{"end", 515}},
+                                          QJsonObject{{"speed", "200 nm/min"}}}) {
+            const QJsonObject was = s.params().toJson();
+            QJsonObject c = change;
+            c["cmd"] = "set";
+            QVERIFY(s.handle(c)["ok"].toBool());
+            const QString e = run({{"cmd", "scan"}});
+            QVERIFY2(e.contains("The blank does not fit"), qPrintable(e));
+            c = was;
+            c["cmd"] = "set";
+            QVERIFY(s.handle(c)["ok"].toBool());
+        }
+        s.handle({{"cmd", "set"}, {"slit", 0.4}});
+        QCOMPARE(run({{"cmd", "scan"}, {"no_baseline", true}}), QString());
+        QVERIFY(s.spectrum().meta["uncorrected"].toBool() && s.spectrum().meta["zero"].toString() != "baseline");
+        // the holder and the reading time stay over a new connection: cell 6 is where it was
+        QCOMPARE(run({{"cmd", "instrument"}, {"cell_holder", "standard"}, {"reading_s", "0.2"}}), QString());
+        QCOMPARE(run({{"cmd", "reconnect"}}), QString());
+        QCOMPARE(s.state()["instrument_settings"].toObject()["cell_holder"].toString(), QStringLiteral("standard"));
+        QCOMPARE(s.state()["instrument_settings"].toObject()["reading_s"].toString(), QStringLiteral("0.2"));
+        s.handle({{"cmd", "set"}, {"sample_cell", 6}});
+        QCOMPARE(run({{"cmd", "read_at"}, {"nm", 520}, {"no_baseline", true}}), QString());
+        bool there = false;
+        for (const auto& e : s.log()->tail(5000))
+            there = there || e.bytes.contains(gbc920::changerMove(gbc920::cellPosition("standard", 6)));
+        QVERIFY(there);
     }
 };
 
