@@ -672,7 +672,7 @@ QStringList Gbc920Driver::fitParams(ScanParams* p, const QString& chosen) const 
         for (const Speed& x : speeds())
             if (x.code == iv->speed) s = &x;
     } else {
-        iv = findInterval(s->code, p->stepNm);
+        if (std::isfinite(p->stepNm)) iv = findInterval(s->code, p->stepNm);
         if (!iv && s->name == own.defaultSpeed) iv = findInterval(s->code, own.defaultStep);
         if (!iv) iv = findInterval(s->code, NAN);
     }
@@ -1061,6 +1061,10 @@ bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
             if (error) *error = kDoor;
             return false;
         }
+        if (cancelled()) {   // Stop while the lamp was being lit
+            if (error) *error = "stopped";
+            return false;
+        }
         if (!sendGroup(Place::Mirror, {frame(0x04, QByteArray(1, mirror ? 1 : 0))}, error)
             || !waitUntil([&] { return m_st.d2Mirror == mirror && m_st.idle(); }, 30000, "source mirror", error))
             return false;
@@ -1132,8 +1136,9 @@ bool Gbc920Driver::homeCells(QString* error) {
         if (error) *error = "No cell changer is fitted.";
         return false;
     }
-    if (m_st.door) {
-        if (error) *error = kDoor;
+    if (!ready(error)) return false;   // again: the door as it is now
+    if (cancelled()) {
+        if (error) *error = "stopped";
         return false;
     }
     if (!sendGroup(Place::ChangerHome, {frame(0x13, QByteArray("\x00\x41\x01\x00\x02", 5))}, error) || !waitChanger(error)

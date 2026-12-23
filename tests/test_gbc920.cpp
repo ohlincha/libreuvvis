@@ -463,6 +463,12 @@ private slots:
         QCOMPARE(Gbc920Driver().capabilities().defaultSpeed, QStringLiteral("199.5 nm/min"));   // an ordinary spectrum
         QCOMPARE(Gbc920Driver().capabilities().defaultStep, 0.997);
         QCOMPARE(Gbc920Driver().capabilities().defaultSlit, 2.0);
+        for (const char* speed : {"", "199.5 nm/min"}) {   // a step left open: the default, not the first one of that speed
+            ScanParams p;
+            p.speed = speed;
+            Gbc920Driver().fitParams(&p);
+            QCOMPARE(p.stepNm, 0.997);
+        }
         QCOMPARE(only.capabilities().minNm, 400.0);
         QCOMPARE(only.capabilities().maxNm, 800.0);
         QCOMPARE(only.capabilities().speeds, (QStringList{"48 nm/min", "15.6 nm/min"}));
@@ -596,13 +602,14 @@ private slots:
         QVERIFY2(r.d.gotoCell(2, &r.e), qPrintable(r.e));
         QCOMPARE(r.sent().mid(r.sent().size() - 5), (QVector<QByteArray>{frame(0x11, "\x41"), h("a52006130041010002"),
                  frame(0x11, "\x41"), changerMove(cellPosition("standard", 2)), frame(0x11, "\x41")}));
-        // Stop on the way home: it arrives there, and does not go on to the cell
+        // Stop before it moves: it stays
         r.d.applySettings({{"cell_holder", "thermostatted"}}, nullptr, &r.e);
         r.cancel = true;
         QVERIFY(!r.d.gotoCell(6, &r.e));
         QCOMPARE(r.e, QStringLiteral("stopped"));
         r.cancel = false;
-        QCOMPARE(r.d.cell(), 1);
+        QCOMPARE(r.d.cell(), 0);
+        QVERIFY(!r.sent().last().contains(QByteArray("\x13", 1)) && r.sent().last() == frame(0x11, "\x41"));
         r.d.applySettings({{"cell_holder", "standard"}}, nullptr, &r.e);
         QVERIFY(r.sim->setOption("changer", "jammed", nullptr));
         QVERIFY(!r.d.gotoCell(6, &r.e));
