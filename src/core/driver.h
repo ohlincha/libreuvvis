@@ -61,6 +61,7 @@ struct Capabilities {
     // program always knows the instrument's setting (the vendor programs did the same).
     double defaultStep = 1, defaultSlit = NAN, defaultIntegration = NAN;
     QString defaultSpeed;
+    bool keepSlit = true;   // the slit the instrument has is the first proposal (else defaultSlit: the GBC always starts at 0.2 nm)
     QStringList notes;            // what is unknown or missing
     // Instrument settings (not per scan), for the "instrument" command and the GUI's Instrument settings dialog:
     // [{"key", "label", "type": "choice"|"number", "choices": [...], "min", "max", "default", "advanced", "note"}]

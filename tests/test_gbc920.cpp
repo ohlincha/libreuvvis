@@ -459,6 +459,10 @@ private slots:
         // the window's choices
         Gbc920Driver only;
         only.setConfirmed(Confirmed::only({}));
+        QCOMPARE(only.capabilities().defaultSpeed, QStringLiteral("48 nm/min"));
+        QCOMPARE(Gbc920Driver().capabilities().defaultSpeed, QStringLiteral("199.5 nm/min"));   // an ordinary spectrum
+        QCOMPARE(Gbc920Driver().capabilities().defaultStep, 0.997);
+        QCOMPARE(Gbc920Driver().capabilities().defaultSlit, 2.0);
         QCOMPARE(only.capabilities().minNm, 400.0);
         QCOMPARE(only.capabilities().maxNm, 800.0);
         QCOMPARE(only.capabilities().speeds, (QStringList{"48 nm/min", "15.6 nm/min"}));
@@ -1057,6 +1061,8 @@ private slots:
         QCOMPARE(run({{"cmd", "initialise"}}), QString());
         QVERIFY(s.isConnected() && !s.needsInit());
         QVERIFY(!s.handle({{"cmd", "initialise"}})["ok"].toBool());
+        QCOMPARE(s.params().stepNm, 0.997);   // an ordinary spectrum by default
+        QVERIFY(s.handle({{"cmd", "set"}, {"speed", "48 nm/min"}, {"step", 0.06}})["ok"].toBool());
         QCOMPARE(run({{"cmd", "baseline"}, {"start", 530}, {"end", 510}}), QString());
         QCOMPARE(s.background().size(), 335);
         QCOMPARE(run({{"cmd", "reconnect"}, {"sim_cold", false}}), QString());

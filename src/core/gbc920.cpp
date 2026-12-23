@@ -541,6 +541,7 @@ Capabilities Gbc920Driver::capabilities() const {
             if (s.code == i.speed && std::abs(s.nmPerMin - 200) < 5 && std::abs(i.nominal - 1) < 0.02 && allowed(s, m_may)) {
                 c.defaultStep = i.nominal;
                 c.defaultSlit = 2;
+                c.keepSlit = false;
                 c.defaultSpeed = s.name;
             }
     c.autoZero = c.baseline = c.gotoWavelength = c.stopScan = true;
@@ -664,18 +665,20 @@ QStringList Gbc920Driver::fitParams(ScanParams* p, const QString& chosen) const 
         for (const Interval& i : intervals())
             for (const Speed& x : speeds())
                 if (!iv && x.code == i.speed && allowed(x, m_may) && std::abs(i.nominal - p->stepNm) < 1e-6) iv = &i;
-    const Speed* s = findSpeed(p->speed);
-    if (!s || !allowed(*s, m_may)) s = &speeds()[0];
+    const Capabilities own = capabilities();
+    const Speed* s = findSpeed(p->speed.isEmpty() ? own.defaultSpeed : p->speed);
+    if (!s || !allowed(*s, m_may)) s = findSpeed(own.defaultSpeed);
     if (iv) {
         for (const Speed& x : speeds())
             if (x.code == iv->speed) s = &x;
     } else {
         iv = findInterval(s->code, p->stepNm);
+        if (!iv && s->name == own.defaultSpeed) iv = findInterval(s->code, own.defaultStep);
         if (!iv) iv = findInterval(s->code, NAN);
     }
     p->speed = s->name;
     p->stepNm = iv->nominal;
-    if (!std::isfinite(p->slitNm)) p->slitNm = 0.2;
+    if (!std::isfinite(p->slitNm)) p->slitNm = own.defaultSlit;
     p->slitNm = std::round(std::min(2.0, std::max(0.1, p->slitNm)) * 10) / 10;
     for (int* cell : {&p->sampleCell, &p->blankCell})
         if (*cell < 1 || *cell > kCells) *cell = m_may.has("cells") ? 1 : 0;

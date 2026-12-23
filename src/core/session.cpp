@@ -672,7 +672,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             const Capabilities caps = m_driver->capabilities();
             InstrumentStatus now;
             QString se;
-            const double slitNow = caps.slit && m_driver->status(&now, &se) ? now.slitNm : NAN;
+            const double slitNow = caps.slit && caps.keepSlit && m_driver->status(&now, &se) ? now.slitNm : NAN;
             QMutexLocker l(&m_mutex);
             fillDefaults(&m_params, caps, slitNow, true);
             m_driver->fitParams(&m_params);   // (the pairs that fillDefaults does not know)

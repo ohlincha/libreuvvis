@@ -200,9 +200,10 @@ private slots:
         QVERIFY(simulate(*w, "gbc920"));
         QVERIFY(shows(*w, "range 900 to 250 nm (was 1000 to 250)"));
         QVERIFY(shows(*w, "slit 2 nm (was 5)"));
-        QVERIFY(shows(*w, "step 0.06 nm (was 1)"));
+        QVERIFY(shows(*w, "step 0.997 nm (was 1)"));
         QCOMPARE(w->session()->params().startNm, 900.0);
         QCOMPARE(w->session()->params().slitNm, 2.0);
+        QCOMPARE(w->session()->params().speed, QStringLiteral("199.5 nm/min"));
         QVERIFY(!boxWith(*w, "E1") && !boxWith(*w, "%R") && boxWith(*w, "%T"));
         QVERIFY(!shows(*w, "Lamps:"));
         QVERIFY(button(*w, "Vis")->isVisible() && button(*w, "UV–Vis")->isVisible());
