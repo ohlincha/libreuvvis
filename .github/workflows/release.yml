@@ -74,6 +74,13 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: What failed (a Windows test program prints nothing by itself)
+        if: failure()
+        run: |
+          Get-Content build\Testing\Temporary\LastTestsFailed.log | ForEach-Object {
+            $t = $_.Split(":")[1]; $x = Get-ChildItem -Recurse build -Filter "$t.exe" | Select-Object -First 1
+            if ($x) { Start-Process -Wait -NoNewWindow $x.FullName -ArgumentList "-o","$t.txt,txt"; Select-String -Path "$t.txt" -Pattern "FAIL!|Totals" -Context 0,4 }
+          }
       - run: cmake --install build --prefix dist/LibreUVVis
       - name: Deploy Qt
         run: |
@@ -139,6 +146,13 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: What failed (a Windows test program prints nothing by itself)
+        if: failure()
+        run: |
+          Get-Content build\Testing\Temporary\LastTestsFailed.log | ForEach-Object {
+            $t = $_.Split(":")[1]; $x = Get-ChildItem -Recurse build -Filter "$t.exe" | Select-Object -First 1
+            if ($x) { Start-Process -Wait -NoNewWindow $x.FullName -ArgumentList "-o","$t.txt,txt"; Select-String -Path "$t.txt" -Pattern "FAIL!|Totals" -Context 0,4 }
+          }
       - run: cmake --install build --prefix dist/LibreUVVis
       - name: Deploy Qt, swap in the Windows 7 Qt DLLs, app-local VC++ runtime
         run: |
