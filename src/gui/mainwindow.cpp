@@ -2900,11 +2900,11 @@ void MainWindow::onEnter() {
 
 void MainWindow::applyCustomParams() {
     QJsonObject r{{"cmd", "preset_set"}, {"name", "custom"}, {"start", m_start->value()}, {"end", m_end->value()}};
-    r["step"] = m_stepBox->isVisible() ? m_stepBox->currentData().toDouble() : m_step->value();
+    r["step"] = m_stepBox->count() > 0 ? m_stepBox->currentData().toDouble() : m_step->value();
     if (m_slit->isEnabled() || m_slitBox->isEnabled())
         r["slit"] = m_slitBox->isVisible() ? m_slitBox->currentData().toDouble() : m_slit->value();
     if (m_avgBox->isVisibleTo(this)) r["integration"] = m_avgBox->currentData().toDouble() > 0 ? m_avgBox->currentData().toDouble() : m_resp->value();
-    if (m_speed->isVisible()) r["speed"] = m_speed->currentData().toString();
+    if (m_speed->count() > 0) r["speed"] = m_speed->currentData().toString();
     if (m_capsKind == "gbc920") {   // speed and step belong together: the one just chosen decides
         if (sender() == m_speed) r.remove("step");
         else if (sender() == m_stepBox) r.remove("speed");
@@ -3188,6 +3188,7 @@ void MainWindow::refresh() {
         m_form->setRowVisible(m_rangeRow, !sw);
         m_form->setRowVisible(m_presetRow, !sw);
         m_stepPair->setVisible(!sw);
+        m_form->setRowVisible(m_speed, !sw && m_speed->count() > 0);   // (scans only)
         m_slitTag->setVisible(!sw);
         m_stepSlitLabel->setText(sw ? "Slit" : "Step");
         m_form->setRowVisible(m_estimate, false);   // the scan time is in Speed
@@ -3331,7 +3332,6 @@ void MainWindow::refresh() {
         m_step->setVisible(!stepList);
         m_slitBox->setVisible(slitList);
         m_slit->setVisible(!slitList);
-        m_form->setRowVisible(m_speed, m_speed->count() > 0);
         m_form->setRowVisible(m_resp->parentWidget(), caps["integration"].toBool());
         m_form->setRowVisible(m_ordinate, !caps["ordinates"].toArray().isEmpty());
     }

@@ -535,6 +535,14 @@ Capabilities Gbc920Driver::capabilities() const {
     c.defaultStep = 0.06;
     c.defaultSlit = 0.2;
     c.defaultSpeed = speeds()[0].name;
+    // an ordinary spectrum: about 200 nm/min, a point every nm, slit 2 nm (800 to 400 nm in 2 min; the slowest takes 9)
+    for (const Interval& i : intervals())
+        for (const Speed& s : speeds())
+            if (s.code == i.speed && std::abs(s.nmPerMin - 200) < 5 && std::abs(i.nominal - 1) < 0.02 && allowed(s, m_may)) {
+                c.defaultStep = i.nominal;
+                c.defaultSlit = 2;
+                c.defaultSpeed = s.name;
+            }
     c.autoZero = c.baseline = c.gotoWavelength = c.stopScan = true;
     c.autoZeroKind = "800nm";
     c.baselineKind = "absorbance";
