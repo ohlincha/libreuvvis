@@ -326,11 +326,13 @@ int scanPoints(double startNm, double endNm, const Interval& iv) {
     return int(iv.speed == 0x10 || iv.speed == 0x30 ? std::ceil(n) : std::floor(n + 1e-6)) + 1;
 }
 
-QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int maxFrames) {
+QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int maxFrames, double minNm) {
     // The roundings reproduce all recorded scans, the 700-400 nm one (10 parts) included.
     const int total = scanPoints(startNm, endNm, iv);
     const double units = 50 * iv.nm;   // per point
     const auto exact = [&](int point) { return 50 * startNm + 200 - point * units; };
+    // where the data of a point begin: half an interval above it, rounded as in all recorded commands
+    const auto edge = [&](double x) { return int(std::floor(x + units / 2 + units / iv.frames / 2 + 0.85)); };
     QVector<Part> parts;
     for (int first = 0; first < total;) {
         Part p;
@@ -347,9 +349,10 @@ QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int max
         p.points = last - first + 1;
         p.frames = p.points * iv.frames;
         p.pos = parts.isEmpty() ? position(startNm) : int(std::floor(exact(first) + 0.53));
-        p.high = parts.isEmpty() ? p.pos + int(units) : parts.last().low;
-        p.low = int(std::floor(exact(last) - 1 + 0.63));
-        if (last == total - 1) p.low = std::max(p.low, position(endNm) - 1);
+        p.high = parts.isEmpty() ? edge(p.pos) : parts.last().low;
+        p.low = edge(exact(last + 1));
+        if (last == total - 1)   // as recorded; the grating is never sent below the range (it runs on by itself)
+            p.low = std::max({p.low, position(endNm) - int(std::ceil(units / 2 - 1e-3)) + 1, position(minNm) - 1});
         parts.append(p);
         first = last + 1;
     }
@@ -570,7 +573,7 @@ QStringList Gbc920Driver::scanPlan(const ScanParams& p) const {
     QString e;
     if (!validate(p, &e)) return {e};
     const Speed* sp = findSpeed(p.speed);
-    const QVector<Part> parts = planScan(p.startNm, p.endNm, *findInterval(sp->code, p.stepNm), m_may.maxFrames());
+    const QVector<Part> parts = planScan(p.startNm, p.endNm, *findInterval(sp->code, p.stepNm), m_may.maxFrames(), m_may.minNm());
     QStringList l;
     if (std::isfinite(p.slitNm))
         l << hex(frame(0x06, QByteArray(1, char(std::lround(p.slitNm * 10))))) + QStringLiteral("  slit, if it changes");
@@ -626,7 +629,7 @@ bool Gbc920Driver::validate(const ScanParams& p, QString* error) const {
         return no(QStringLiteral("at %1 the data interval is %2 nm").arg(s->name, l.join(" or ")));
     }
     if (!m_may.has("a5"))   // known before anything moves, not in the middle of the scan
-        for (const Part& q : planScan(p.startNm, p.endNm, *findInterval(s->code, p.stepNm), m_may.maxFrames()))
+        for (const Part& q : planScan(p.startNm, p.endNm, *findInterval(s->code, p.stepNm), m_may.maxFrames(), m_may.minNm()))
             if ((u16(q.pos) + u16(q.low) + u16(q.high) + u16(q.frames)).contains(char(0xA5)))
                 return no("this range needs a command not yet tried on the instrument; start 0.1 nm higher or lower");
     if (std::isfinite(p.slitNm)) {
@@ -699,7 +702,7 @@ bool Gbc920Driver::prepareReading(const ScanParams& p, QString* error) {
 
 double Gbc920Driver::estimateScanSeconds(const ScanParams& p) const {
     if (!validate(p, nullptr)) return NAN;
-    const QVector<Part> parts = planScan(p.startNm, p.endNm, *findInterval(findSpeed(p.speed)->code, p.stepNm), m_may.maxFrames());
+    const QVector<Part> parts = planScan(p.startNm, p.endNm, *findInterval(findSpeed(p.speed)->code, p.stepNm), m_may.maxFrames(), m_may.minNm());
     double s = 0;
     for (const Part& q : parts) s += q.frames / kFramesPerSecond + 8;   // 7 to 9 s between parts
     return s;
@@ -1382,7 +1385,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
     if (!validate(p, error)) return false;
     const Speed* speed = findSpeed(p.speed);
     const Interval iv = *findInterval(speed->code, p.stepNm);
-    const QVector<Part> parts = planScan(p.startNm, p.endNm, iv, m_may.maxFrames());
+    const QVector<Part> parts = planScan(p.startNm, p.endNm, iv, m_may.maxFrames(), m_may.minNm());
     const int total = scanPoints(p.startNm, p.endNm, iv);
     if (!ready(error)) return false;
     if (std::isfinite(p.slitNm) && !setSlit(int(std::lround(p.slitNm * 10)), error)) return false;

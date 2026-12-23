@@ -149,7 +149,8 @@ struct Part {
     int low, high, frames;
     int first, points;           // index of the first point, points in this part
 };
-QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int maxFrames = kMaxFrames);
+// The data of a point are taken half an interval above to half an interval below its wavelength, as by the vendor program.
+QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int maxFrames = kMaxFrames, double minNm = 190);
 int scanPoints(double startNm, double endNm, const Interval& iv);
 
 // The allow-list. Commands go out in groups, exactly as recorded; each group is only valid at its own place.

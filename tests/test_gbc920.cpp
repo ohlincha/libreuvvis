@@ -149,6 +149,11 @@ private slots:
         QCOMPARE(cmds(params(415, 400)), QByteArray("d65104" "e74ed8513000e805"));
         QCOMPARE(cmds(params(410, 405)), QByteArray("dc5004" "e14fde503000fe01"));
         QCOMPARE(cmds(params(410, 405, "48 nm/min", 0.08)), QByteArray("dc5004" "e14fdf5030000002"));
+        // 750 to 400 nm at 192 nm/min, 24 readings per point: half an interval (24 units) above and below each point
+        const QVector<Part> v = planScan(750, 399.6, {192, 24, 0.96, 0.96});
+        QCOMPARE(v.size(), 3);
+        QCOMPARE((QList<int>{v[0].pos, v[0].low, v[0].high, v[0].frames, v[1].pos, v[1].low, v[1].high, v[1].frames, v[2].pos, v[2].high, v[2].frames}),
+                 (QList<int>{37700, 35133, 37725, 1296, 35108, 27645, 35133, 3744, 27620, 27645, 3744}));
         // every part of any allowed scan passes the allow-list, covers all points once
         for (const Interval& iv : intervals()) {
             const bool recorded = iv.speed == 0x30 || iv.speed == 0x10;
@@ -158,7 +163,7 @@ private slots:
                 for (double end : {400.0, 549.99, 550.0, 700.0, start - 1}) {
                     if (end > start - 1) continue;
                     int points = 0;
-                    for (const Part& q : planScan(start, end, iv)) {
+                    for (const Part& q : planScan(start, end, iv, kMaxFrames, 400)) {
                         QCOMPARE(q.first, points);
                         points += q.points;
                         QString why;
@@ -307,6 +312,26 @@ private slots:
         // a baseline that does not cover the range is not used, and says so
         QVERIFY2(r.scan(params(570, 540), &s), qPrintable(r.e));
         QVERIFY(s.meta["note"].toString().contains("does not cover"));
+    }
+
+    void middleOfTheInterval() {   // 1 nm per point on the side of a band: no shift by half a point
+        Rig r(0.002);
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        const ScanParams p = params(560, 480, "199.5 nm/min", 0.997);
+        QString why;
+        QVERIFY2(r.d.validate(p, &why), qPrintable(why));
+        QVERIFY2(r.d.baseline(p, {}, r.stop, &r.e), qPrintable(r.e));
+        r.set("sample", true);
+        Spectrum s;
+        QVERIFY2(r.scan(p, &s), qPrintable(r.e));
+        double up = 0, down = 0;   // mean errors on the two sides of the band at 520 nm
+        int n = 0, m = 0;
+        for (int i = 0; i < s.size(); ++i) {
+            const double d = s.y[i] - r.sim->absorbanceAt(s.x[i]);
+            if (std::abs(s.x[i] - 498) < 8) down += d, ++n;
+            if (std::abs(s.x[i] - 542) < 8) up += d, ++m;
+        }
+        QVERIFY2(std::abs(down / n) < 0.003 && std::abs(up / m) < 0.003, qPrintable(QString("%1 %2").arg(down / n).arg(up / m)));
     }
 
     void stopKeepsTheRunningPart() {   // without the stop command

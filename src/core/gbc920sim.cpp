@@ -238,7 +238,7 @@ void Gbc920Simulator::start(const QByteArray& body, double t) {
         const bool slow = word(5) == 16;
         m_stopped = false;
         m_dataStart = t + (word(5) < 40 ? slow ? 3.4 : 4.2 : word(5) < 90 ? 2.5 : 1.8);
-        m_scanFrom = wavelength(m_pos);
+        m_scanFrom = wavelength(word(3)) - 0.02;   // from there on, not from where the grating was
         m_scanPerFrame = slow ? intervals()[2].nm / 16 : nmPerFrame(word(5));
         m_drop = m_maxSpeed && word(5) > m_maxSpeed ? m_frames / 2 : -1;
         m_actionEnd = m_dataStart + m_frames / kFramesPerSecond + 1.5;
