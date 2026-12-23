@@ -1,22 +1,25 @@
 # LibreUVVis
 
-Open software for the lab's UV/Vis spectrophotometers, one program for both instruments, replacing the vendor
+Open software for the lab's UV/Vis spectrophotometers, one program for all of them, replacing the vendor
 software over their RS-232 ports:
 
 | Instrument | Protocol | Driver |
 |---|---|---|
 | PerkinElmer **Lambda 750** UV/Vis/NIR (very likely also the Lambda 900, whose firmware it shares) | [protocols/perkinelmer-lambda-750.md](protocols/perkinelmer-lambda-750.md) | status, scan (start, end, data interval, UV/Vis slit, response time, ordinate A / %T / %R / E1 / E2), background and absorbance, auto zero (0 %T), go to wavelength, stop; Advanced settings: sample beam (holder A/B), attenuators, beam mask, NIR slit (servo or fixed), NIR response, detector gains, grating, detector and lamp change, filter table (0.6.27, emulated against the vendor software, untested on the instrument); UV lamp off/on (0.6.28, untested on the instrument) |
 | Shimadzu **UV-2101PC** | [protocols/shimadzu-uv-2101pc.md](protocols/shimadzu-uv-2101pc.md) | status, Photometer On if needed, scan (start, end, data interval, slit, speed), stop, the instrument's baseline, auto zero, go to wavelength, lamp state (read only); reads the vendor's `.SPC` files (Abs, %T, %R, Energy) |
-| GBC **UV/VIS 920** | [protocols/gbc-920.md](protocols/gbc-920.md) | driver and simulator (status, initialise, go to, reading, scan and baseline, 400-800 nm; **untested on the instrument**); 190-900 nm, more speeds, an immediate stop and the cell changer are written but switched off until tried on the instrument (`LibreUVVisCLI gbc-test`); opens the saved spectra `.UVD` (absorbance, transmittance) with date, slit and speed |
+| GBC **UV/VIS 920** | [protocols/gbc-920.md](protocols/gbc-920.md) | status, initialise, go to, reading, scan and baseline from 190 to 900 nm (deuterium lamp switched as needed), slit, seven speeds from 9.6 to 1002 nm/min, immediate stop, cell changer (6 cells); opens the saved spectra `.UVD` (absorbance, transmittance) with date, slit and speed |
 
-**Latest release: [0.8.8](https://github.com/ohlincha/libreuvvis/releases/latest)** (22 December 2026): File ▸ Open also opens spectra saved by a GBC UV/VIS 920 (.UVD), with date, slit and speed beside the plot. 0.8.7: One instrument menu at the top left, the same in every program: Files only, the instrument, or the Simulator; choosing never connects (press Connect), and the last choice is selected again next time. 0.8.6: Series: one plot bar (Overlay, Stacked, Heat map, A vs t); A vs t at several wavelengths in one plot; the newest spectrum stays on the plot while the next scan fills in. 0.8.5: Start on the sign-in page takes the highlighted name however it was chosen (mouse, keyboard or assistive tools) and asks for one if none is chosen. 0.8.4: The demo (--demo lambda750 --mode series-heatmap) shows a reaction series overlaid, stacked and as a heat map; a demo never touches your own settings or data. 0.8.3: The simulator runs 10 times faster and a series in it follows a reaction (a band at 420 nm turning into one at 520 nm), to see in Overlay, Stacked or Heat map. 0.8.2: Signed out after a while without input? Sign in again and the settings and the blank are as you left them. 0.8.1: Calibrate asks before switching between Spectrum and Single wavelength (a new calibration; the current one stays saved), and a calibration is never measured two ways. 0.8.0: File ▸ Open opens everything the program saves (opened files are never changed); Help ▸ Instructions and Methods and references. Installers for Windows (also Windows 7), macOS and Linux.
+**Latest release: [0.8.9](https://github.com/ohlincha/libreuvvis/releases/latest)** (23 December 2026): GBC UV/VIS 920: measures from the window, 190 to 900 nm, with its cell changer (choose the cell of the sample and of the blank). 0.8.8: File ▸ Open also opens spectra saved by a GBC UV/VIS 920 (.UVD), with date, slit and speed beside the plot. 0.8.7: One instrument menu at the top left, the same in every program: Files only, the instrument, or the Simulator; choosing never connects (press Connect), and the last choice is selected again next time. 0.8.6: Series: one plot bar (Overlay, Stacked, Heat map, A vs t); A vs t at several wavelengths in one plot; the newest spectrum stays on the plot while the next scan fills in. 0.8.5: Start on the sign-in page takes the highlighted name however it was chosen (mouse, keyboard or assistive tools) and asks for one if none is chosen. 0.8.4: The demo (--demo lambda750 --mode series-heatmap) shows a reaction series overlaid, stacked and as a heat map; a demo never touches your own settings or data. 0.8.3: The simulator runs 10 times faster and a series in it follows a reaction (a band at 420 nm turning into one at 520 nm), to see in Overlay, Stacked or Heat map. 0.8.2: Signed out after a while without input? Sign in again and the settings and the blank are as you left them. 0.8.1: Calibrate asks before switching between Spectrum and Single wavelength (a new calibration; the current one stays saved), and a calibration is never measured two ways. 0.8.0: File ▸ Open opens everything the program saves (opened files are never changed); Help ▸ Instructions and Methods and references. Installers for Windows (also Windows 7), macOS and Linux.
 
 > **Shimadzu UV-2101PC: tested 2026-12-02: cold connect, self-test, one scan** (with 0.6.1). **Lambda 750: tested 2026-12-02: connect, 0 %T, scans** (0.6.5 left a finished scan open on the instrument; fixed in 0.6.7, untested). The protocols were worked out by listening to the vendor software (a passive
 > serial tap and [LibreTap](https://github.com/ohlincha/libretap)'s Tick recorder on the instrument PCs); the drivers
 > were tested only against simulators that answer as the instruments did in those recordings, and the parsers against
 > the recordings themselves. Try it with the operator watching.
 >
-> **GBC UV/VIS 920: can be used from the window (initialise, spectrum, single wavelength, series, blank), on the simulator only so far; untested on the instrument.**
+> **GBC UV/VIS 920: tested 2026-12-23: connect, initialise, readings and scans from 190 to 900 nm, stop, cell changer.** The same
+> dye solution scanned by the vendor program and by LibreUVVis agreed within 0.4 % in height (mean difference 0.001 A) with a shift of
+> 0.4 nm, corrected in 0.8.9 (the correction itself has run on the simulator only). Not tested: absorbance against a certified
+> standard, a series of samples over the cells. Above about 850 nm there is little light: use a wide slit.
 
 **0.7.7:** the Lambda 750 reports which detector module is fitted (the standard detector module or the 60 mm
 integrating sphere; both answers seen on the instrument), and the simulator has either (*Instrument → Simulator:
@@ -33,12 +36,13 @@ reports another module.
 ## Safety
 
 - LibreUVVis sends **only command forms the vendor software was seen to send**, with parameters inside the seen
-  forms. Every outgoing command is checked against an allowlist right before it is written; anything else is refused
+  forms. (GBC UV/VIS 920: also the few commands that were tried one by one on the instrument, listed in its
+  protocol file.) Every outgoing command is checked against an allowlist right before it is written; anything else is refused
   and logged.
 - **Lamps only on the operator's command**: the UV-2101PC's lamps are switched only when the operator asks
   (click the lamp status, or Instrument → Lamps), with a confirmation before switching one off; their state is read
   only after the photometer is initialised, because the query hangs an uninitialised one. The Lambda's UV (deuterium)
-  lamp is switched the same way (0.6.28, untested on the instrument); its tungsten lamp never. No Energy mode (UVPC switches the other lamp off in it). No raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,
+  lamp is switched the same way (0.6.28, untested on the instrument); its tungsten lamp never. The GBC UV/VIS 920's deuterium lamp is lit by itself when a wavelength of 350 nm or less is measured, and put out afterwards. No Energy mode (UVPC switches the other lamp off in it). No raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,
   detector, filter, gain or attenuator tables.
 - The program **asks the operator before the first byte** goes to an instrument (headless use needs an explicit
   `yes`). **Dry run** (command line only) shows what would be sent, with a simulator answering. If the connection drops during a time

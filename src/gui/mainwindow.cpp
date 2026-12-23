@@ -2216,8 +2216,8 @@ void MainWindow::buildMenus() {
                            "Author: <b>C. André Ohlin</b>, Umeå University<br>"
                            "<a href='https://github.com/ohlincha/libreuvvis'>github.com/ohlincha/libreuvvis</a><br><br>"
                            "MIT licence. Fonts: Inter and JetBrains Mono (SIL OFL).<br><br>"
-                           "Tested with: UV-2101PC (connection, initialisation, scan) and Lambda 750 (connection, "
-                           "auto zero, scans).<br><br>"
+                           "Tested with: UV-2101PC (connection, initialisation, scan), Lambda 750 (connection, "
+                           "auto zero, scans) and UV/VIS 920 (connection, initialisation, readings, scans, cell changer).<br><br>"
                            "Scripts and agents can control this session: <tt>LibreUVVisCLI --remote state</tt> "
                            "(see AGENTS.md).<br><br>" + m_serverInfo +
                            "<br><br>Not affiliated with PerkinElmer, Shimadzu or GBC.");
@@ -4136,6 +4136,7 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
         m_session.handle({{"cmd", "preset_set"}, {"name", "custom"}, {"start", 650}, {"end", 350}, {"step", 2}});
     else
         m_session.handle({{"cmd", "preset_set"}, {"name", "vis"}});
+    if (kind == "gbc920") m_session.handle({{"cmd", "set"}, {"speed", "500.9 nm/min"}, {"sample_cell", 2}});   // (the usual speed takes minutes)
     m_session.handle({{"cmd", "sample"}, {"name", "dye_A"}});
     m_session.handle({{"cmd", "blank"}, {"name", "water"}});
     m_session.waitIdle(60000);

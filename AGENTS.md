@@ -4,7 +4,8 @@ Everything LibreUVVis does can be driven and read as JSON by `LibreUVVisCLI` (in
 macOS inside `LibreUVVis.app/Contents/MacOS/`). Use it to troubleshoot an instrument together with the operator: see
 the status, the traffic (every byte both ways), run scans, compare with the vendor software's traffic.
 
-**Real hardware:** UV-2101PC tested 2026-12-02: cold connect, self-test, one scan (0.6.1). Lambda 750 tested 2026-12-02 (connect, 0 %T, scans; the 0.6.7 scan-end fix untested). Treat every other result from a real
+**Real hardware:** UV-2101PC tested 2026-12-02: cold connect, self-test, one scan (0.6.1). Lambda 750 tested 2026-12-02 (connect, 0 %T, scans; the 0.6.7 scan-end fix untested). GBC UV/VIS 920 tested 2026-12-23
+(connect, initialise, readings, scans, stop, cell changer). Treat every other result from a real
 instrument as a first test, and say so.
 
 ## Rules
@@ -53,13 +54,12 @@ LibreUVVisCLI convert IN OUT.csv                    # any file it opens (.SPC, G
 LibreUVVisCLI check-recording SESSION --instrument lambda750|uv2101pc [--compare FILE.SPC]
 ```
 
-`LibreUVVisCLI gbc-test --port /dev/ttyUSB0` tries, one step at a time, what the GBC UV/VIS 920 driver expects but has
-never seen the instrument do. Only with a person beside the instrument (both beams empty, compartment closed). Either
+`LibreUVVisCLI gbc-test --port /dev/ttyUSB0` tries, one step at a time, what the GBC UV/VIS 920 driver relies on (all
+passed on one instrument, 2026-12-23; for another one). Only with a person beside the instrument (both beams empty, compartment closed). Either
 one call per step (`... step 4 --go`; results are kept in the `--log` folder), or lines on standard input: `list`,
 `status`, `next`, `step 4 go` or `{"cmd":"step","n":4,"go":true}`, `init go`, `rest`, `summary`, `quit`. Without `go` a
 step that moves something or lights a lamp only tells what it would do: ask the person, then repeat with `go`. After
-anything unexpected it puts the instrument to rest and takes no step until `status` is normal. `summary` gives the line for
-the settings file (`[gbc920]`, `confirmed=...`) that switches the confirmed capabilities on. Rehearse with
+anything unexpected it puts the instrument to rest and takes no step until `status` is normal. `summary` lists what passed. Rehearse with
 `--port sim:gbc920` (misbehaviour: `sim key=lamp_fails value=true`).
 
 Every command prints one JSON object per line with `"ok": true|false` (and `"error"`), exit code 0 or 1.
@@ -70,11 +70,12 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | command | arguments | notes |
 |---|---|---|
 | `state` | | `connected`, `instrument`, `status` (phase, wavelength, live reading, age), `warm_up` (what the instrument reports), `busy`, `job`, `progress`, `last_job`/`last_ok`/`last_error`, `params`, `capabilities` (incl. `notes`: what is unknown), `log_file`, `workflow` |
-| `connect` | `instrument` (`lambda750`, `uv2101pc`), `port` (or `sim`), `dry_run`, `yes`, Lambda simulator: `sim_module` (`2d` standard detector module, default; `sphere` 60 mm integrating sphere) | a job; `state.identity.module` = `2d`, `sphere` or empty |
+| `connect` | `instrument` (`lambda750`, `uv2101pc`, `gbc920`), `port` (or `sim`), `dry_run`, `yes`, Lambda simulator: `sim_module` (`2d` standard detector module, default; `sphere` 60 mm integrating sphere) | a job; `state.identity.module` = `2d`, `sphere` or empty |
 | `reset` | | clear a scan left on the instrument (Lambda: SYST:STOP until ERROR 110, as the vendor's Stop). `stop` while idle does the same when `state.scan_armed` |
-| `initialise` | | UV-2101PC only, and only when the operator asks: a connect that found the photometer not initialised fails with `not initialised: …` and `state.initialise.needed`; this connects again and runs the vendor's Photometer On (12-step self-test, about 4.5 min). Progress: `state.initialise` (`steps`, `left_s`). `sim_cold=true` on connect simulates it |
+| `initialise` | | GBC UV/VIS 920 (about 3 min; all cells out, compartment closed): `connect` succeeds on one that is not initialised, with a `note` and `state.initialise.needed`; it measures only after `initialise`. UV-2101PC: only when the operator asks: a connect that found the photometer not initialised fails with `not initialised: …` and `state.initialise.needed`; this connects again and runs the vendor's Photometer On (12-step self-test, about 4.5 min). Progress: `state.initialise` (`steps`, `left_s`). `sim_cold=true` on connect simulates it |
 | `disconnect` | | |
-| `set` | `start`, `end`, `step`, `slit`, `integration`, `ordinate` | nm, nm, nm, nm, s, A/%T/%R/E1/E2 (Lambda 750; E1/E2: energy, no blank); `null` = leave as it is. Scans run downward (start > end) |
+| `quit` | | `serve` only: disconnects (lamps as at `disconnect`) and ends it; refused while a job runs |
+| `set` | `start`, `end`, `step`, `slit`, `integration`, `speed`, `ordinate`; GBC 920: `sample_cell`, `blank_cell` (1 to 6; the changer goes there before each sample or blank) | nm, nm, nm, nm, s, A/%T/%R/E1/E2 (Lambda 750; E1/E2: energy, no blank); `null` = leave as it is. Scans run downward (start > end) |
 | `scan` | the same, optional | a job. UV-2101PC: absorbance. Lambda: raw energy, or A if a matching background exists |
 | `baseline` | | UV-2101PC: the instrument's own baseline. Lambda: a background scan (blank in the beam), kept for A |
 | `autozero` | | a job |
