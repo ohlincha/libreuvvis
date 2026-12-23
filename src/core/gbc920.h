@@ -26,8 +26,9 @@ constexpr double kLampChangeNm = 350;    // at and below: deuterium lamp
 constexpr double kZeroNm = 800;          // where A0 is read
 constexpr int kZeroFrames = 80;
 constexpr double kFramesPerSecond = 80;
-constexpr int kInitSeconds = 180;         // the initialisation, about
+constexpr int kInitSeconds = 180;         // the initialisation, about (160 to 180 s seen, and the slit after it)
 constexpr double kDark = 1000;           // counts without light, both beams
+constexpr double kWeakLight = 1000;      // reference counts per frame above the dark: below, a point is uncertain
 
 // ---- what the instrument has been seen to do. A function that is not confirmed is refused in normal use.
 struct Capability {
@@ -110,6 +111,7 @@ struct Status {
     bool d2Mirror = false;       // byte 20: source mirror at the deuterium lamp
     bool doubleBeam = false;     // byte 25: beam mode, as set by 0A
     int gain = 0, pos = 0, slit = 0, filter = 0;
+    int changer = 0;             // bytes 21 and 22: the cell changer's motor steps from home, counted by the instrument
     bool idle() const { return !queued && !grating && !slitMoving && !filterMoving && !source && !sending
                                        && !motor1 && !motor2; }
     bool needsInit() const { return uninitialised || grating == 5; }
@@ -225,7 +227,8 @@ public:
     void setConfirmed(const gbc920::Confirmed& c) { m_may = c; }   // default: labConfirmed()
     // The cell changer (capability "cells"). Its position is counted here from home, so home comes first.
     bool homeCells(QString* error);
-    bool gotoCell(int cell, QString* error);  // 1 to 6; goes home first if the position is not known
+    // 1 to 6. Goes home first if the position is not known; the instrument's own count of the steps must then agree.
+    bool gotoCell(int cell, QString* error) override;
     int cell() const { return m_cell; }       // 0: not known
 
 private:
@@ -237,7 +240,7 @@ private:
     bool waitUntil(const std::function<bool()>& done, int timeoutMs, const QString& what, QString* error,
                    const std::function<void()>& each = {});
     bool waitSettled(int pos, int slit, int filter, int timeoutMs, QString* error);   // -1: any
-    bool ready(QString* error);  // answers, initialised, idle, compartment closed
+    bool ready(QString* error);  // answers, initialised, idle, compartment closed, the changer where it was left
     bool initialise(QString* error);
     bool setSlit(int tenths, QString* error);
     bool moveTo(int pos, int filter, bool betweenParts, QString* error);
@@ -274,10 +277,11 @@ private:
     int m_cell = 0, m_cellSteps = 0;
 };
 
-// Answers like the 920 in the recordings, byte by byte. Spectra are synthetic (bands at 520 and 640 nm with a sample).
+// Answers like the 920 in the recordings and in the instrument test of 2026-12-23 (times, counts, detector voltage), byte
+// by byte. Spectra are synthetic (bands at 520 and 640 nm with a sample).
 // Options besides the common ones: "cold" (not initialised), "door_open", "off" (does not answer),
 // "drop_frame" (the next transfer lacks one data frame), "garbage" (some bytes that belong to no frame, now).
-// Misbehaviour of what has not been tried on the instrument: "ignore_stop", "lamp_fails" (the deuterium lamp never
+// Misbehaviour (never seen on the instrument): "ignore_stop", "lamp_fails" (the deuterium lamp never
 // gets ready), "changer" ("ok", "jammed": the motor never stops, "stuck": it never moves, "absent"), "single_a5" (a
 // doubled A5 is not understood), "max_speed" (above it data are missing), "no_data" (readings and scans are ignored), "mirror_stuck",
 // "cell_spacing" (motor steps), "blocked_cell" (1 to 6; 0: none).
@@ -306,6 +310,7 @@ private:
     QByteArray statusFrame(double t) const;
     QByteArray dataFrame(double nm);
     int posAt(double t) const;
+    int changerAt(double t) const;
 
     gbc920::RequestParser m_parser;
     std::deque<Queued> m_queue;
@@ -317,7 +322,10 @@ private:
     int m_low = 0;
     double m_lampOn = 0, m_mirrorEnd = 0, m_motorEnd = 0;
     bool m_d2 = false, m_d2Pending = false, m_mirror = false, m_double = true;
-    int m_changer = 0;                        // steps from home
+    int m_changer = 0;                        // steps from home (at the end of the movement)
+    int m_changerFrom = 0;
+    double m_motorStart = 0;
+    bool m_homing = false, m_stopped = false;
     double m_spacing = 210;                   // of the simulated holder: windows with walls between them
     int m_blockedCell = 0;
     QString m_changerState = QStringLiteral("ok");

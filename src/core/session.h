@@ -68,6 +68,7 @@ public:
     // The extension's procedure state changed (emits idle() when nothing is running any more).
     void checkIdle();
     QJsonArray readings() const;   // the result of the last read_at job
+    bool needsInit() const { QMutexLocker l(&m_mutex); return m_needsInit; }   // (also while not connected)
     bool isConnected() const;
     bool waitIdle(int timeoutMs);   // runs an event loop until no job is running
     Spectrum spectrum() const;      // as measured or opened
@@ -106,6 +107,7 @@ private:
 
     void startJob(const QString& job, std::function<bool(QString*)> work);
     void pollStatus();
+    bool toCell(int cell, QString* e);   // (nothing without a cell changer)
     bool dropIfLost();
     QString lostMessage() const;
     std::atomic_bool m_lampLeftOn{false};       // GBC 920: the deuterium lamp was on when the connection was lost

@@ -81,6 +81,7 @@ QString blankStaleReason(const BlankInfo& b, const QString& instrument, const Sc
         !same(b.params.integrationS, p.integrationS) || b.params.speed != p.speed ||
         b.params.ordinate == "E1" || b.params.ordinate == "E2")
         return QStringLiteral("the settings changed");
+    if (b.params.blankCell != p.blankCell) return QStringLiteral("the blank is in another cell");
     if (maxAgeMin > 0 && b.time.secsTo(now) > qint64(maxAgeMin) * 60)
         return QStringLiteral("the blank is older than %1 min").arg(maxAgeMin);
     return {};
@@ -365,6 +366,7 @@ QString Workflow::readBlankReason(const QVector<double>& nms) const {
     if (p.ordinate == "E1" || p.ordinate == "E2") return {};
     if (!m_blank.valid) return QStringLiteral("no blank yet");
     if (m_blank.instrument != m_session->kind()) return QStringLiteral("the blank was on another instrument");
+    if (m_blank.params.blankCell != p.blankCell) return QStringLiteral("the blank is in another cell");
     if (!m_blank.nms.isEmpty()) {   // a blank read at its wavelengths: the same wavelengths only
         for (double nm : nms) {
             bool found = false;
@@ -647,6 +649,7 @@ void Workflow::endProcedure(bool r, const QString& e) {
 
 QString Workflow::checkReady() const {
     if (!m_session->isConnected()) return QStringLiteral("not connected");
+    if (m_session->needsInit()) return QStringLiteral("The instrument is not initialised. Initialise it first (about 3 minutes, all cells out).");
     if (m_procActive) return "busy with " + m_procName;
     if (m_session->isBusy()) return QStringLiteral("the instrument is busy");
     return {};
@@ -671,9 +674,10 @@ QJsonObject Workflow::sidecarBase(const QString& kind) const {
                                        {"dry_run", st["dry_run"]}}},
             {"operator", m_settings.currentOperator()}, {"params", m_session->params().toJson()},
             {"blank", m_blank.toJson(now())}, {"saved", now().toString(Qt::ISODateWithMs)},
-            {"untested_on_hardware", k == "gbc920"}};
+            {"untested_on_hardware", false}};
     o["hardware_testing"] = k == "uv2101pc" ? "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan"
-                          : k == "gbc920" ? "GBC UV/VIS 920: not tested on the instrument yet"
+                          : k == "gbc920" ? "GBC UV/VIS 920 tested 2026-12-23: connect, initialise, readings and scans at 190 to 900 nm, stop, cell changer; "
+                                             "the absorbance not compared with a standard"
                                             : "Lambda 750 tested 2026-12-02: connect, 0 %T, scans";
     if (st["simulated"].toBool()) o["SIMULATED"] = "not a measurement: the simulator answered (no instrument)";
     if (!m_blankSkipped.isEmpty()) {   // no blank was used: don't name the stale one
@@ -2125,7 +2129,8 @@ bool Workflow::applyMethodSettings(const QJsonObject& s, QString* error) {
     }
     // scan parameters: the defaults (null = the instrument's default), then the method's
     QJsonObject set{{"cmd", "set"}, {"start", 800}, {"end", 400}, {"step", QJsonValue()}, {"slit", QJsonValue()},
-                    {"integration", QJsonValue()}, {"speed", QJsonValue()}, {"ordinate", QJsonValue()}, {"fit", true}};
+                    {"integration", QJsonValue()}, {"speed", QJsonValue()}, {"ordinate", QJsonValue()}, {"sample_cell", 0}, {"blank_cell", 0},
+                    {"fit", true}};
     const QJsonObject p = s["params"].toObject();
     for (auto it = p.begin(); it != p.end(); ++it) set[it.key()] = it.value();
     QJsonObject r = m_session->handle(set);

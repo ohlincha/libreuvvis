@@ -208,6 +208,8 @@ private:
     bool m_doorOpen = false;               // the instrument reports its sample compartment open: nothing can be measured
     QLabel* m_doorBanner = nullptr;
     QWidget* m_simBox = nullptr;           // left panel: which instrument the simulator is
+    QComboBox *m_sampleCell = nullptr, *m_blankCell = nullptr;   // the cell changer
+    QWidget* m_cellRow = nullptr;
     QComboBox* m_simKind = nullptr;
     QAction *m_lampsAct = nullptr, *m_rawAct = nullptr, *m_simSphere = nullptr, *m_simDoor = nullptr, *m_simColdAct = nullptr;
     QString simKind() const;               // the simulated instrument chosen last

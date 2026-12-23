@@ -84,6 +84,8 @@ QJsonObject ApiServer::waitResult() const {
     const QJsonObject st = m_session->state();
     QJsonObject o{{"ok", st["last_ok"].toBool()}, {"job", st["last_job"]}, {"idle", !m_session->isActive()}};
     if (!st["last_ok"].toBool()) o["error"] = st["last_error"];
+    if (st["last_job"].toString() == "connect" && st["initialise"].toObject().contains("text"))
+        o["note"] = st["initialise"].toObject()["text"];
     return o;
 }
 
@@ -110,6 +112,25 @@ void ApiServer::onReadyRead(QLocalSocket* s) {
             if (!m_session->isActive()) reply(s, waitResult());
             else m_waiters.append({s, deadline});
             continue;
+        }
+        if (cmd == "quit") {   // as disconnect (lamps too), then the end of serve
+            if (!m_quit) {
+                reply(s, {{"ok", false}, {"error", "quit is for LibreUVVisCLI serve; close the window instead"}});
+                continue;
+            }
+            if (m_session->isActive()) {
+                reply(s, {{"ok", false}, {"error", "busy; stop it first (stop, then wait)"}});
+                continue;
+            }
+            const QJsonObject d = m_session->isConnected() ? m_session->handle({{"cmd", "disconnect"}}) : QJsonObject{{"ok", true}};
+            if (!d["ok"].toBool()) {
+                reply(s, d);
+                continue;
+            }
+            reply(s, {{"ok", true}, {"quit", true}});
+            s->waitForBytesWritten(1000);
+            m_quit();
+            return;
         }
         const QJsonObject resp = m_session->handle(req);
         if (req["wait"].toBool() && resp["ok"].toBool() && resp["started"].toBool() && m_session->isActive())

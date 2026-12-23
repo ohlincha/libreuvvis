@@ -36,14 +36,22 @@ struct Rig {
         d.setCancel(&cancel);
     }
     void set(const char* k, bool on) { QVERIFY(sim->setOption(k, on, &e)); }
-    bool connect() { QJsonObject id; return d.connectInstrument(&id, &e); }
+    int asked = 0;   // connections that asked which accessory is fitted
+    bool connect() {
+        QJsonObject id;
+        const bool ok = d.connectInstrument(&id, &e);
+        if (ok && id["initialised_before"].toBool() && d.capabilities().cells) ++asked;
+        return ok;
+    }
     bool scan(const ScanParams& p, Spectrum* s, const ProgressFn& f = {}) { return d.scan(p, s, f, stop, &e); }
-    // what was sent, without the status questions
+    // what was sent, without the status questions and the accessory question of each connection
     QVector<QByteArray> sent() const {
         RequestParser rp;
         QVector<QByteArray> v;
+        int skip = asked;
         for (const QByteArray& f : rp.feed(sim->received()))
-            if (f != frame(0x01)) v.append(f);
+            if (f == frame(0x11, "\x41") && skip > 0) --skip;
+            else if (f != frame(0x01)) v.append(f);
         return v;
     }
 };
@@ -194,7 +202,7 @@ private slots:
         QJsonObject id;
         QVERIFY2(r.d.connectInstrument(&id, &r.e), qPrintable(r.e));
         QVERIFY(id["initialised_before"].toBool());
-        QVERIFY(r.sent().isEmpty());
+        QCOMPARE(r.sent(), (QVector<QByteArray>{frame(0x11, "\x41")}));
         InstrumentStatus st;
         QVERIFY(r.d.status(&st, &r.e));
         QVERIFY(st.ready);
@@ -207,15 +215,17 @@ private slots:
         QCOMPARE(st.phase, QStringLiteral("Close the sample compartment"));
         QVERIFY(!r.d.gotoWavelength(500, &r.e));
         QCOMPARE(r.e, QStringLiteral("Close the sample compartment"));
-        QVERIFY(r.sent().isEmpty());
+        QCOMPARE(r.sent(), (QVector<QByteArray>{frame(0x11, "\x41")}));
     }
 
     void initialise() {
         Rig r;
         r.set("cold", true);
         r.set("door_open", true);
-        QVERIFY(!r.connect());
-        QVERIFY(r.e.startsWith(kNotInitialised));
+        QVERIFY2(r.connect(), qPrintable(r.e));   // connected, nothing sent but the status question, nothing done
+        QVERIFY(!r.d.gotoWavelength(500, &r.e) && r.e.contains("not initialised"));
+        QVERIFY(!r.d.gotoCell(2, &r.e) && r.e.contains("not initialised"));
+        r.d.disconnect();
         QVERIFY(r.sent().isEmpty());
         // asked for: waits for the compartment, then runs
         r.d.setAllowInitialise(true);
@@ -544,6 +554,19 @@ private slots:
         QCOMPARE(r.d.cell(), 0);   // home again first
         QCOMPARE(cellPosition("standard", 6), 1280);
         QVERIFY(!r.d.gotoCell(7, &r.e));
+        // moved by something else: a reading is refused, and the next cell is counted from home again
+        QVERIFY2(r.d.gotoCell(2, &r.e), qPrintable(r.e));
+        InstrumentStatus st;
+        QVERIFY2(r.d.readValue(&st, &r.e), qPrintable(r.e));
+        r.sim->inject(changerMove(30).mid(3));
+        QTest::qWait(100);
+        QVERIFY(!r.d.readValue(&st, &r.e));
+        QCOMPARE(r.e, QStringLiteral("The cell changer is not at cell 2 any more. Repeat the measurement."));
+        r.sim->inject(changerMove(30).mid(3));
+        QTest::qWait(100);
+        QVERIFY2(r.d.gotoCell(2, &r.e), qPrintable(r.e));
+        QCOMPARE(r.sent().mid(r.sent().size() - 5), (QVector<QByteArray>{frame(0x11, "\x41"), h("a52006130041010002"),
+                 frame(0x11, "\x41"), changerMove(cellPosition("standard", 2)), frame(0x11, "\x41")}));
         QVERIFY(r.sim->setOption("changer", "jammed", nullptr));
         QVERIFY(!r.d.gotoCell(6, &r.e));
         QCOMPARE(r.sent().last(), h("a5200114"));   // halted
@@ -553,6 +576,17 @@ private slots:
         QVERIFY(r.sim->setOption("changer", "absent", nullptr));
         QVERIFY(!r.d.gotoCell(1, &r.e));
         QCOMPARE(r.e, QStringLiteral("No cell changer is fitted."));
+    }
+
+    void littleLight() {   // 100 counts at 900 nm, as measured
+        Rig r;
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        Spectrum s;
+        QVERIFY2(r.scan(params(900, 780, "500.9 nm/min", 0.104), &s), qPrintable(r.e));
+        QVERIFY2(QRegularExpression("^little light between 8[5-6]\\d and 900 nm").match(s.meta["warning"].toString()).hasMatch(),
+                 qPrintable(s.meta["warning"].toString()));
+        QVERIFY2(r.scan(params(800, 500, "500.9 nm/min", 0.104), &s), qPrintable(r.e));
+        QVERIFY(!s.meta.contains("warning"));
     }
 
     void changerTooEarly() {   // the start-up drives the accessory only if it is the recorded one, and waits for it
@@ -981,8 +1015,15 @@ private slots:
         const QJsonObject con{{"cmd", "connect"}, {"instrument", "gbc920"}, {"port", "sim"}, {"time_scale", 0.005}};
         QJsonObject cold = con;
         cold["sim_cold"] = true;
-        QVERIFY(run(cold).contains("not initialised"));
-        QCOMPARE(run({{"cmd", "initialise"}, {"sim_cold", true}}), QString());
+        // switched on, not initialised: connected, says so, measures and moves nothing
+        QCOMPARE(run(cold), QString());
+        QVERIFY(s.isConnected() && s.needsInit());
+        QVERIFY(s.state()["initialise"].toObject()["text"].toString().startsWith("not initialised"));
+        QVERIFY(run({{"cmd", "scan"}}).contains("not initialised"));
+        QVERIFY(run({{"cmd", "goto"}, {"nm", 500}}).contains("not initialised"));
+        QCOMPARE(run({{"cmd", "initialise"}}), QString());
+        QVERIFY(s.isConnected() && !s.needsInit());
+        QVERIFY(!s.handle({{"cmd", "initialise"}})["ok"].toBool());
         QCOMPARE(run({{"cmd", "baseline"}, {"start", 530}, {"end", 510}}), QString());
         QCOMPARE(s.background().size(), 335);
         QCOMPARE(run({{"cmd", "reconnect"}, {"sim_cold", false}}), QString());

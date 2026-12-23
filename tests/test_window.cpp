@@ -209,7 +209,10 @@ private slots:
         // speed and step together, whichever is chosen
         pick(boxWith(*w, "15.6 nm/min"), "15.6 nm/min");
         QCOMPARE(w->session()->params().stepNm, 0.052);
-        QTRY_COMPARE(boxWith(*w, "0.08")->currentData().toDouble(), 0.052);
+        QTRY_COMPARE(boxWith(*w, "0.052")->currentData().toDouble(), 0.052);
+        QVERIFY(!boxWith(*w, "0.08"));   // the steps of this speed only
+        QTRY_VERIFY(boxWith(*w, "15.6 nm/min")->currentText().contains("about"));
+        pick(boxWith(*w, "48 nm/min"), "48 nm/min");
         pick(boxWith(*w, "0.08"), "0.08");
         QCOMPARE(w->session()->params().speed, QString("48 nm/min"));
         QTRY_COMPARE(boxWith(*w, "15.6 nm/min")->currentData().toString(), QString("48 nm/min"));
@@ -235,6 +238,16 @@ private slots:
         w->session()->setSimTimeScale(0.02);
         QVERIFY(simulate(*w, "gbc920"));
         QVERIFY(!dialog());   // already initialised: nothing asked
+        {   // not now: connected, not initialised, and the big button offers it again
+            QTimer no;
+            connect(&no, &QTimer::timeout, this, [&] { if (QDialog* d = dialog()) if (button(*d, "Not now")) button(*d, "Not now")->click(); });
+            no.start(20);
+            QVERIFY(w->session()->handle({{"cmd", "reconnect"}, {"sim_cold", true}})["ok"].toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && w->session()->needsInit() && !dialog(), 10000);
+            QTRY_VERIFY(button(*w, "Initialise…") && button(*w, "Initialise…")->isEnabled());
+            QVERIFY(shows(*w, "not initialised") && !button(*w, "New blank")->isEnabled());
+            QVERIFY(!w->session()->handle({{"cmd", "measure"}})["ok"].toBool());
+        }
         bool offered = false;
         QTimer t;
         connect(&t, &QTimer::timeout, this, [&] {
@@ -283,6 +296,18 @@ private slots:
         QVERIFY(done());
         QCOMPARE(w->session()->spectrum().ordinate, QString(kAbs));
         w->session()->handle({{"cmd", "set"}, {"ordinate", "A"}});
+        // the cell changer: the blank in cell 1, the sample in cell 3
+        auto* cell = w->findChild<QComboBox*>("sampleCell");
+        QVERIFY(cell->isVisible() && cell->count() == 6 && w->findChild<QComboBox*>("blankCell")->currentText() == "1");
+        pick(cell, "3");
+        QCOMPARE(w->session()->params().sampleCell, 3);
+        w->session()->handle({{"cmd", "measure"}});
+        QVERIFY(done());
+        QVERIFY2(w->session()->state()["last_ok"].toBool(), qPrintable(w->session()->state()["last_error"].toString()));
+        QCOMPARE(w->session()->spectrum().meta["cell"].toInt(), 3);
+        QCOMPARE(w->session()->background().meta["cell"].toInt(), 1);
+        QVERIFY(!w->session()->handle({{"cmd", "set"}, {"sample_cell", 7}})["ok"].toBool());
+        QVERIFY(!w->workflow()->hasPrompt());
         // its own file again
         const QString dir = w->workflow()->currentFolder();
         QFile f(dir + "/dye_001.csv");

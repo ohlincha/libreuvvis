@@ -273,6 +273,14 @@ private slots:
         r = runCli({"--server", name, "connect", "--instrument", "uv2101pc", "--port", "/dev/does-not-exist", "--yes"});
         QVERIFY(!r["ok"].toBool());
         QVERIFY(r["error"].toString().contains("operator"));
+        // quit: refused in the window, the end of serve
+        QVERIFY(runCli({"--server", name, "quit"})["error"].toString().contains("serve"));
+        bool ended = false;
+        api.setQuit([&] { ended = true; });
+        s.setConfirm(nullptr);
+        QVERIFY(runCli({"--server", name, "connect", "--instrument", "uv2101pc", "--port", "sim"})["ok"].toBool());
+        QVERIFY(runCli({"--server", name, "quit"})["ok"].toBool());
+        QVERIFY(ended && !s.isConnected());
         // a job that waits, started without waiting, then "wait"
         s.setConfirm({});
         QVERIFY(runCli({"--server", name, "connect", "--instrument", "lambda750", "--port", "sim"})["ok"].toBool());

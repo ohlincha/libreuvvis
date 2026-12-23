@@ -7,6 +7,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <functional>
 
 class QLocalServer;
 class QLocalSocket;
@@ -24,6 +25,8 @@ public:
     ~ApiServer() override;
     bool listen(const QString& name, QString* error);
     QString serverName() const;
+    // The command quit (serve only; in the window it is refused): disconnects, answers, then calls this.
+    void setQuit(std::function<void()> f) { m_quit = std::move(f); }
 
 private:
     void onConnection();
@@ -32,6 +35,7 @@ private:
     void onJobFinished();
     QJsonObject waitResult() const;
 
+    std::function<void()> m_quit;
     Session* m_session;
     QLocalServer* m_server;
     struct Waiter { QLocalSocket* socket; qint64 deadlineMs; };

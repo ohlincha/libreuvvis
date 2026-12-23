@@ -209,6 +209,8 @@ QJsonObject Session::state() const {
             if (m_initRunning) in["left_s"] = std::max(0.0, (kStepT[11] - (d > 0 ? kStepT[d - 1] : 0)) * scale - since);
             if (m_initRunning && m_kind == "gbc920") in["left_s"] = std::max(0, m_total - m_done);
         }
+        if (m_needsInit && m_connected)
+            in["text"] = "not initialised: initialise it (about 3 minutes; take all cells out and close the sample compartment)";
         o["initialise"] = in;
     }
     o["last_job"] = m_lastJob;
@@ -238,10 +240,11 @@ QJsonObject Session::commandHelp() {
                     "Lambda simulator: [sim_module=2d|sphere] the detector module fitted (state.identity.module)"},
         {"reset", "clear a scan left on the instrument (Lambda: SYST:STOP; UV-2101PC: nothing "
                   "to send while idle). A job"},
+        {"quit", "LibreUVVisCLI serve only: disconnects (lamps as at disconnect) and ends it; refused while a job runs"},
         {"initialise", "UV-2101PC Photometer On (12-step self-test, about 4.5 min), only when the operator asks: "
                        "connects again and runs it; progress in state.initialise"},
         {"disconnect", "close the port"},
-        {"set", "start= end= step= slit= integration= speed= ordinate=  (nm, nm, nm, nm, s, fast|medium|slow|very slow, "
+        {"set", "start= end= step= slit= integration= speed= ordinate= sample_cell= blank_cell=  (nm, nm, nm, nm, s, fast|medium|slow|very slow, "
                 "A|%T|%R|E1|E2; null = the instrument's default)"},
         {"scan", "measure with the parameters (a job; Lambda: shown as A when a background exists)"},
         {"baseline", "UV-2101PC: the instrument's baseline (M); Lambda: a background scan kept here (a job)"},
@@ -439,6 +442,17 @@ static void fillDefaults(ScanParams* p, const Capabilities& c, double slitNow = 
     if (c.integration && !std::isfinite(p->integrationS)) p->integrationS = c.defaultIntegration;
     if (!c.speeds.isEmpty() && (p->speed.isEmpty() || (replaceInvalid && !c.speeds.contains(p->speed))))
         p->speed = c.defaultSpeed;
+    if (!c.cells) p->sampleCell = p->blankCell = 0;
+}
+
+// Before a measurement: this cell of the changer into the beam.
+bool Session::toCell(int cell, QString* e) {
+    {
+        QMutexLocker l(&m_mutex);
+        if (!m_driver->capabilities().cells || !m_identity["cell_changer"].toBool()) return true;
+        m_connectStep = QStringLiteral("going to cell %1").arg(std::max(1, cell));
+    }
+    return m_driver->gotoCell(std::max(1, cell), e);
 }
 
 // GBC 920: its settings are its own (range, step with speed). The other instruments' are brought to what it takes, and
@@ -811,8 +825,10 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         const bool asBlank = r["blank"].toBool(false), zero = r["zero"].toBool(false) && caps.autoZero && nms.size() == 1;
         const double forS = nms.size() == 1 ? std::max(0.0, r["for_s"].toDouble(0)) : 0.0;
         const bool bare = r["no_baseline"].toBool() && caps.baselineKind == "absorbance";   // the blank was skipped
-        startJob(job, [this, nms, asBlank, zero, forS, bare](QString* e) {
+        const int cell = asBlank ? params().blankCell : params().sampleCell;
+        startJob(job, [this, nms, asBlank, zero, forS, bare, cell](QString* e) {
             if (bare) m_driver->setBaselineData({});
+            if (!toCell(cell, e)) return false;
             QJsonArray out;
             QVector<QPair<double, double>> blanks;
             for (double nm : nms) {
@@ -914,7 +930,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
     }
     if (job == "autozero") {
         if (!caps.autoZero) return err("auto zero is not available for this instrument");
-        startJob(job, [this](QString* e) { return m_driver->autoZero(e); });
+        startJob(job, [this, cell = params().blankCell](QString* e) { return toCell(cell, e) && m_driver->autoZero(e); });
         return ok({{"job", job}, {"started", true}});
     }
     ScanParams p = ScanParams::fromJson(r, params());
@@ -929,7 +945,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         startJob(job, [this, p, progress](QString* e) { return m_driver->baseline(p, progress, m_stop, e); });
     } else if (job == "baseline" && caps.baselineKind == "absorbance") {   // the driver's scan, kept here
         startJob(job, [this, p, progress](QString* e) {
-            if (!m_driver->baseline(p, progress, m_stop, e)) return false;
+            if (!toCell(p.blankCell, e) || !m_driver->baseline(p, progress, m_stop, e)) return false;
             Spectrum s = m_driver->baselineData();
             s.title = "baseline";
             QMutexLocker l(&m_mutex);
@@ -957,6 +973,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         startJob(job, [this, p, progress, title, bare](QString* e) {
             Spectrum s;
             if (bare) m_driver->setBaselineData({});
+            if (!toCell(p.sampleCell, e)) return false;
             ScanParams q = p;   // a result measured against a kept baseline is A; %T is how it is shown (as on the Lambda)
             if (m_driver->capabilities().baselineKind == "absorbance" && q.ordinate == kPercentT) q.ordinate = kAbs;
             if (!m_driver->scan(q, &s, progress, m_stop, e)) {
@@ -1036,8 +1053,8 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
         else if (!r && e.startsWith(kScanArmed)) m_scanArmed = true;
         else if (r && (job == "scan" || job == "baseline")) m_scanArmed = false;
         if (job == "connect") {
-            m_needsInit = !r && e.startsWith(kNotInitialised);
-            if (r && m_kind == "gbc920") m_lastConnect.remove("sim_cold");   // initialised now: a reconnect finds it so
+            m_needsInit = r ? !m_identity["initialised"].toBool(true) : e.startsWith(kNotInitialised);
+            if (r && !m_needsInit && m_kind == "gbc920") m_lastConnect.remove("sim_cold");   // initialised now: a reconnect finds it so
             m_initRunning = false;
         }
     }
@@ -1062,7 +1079,10 @@ QJsonObject Session::cmdInitialise(const QJsonObject& r) {
         c = m_lastConnect;
     }
     if (c.isEmpty()) return err("connect first");
-    if (isConnected()) return err("already connected and initialised");
+    {
+        QMutexLocker l(&m_mutex);
+        if (m_connected && !m_needsInit) return err("already connected and initialised");
+    }
     c["initialise"] = true;
     if (r.contains("sim_cold")) c["sim_cold"] = r["sim_cold"];
     return cmdReconnect(c);

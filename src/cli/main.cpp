@@ -665,6 +665,7 @@ int main(int argc, char** argv) {
         QString e;
         const QString name = args["name"].toString(defaultServerName());
         if (!api.listen(name, &e)) return fail(e);
+        api.setQuit([] { QTimer::singleShot(0, qApp, [] { QCoreApplication::quit(); }); });
         print({{"ok", true}, {"serving", name}, {"log_dir", logDir},
                {"note", "headless session; drive it with LibreUVVisCLI --server " + name + " <command>"}});
         return app.exec();

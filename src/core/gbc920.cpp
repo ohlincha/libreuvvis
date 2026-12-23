@@ -250,6 +250,7 @@ bool parseStatus(const QByteArray& f, Status* st) {
     st->pos = le16(f, 16);
     st->slit = quint8(f[18]);
     st->filter = quint8(f[19]);
+    st->changer = le16(f, 21);
     return true;
 }
 
@@ -262,8 +263,8 @@ bool parseData(const QByteArray& f, Data* d) {
 
 // ---- what a scan is made of
 
-// Seen: 4 at 400 to 550 nm, 5 at 550 to 700 nm, 6 at 765 and 800 nm. The limit at 700 nm, and what lies below 400 nm
-// or above 800 nm, has not been tried.
+// Seen in the recordings: 4 at 400 to 550 nm, 5 at 550 to 700 nm, 6 at 765 and 800 nm; tried on the instrument: 2 at 190 to
+// 250 nm, 3 at 300 nm, 6 at 900 nm. The limits at 275, 375 and 700 nm are inferred.
 int filterFor(double nm) { return nm > 700 ? 6 : nm > 550 ? 5 : nm > 375 ? 4 : nm > 275 ? 3 : 2; }
 
 double trueSpeed(int code) {
@@ -517,7 +518,9 @@ Capabilities Gbc920Driver::capabilities() const {
     c.minNm = m_may.minNm();
     c.maxNm = m_may.maxNm();
     c.step = c.slit = true;
-    for (const Speed& s : speeds()) {
+    QVector<Speed> fast = speeds();
+    std::sort(fast.begin(), fast.end(), [](const Speed& a, const Speed& b) { return a.nmPerMin > b.nmPerMin; });
+    for (const Speed& s : fast) {
         if (!allowed(s, m_may)) continue;
         c.speeds.append(s.name);
         for (const Interval& i : intervals())
@@ -534,16 +537,17 @@ Capabilities Gbc920Driver::capabilities() const {
     c.baselineKind = "absorbance";
     c.scanOrdinate = kAbs;
     c.notes = QStringList{
-        "Data interval 0.06 or 0.08 nm at 48 nm/min, 0.052 nm at 15.6 nm/min.",
+        "Each scan speed has its own data intervals.",
         "Without a baseline the absorbance at 800 nm is set to zero, if it was read (initialisation or auto zero).",
-        m_may.has("stop") ? "Stop ends a scan at once." : "Stop ends a scan after the running part (at most 2 min).",
-        "The filter between 700 and 765 nm is inferred.",
+        m_may.has("stop") ? "Stop ends a scan at once; the instrument is ready again after about 5 s." : "Stop ends a scan after the running part (at most 2 min).",
+        "Above about 850 nm there is little light: use a wide slit.",
     };
     c.settings = QJsonArray{
         QJsonObject{{"key", "reading_s"}, {"label", "Reading time at one wavelength (s)"}, {"type", "choice"},
                     {"choices", QJsonArray{"0.2", "1", "2"}}, {"default", "2"}, {"advanced", false},
                     {"note", "Longer readings are less noisy."}}};
     if (m_may.has("cells")) {
+        c.cells = kCells;
         QJsonArray holders;
         for (const CellHolder& h : cellHolders()) holders.append(QLatin1String(h.key));
         c.settings.append(QJsonObject{{"key", "cell_holder"}, {"label", "Cell holder (6 cells)"}, {"type", "choice"},
@@ -553,8 +557,8 @@ Capabilities Gbc920Driver::capabilities() const {
 }
 
 QStringList Gbc920Driver::connectPlan() const {
-    return {"the status question (A5 20 01 01); nothing else if the instrument is initialised, except the deuterium lamp off "
-            "(A5 20 02 09 00) if it was left on",
+    return {"the status question (A5 20 01 01) and which accessory is fitted (A5 20 02 11 41); nothing else if the instrument is "
+            "initialised, except the deuterium lamp off (A5 20 02 09 00) if it was left on",
             "only when it is not initialised and the operator chooses Initialise: the recorded start-up commands and "
             "initialisation (about 3 min; the instrument checks its lamps itself), then 800 nm, slit 0.2 nm and a "
             "1 s reading as zero"};
@@ -608,6 +612,8 @@ bool Gbc920Driver::validate(const ScanParams& p, QString* error) const {
         if (error) *error = t;
         return false;
     };
+    for (int cell : {p.sampleCell, p.blankCell})
+        if (cell < 0 || cell > kCells) return no(QStringLiteral("cell 1 to %1").arg(kCells));
     if (!(p.startNm > p.endNm)) return no("the scan runs from the higher to the lower wavelength");
     if (!(p.startNm <= m_may.maxNm() && p.endNm >= m_may.minNm())) return no(rangeText(m_may));
     if (p.startNm - p.endNm < 1) return no("the shortest scan is 1 nm");
@@ -660,6 +666,8 @@ QStringList Gbc920Driver::fitParams(ScanParams* p, const QString& chosen) const 
     p->stepNm = iv->nominal;
     if (!std::isfinite(p->slitNm)) p->slitNm = 0.2;
     p->slitNm = std::round(std::min(2.0, std::max(0.1, p->slitNm)) * 10) / 10;
+    for (int* cell : {&p->sampleCell, &p->blankCell})
+        if (*cell < 1 || *cell > kCells) *cell = m_may.has("cells") ? 1 : 0;
     if (p->ordinate != kAbs && p->ordinate != kPercentT) p->ordinate.clear();
     p->integrationS = NAN;
 
@@ -897,18 +905,19 @@ bool Gbc920Driver::connectInstrument(QJsonObject* id, QString* error) {
         if (!waitSettled(-1, -1, -1, 150000, &e) || !lampOff(&e)) m_io->note("the deuterium lamp is still on: " + e);
     }
     if (!before) {
-        if (!m_allowInit) {
-            if (error)
-                *error = QLatin1String(kNotInitialised)
-                         + (m_st.d2Lamp ? "the spectrophotometer is initialising (about 3 min)"
-                                          : "the spectrophotometer has not been initialised since it was switched on "
-                                            "(about 3 min; sample compartment closed, no sample in it)");
-            return false;
+        if (!m_allowInit) {   // connected all the same: it answers, but ready() refuses every measurement and movement
+            if (id)
+                *id = QJsonObject{{"model", "GBC UV/VIS 920"}, {"cell_changer", false}, {"initialised_before", false},
+                                  {"initialised", false}, {"door_open", m_st.door}};
+            return true;
         }
         if (!initialise(error)) return false;
     }
+    QString e;
+    if (before && m_may.has("cells") && !askPort(&e)) m_io->note(e);   // (the initialisation has asked already)
     if (id) {
-        *id = QJsonObject{{"model", "GBC UV/VIS 920"}, {"initialised_before", before}, {"door_open", m_st.door},
+        *id = QJsonObject{{"model", "GBC UV/VIS 920"}, {"cell_changer", m_ports > 0 && isChanger(m_port)}, {"initialised_before", before},
+                          {"initialised", true}, {"door_open", m_st.door},
                           {"slit_nm", m_st.slit / 10.0}, {"filter", m_st.filter}};
         if (std::isfinite(m_a0)) (*id)["a0"] = m_a0;
     }
@@ -994,7 +1003,7 @@ bool Gbc920Driver::initialise(QString* error) {
 bool Gbc920Driver::ready(QString* error) {
     if (!ask(error)) return false;
     if (m_st.needsInit()) {
-        if (error) *error = "The instrument is not initialised. Connect again and initialise it.";
+        if (error) *error = "The instrument is not initialised. Initialise it first (about 3 minutes, all cells out).";
         return false;
     }
     if (!m_st.idle() && !waitSettled(-1, -1, -1, 150000, error)) return false;   // the rest of an earlier transfer
@@ -1005,6 +1014,12 @@ bool Gbc920Driver::ready(QString* error) {
     if (m_st.d2Mirror && !m_may.has("mirror")) {   // nothing sent here moves it back
         if (error)
             *error = "The source mirror is at the deuterium lamp. Switch the instrument off and on again, then initialise it.";
+        return false;
+    }
+    if (m_cell && m_st.changer != m_cellSteps) {   // moved by hand, by another program, or switched off meanwhile
+        const int was = m_cell;
+        m_cell = 0;
+        if (error) *error = QStringLiteral("The cell changer is not at cell %1 any more. Repeat the measurement.").arg(was);
         return false;
     }
     return true;
@@ -1098,7 +1113,7 @@ bool Gbc920Driver::homeCells(QString* error) {
     if (!sendGroup(Place::ChangerHome, {frame(0x13, QByteArray("\x00\x41\x01\x00\x02", 5))}, error) || !waitChanger(error)
         || !askPort(error))
         return false;
-    if (!changerHome(m_port)) {
+    if (!changerHome(m_port) || m_st.changer != 0) {
         if (error) *error = "The cell changer did not reach its first position.";
         return false;
     }
@@ -1113,13 +1128,15 @@ bool Gbc920Driver::gotoCell(int cell, QString* error) {
         if (error) *error = QStringLiteral("cell 1 to %1").arg(kCells);
         return false;
     }
+    if (!ask(error)) return false;
+    if (m_cell && m_st.changer != m_cellSteps) m_cell = 0;   // not where it was left: from home again
     if (!m_cell && !homeCells(error)) return false;
     if (cell == m_cell) return true;
     if (!ready(error)) return false;
     m_cell = 0;
     if (!sendGroup(Place::ChangerMove, {changerMove(target - m_cellSteps)}, error) || !waitChanger(error) || !askPort(error))
         return false;
-    if (changerHome(m_port) != (target == 0)) {
+    if (changerHome(m_port) != (target == 0) || m_st.changer != target) {
         if (error) *error = "The cell changer did not move as expected.";
         return false;
     }
@@ -1262,13 +1279,23 @@ static bool ratio(const QVector<Data>& d, int from, int n, double* t) {
     return true;
 }
 
+static QString noLightAt(double nm) {   // the lamp and the detector give little there: 100 counts at 900 nm, slit 0.2 nm
+    return QStringLiteral("Not enough light at %1 nm with this slit. Use a wider slit or a lower wavelength. The data were discarded.")
+        .arg(nm, 0, 'f', 0);
+}
+static double meanReference(const QVector<Data>& d, int from, int n) {
+    double r = 0;
+    for (int i = from; i < from + n; ++i) r += d[i].reference - kDark;
+    return n ? r / n : 0;
+}
+
 static const QString kNoLight = QStringLiteral(
     "No light in the reference beam. Check the sample compartment, the reference cell and the lamp. The data were discarded.");
 
 bool Gbc920Driver::measure(int frames, double* t, QString* error) {
     if (!collect(Place::Read, frame(0x08, u16(frames)), frames, "reading", error)) return false;
     if (ratio(m_data, 0, frames, t)) return true;
-    if (error) *error = kNoLight;
+    if (error) *error = wavelength(m_st.pos) > kZeroNm ? noLightAt(wavelength(m_st.pos)) : kNoLight;
     return false;
 }
 
@@ -1334,6 +1361,7 @@ bool Gbc920Driver::readValue(InstrumentStatus* st, QString* error) {
     const double zero = std::isfinite(base) ? base : std::isfinite(m_a0) ? m_a0 : 0;
     st->extra["zero"] = std::isfinite(base) ? "baseline" : std::isfinite(m_a0) ? "800 nm" : "none";
     st->readingOrdinate = kAbs;
+    if (meanReference(m_data, 0, m_data.size()) < kWeakLight) st->activity = "little light: the reading is uncertain; use a wider slit";
     if (t > 0) st->reading = -std::log10(t) - zero;
     else st->activity = "no light through the sample";
     return true;
@@ -1377,10 +1405,18 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
     s.x.reserve(total);
     s.y.reserve(total);
     bool dark = false;
+    double darkNm = 0, weakLow = NAN, weakHigh = NAN;   // the range with little light in the reference beam
     const auto add = [&](int point, int from) {
         double t = NAN;
-        if (!ratio(m_data, from, iv.frames, &t)) dark = true;
         const double nm = p.startNm - point * iv.nm;
+        if (!ratio(m_data, from, iv.frames, &t)) {
+            if (!dark) darkNm = nm;
+            dark = true;
+        }
+        if (meanReference(m_data, from, iv.frames) < kWeakLight) {
+            if (!std::isfinite(weakHigh)) weakHigh = nm;
+            weakLow = nm;
+        }
         const double zero = isBaseline ? 0 : withBase ? baselineAt(nm) : a0;
         s.x.append(nm);
         s.y.append(percent ? 100 * t * std::pow(10.0, zero) : t > 0 ? -std::log10(t) - zero : NAN);
@@ -1417,7 +1453,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
         const QByteArray cmd = frame(0x07, u16(q.low) + u16(q.high) + u16(speed->code) + u16(q.frames));
         if (!collect(Place::Scan, cmd, q.frames, "scan", error, onData, &stop)) return false;
         if (dark) {
-            if (error) *error = kNoLight;
+            if (error) *error = darkNm > kZeroNm ? noLightAt(darkNm) : kNoLight;
             return false;
         }
     }
@@ -1437,6 +1473,10 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
         else if (!m_baseline.isEmpty()) s.meta["note"] = "the baseline does not cover this range and was not used";
         else if (!std::isfinite(m_a0)) s.meta["note"] = "neither a baseline nor a zero was taken: the absorbance has an offset";
     }
+    if (m_cell) s.meta["cell"] = m_cell;
+    if (std::isfinite(weakHigh))
+        s.meta["warning"] = QStringLiteral("little light between %1 and %2 nm: the absorbance is uncertain there; use a wider slit")
+                                .arg(weakLow, 0, 'f', 0).arg(weakHigh, 0, 'f', 0);
     if (stopped) s.meta["stopped"] = true;
     *out = s;
     connectStep(QStringLiteral("returning to %1 nm").arg(p.startNm, 0, 'g', 6));

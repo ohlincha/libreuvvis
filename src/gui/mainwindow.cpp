@@ -311,6 +311,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
             QTimer::singleShot(0, this, [this] { offerInitialise(); });
             return;
         }
+        if (ok && job == "connect" && m_session.needsInit()) QTimer::singleShot(0, this, [this] { offerInitialise(); });
         if (!ok && job == "connect" && m_initShown) return;   // the init dialog says what failed
         if (!ok && job == "connect")
             QMessageBox::warning(this, "Connection failed", err);
@@ -663,6 +664,26 @@ QWidget* MainWindow::buildPanel() {
     m_estimate->setWordWrap(true);
     m_estimate->setToolTip("Estimated scan time for these settings.");
     form->addRow(new QLabel, m_estimate);
+    {   // the cell changer, only where one is fitted: which cell is measured as the sample, and which as the blank
+        m_cellRow = new QWidget;
+        auto* l = new QHBoxLayout(m_cellRow);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(6);
+        m_sampleCell = new QComboBox;
+        m_blankCell = new QComboBox;
+        m_sampleCell->setObjectName("sampleCell");
+        m_blankCell->setObjectName("blankCell");
+        m_sampleCell->setToolTip("The cell of the changer measured as the sample.");
+        m_blankCell->setToolTip("The cell of the changer measured as the blank.");
+        l->addWidget(m_sampleCell, 1);
+        l->addWidget(label("Blank cell", "muted"));
+        l->addWidget(m_blankCell, 1);
+        form->addRow(label("Sample cell", "muted"), m_cellRow);
+        connect(m_sampleCell, QOverload<int>::of(&QComboBox::activated), this,
+                [this] { run({{"cmd", "set"}, {"sample_cell", m_sampleCell->currentData().toInt()}}); });
+        connect(m_blankCell, QOverload<int>::of(&QComboBox::activated), this,
+                [this] { run({{"cmd", "set"}, {"blank_cell", m_blankCell->currentData().toInt()}}); });
+    }
     m_form = form;
     sv->addLayout(form);
     v->addWidget(m_scanBox);
@@ -2804,6 +2825,7 @@ void MainWindow::onConnectButton() {
 
 void MainWindow::onBigButton() {
     const Workflow::Series& s = m_wf->series();
+    if (m_session.isConnected() && !m_session.isActive() && m_session.needsInit()) return offerInitialise();
     if (m_doorOpen) return;
     if (m_wf->hasPrompt()) return onEnter();
     if (m_mode == 0) {
@@ -2957,6 +2979,7 @@ void MainWindow::refresh() {
     const bool needsInit = st["initialise"].toObject()["needed"].toBool();
     if (!connected) state = busy ? (st["initialise"].toObject()["running"].toBool() ? "initialising…" : "connecting…")
                                  : needsInit ? "not initialised" : "";
+    else if (needsInit && !busy) state = "not initialised";
     else if (busy) {   // what it is doing, in words (not the command's name)
         static const QHash<QString, QString> doing{
             {"measure", "measuring"}, {"blank", "measuring the blank"}, {"read", "reading"},
@@ -2975,6 +2998,8 @@ void MainWindow::refresh() {
     else if (warm == "not ready") state = "not ready";
     else state = "ready";
     if (connected && kind == "gbc920" && st["status"].toObject()["extra"].toObject()["d2_lamp"].toBool()) state += " · UV lamp on";
+    if (connected && st["status"].toObject()["extra"].toObject().contains("cell"))
+        state += QStringLiteral(" · cell %1").arg(st["status"].toObject()["extra"].toObject()["cell"].toInt());
     const bool simulated = connected && st["simulated"].toBool();
     // "simulated" is the red banner right next to the pill
     m_simBanner->setVisible(simulated);
@@ -3147,6 +3172,8 @@ void MainWindow::refresh() {
     }
     if (prompt && !(isSeriesMode() && stop)) { big = "Continue"; enable = !busy; }
     if (busy && !stop) big = !connected ? QStringLiteral("Connecting…") : (m_mode == 0 || m_mode == 3 || m_mode == kModeSingleWl ? QStringLiteral("Measuring…") : big);
+    const bool cold = connected && !busy && m_session.needsInit();
+    if (cold) { big = "Initialise…"; enable = true; }
     if ((m_mode == 0 || m_mode == kModeSingleWl) && s.running) { enable = false; m_measure->setToolTip("A time series is running"); }
     else if (!connected) m_measure->setToolTip(m_instSelect->filesOnly() ? "Choose an instrument or the simulator at the top left." : "Connect to the instrument first.");
     else if (m_mode != 3) m_measure->setToolTip("");
@@ -3173,7 +3200,7 @@ void MainWindow::refresh() {
         m_whatSpec->setEnabled(!locked);
         m_whatOneWl->setEnabled(!locked);
     }
-    if (m_doorOpen) {   // enabled again by itself when it is closed
+    if (m_doorOpen && !cold) {   // enabled again by itself when it is closed
         enable = false;
         m_measure->setToolTip("Close the sample compartment.");
     } else if (m_measure->toolTip() == "Close the sample compartment.") {
@@ -3261,6 +3288,13 @@ void MainWindow::refresh() {
         fill(m_stepBox, caps["steps"].toArray(), " nm");
         fill(m_slitBox, caps["slits"].toArray(), " nm");
         fill(m_speed, caps["speeds"].toArray(), "");
+        m_stepBox->setProperty("speed", QVariant());
+        {
+            QJsonArray cells;
+            for (int i = 1; i <= caps["cells"].toInt(); ++i) cells.append(i);
+            fill(m_sampleCell, cells, "");
+            fill(m_blankCell, cells, "");
+        }
         {   // the ordinates this instrument has
             static const QList<QPair<QString, QString>> all = [this] {
                 QList<QPair<QString, QString>> l;
@@ -3358,6 +3392,18 @@ void MainWindow::refresh() {
             m_avgBox->setItemData(k, QStringLiteral("%1 s per data point").arg(q.integrationS), Qt::ToolTipRole);
         }
     }
+    if (gbc && m_stepBox->property("speed").toString() != par["speed"].toString()) {   // the steps of this speed
+        m_stepBox->setProperty("speed", par["speed"].toString());
+        const QSignalBlocker bl(m_stepBox);
+        m_stepBox->clear();
+        if (const gbc920::Speed* sp = gbc920::findSpeed(par["speed"].toString()))
+            for (const gbc920::Interval& i : gbc920::intervals())
+                if (i.speed == sp->code) m_stepBox->addItem(QString::number(i.nominal, 'g', 4) + " nm", i.nominal);
+    }
+    m_form->setRowVisible(m_cellRow, caps["cells"].toInt() > 0 && (!connected || st["identity"].toObject()["cell_changer"].toBool()));
+    pick(m_sampleCell, par["sample_cell"]);
+    pick(m_blankCell, par["blank_cell"]);
+    for (QComboBox* c : {m_sampleCell, m_blankCell}) c->setEnabled(!busy && !s.running && !m_wf->queueRunning());
     pick(m_stepBox, par["step"]);
     pick(m_slitBox, par["slit"]);
     pick(m_speed, par["speed"]);
@@ -3368,8 +3414,8 @@ void MainWindow::refresh() {
         m_slitBox->setEnabled(caps["slit"].toBool());
         m_resp->setEnabled(caps["integration"].toBool());
     }
-    m_newBlank->setEnabled(connected && !busy && !s.running && !m_doorOpen);
-    m_readBtn->setEnabled(connected && !busy && !s.running && !m_doorOpen);   // nothing to the instrument while a job runs
+    m_newBlank->setEnabled(connected && !busy && !s.running && !m_doorOpen && !m_session.needsInit());
+    m_readBtn->setEnabled(connected && !busy && !s.running && !m_doorOpen && !m_session.needsInit());   // nothing to the instrument while a job runs
     {   // A / %T only mean something for absorbance: off for a raw (no blank) result
         const bool raw = m_current.ordinate == kRaw && !m_current.isEmpty();
         const bool t = m_wf->settings().value("gui/percent_t", false).toBool();
@@ -3704,6 +3750,8 @@ void MainWindow::updateReadout() {
         set += QStringLiteral(" · <span style='color:%1'>no blank and no zero: A has an offset</span>").arg(th.accentHover.name());
     else if (m_current.instrument == "gbc920" && m_current.meta["zero"].toString() == "800 nm")
         set += QStringLiteral(" · no blank: A is zero at 800 nm only");
+    if (m_current.instrument == "gbc920" && m_current.meta.contains("warning"))
+        set += QStringLiteral(" · <span style='color:%1'>%2</span>").arg(th.accentHover.name(), esc(m_current.meta["warning"].toString()));
     if (m_current.ordinate == kAbs) {   // λmax and its absorbance are on the plot itself
         // mostly negative A: more light through the sample than through the blank (sample in the reference beam?)
         int neg = 0;

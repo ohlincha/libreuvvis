@@ -24,6 +24,7 @@ struct ScanParams {
     double slitNm = NAN;          // NaN: leave as it is
     double integrationS = NAN;    // NaN: leave as it is
     QString speed;                // "": the instrument's default; UV-2101PC: fast, medium, slow, very slow
+    int sampleCell = 0, blankCell = 0;   // cell changer: where the sample and the blank are (0: none)
     QString ordinate;             // "": A. Lambda 750: A, %T, %R (double beam), E1, E2 (single beam energy)
     QJsonObject toJson() const;
     static ScanParams fromJson(const QJsonObject& o, const ScanParams& base);
@@ -52,6 +53,7 @@ struct Capabilities {
     // "800nm": A0 read at 800 nm (GBC 920); not done by itself.
     QString autoZeroKind;
     QString scanOrdinate = kAbs;  // what a scan returns
+    int cells = 0;                // of a cell changer that is moved to the sample or the blank before each measurement
     QVector<double> steps, slits; // the values the instrument takes (empty: any within its range)
     QStringList speeds;           // scan speeds (empty: not settable)
     QStringList ordinates;        // ordinate modes offered (empty: absorbance only)
@@ -93,7 +95,8 @@ public:
 
     virtual bool connectInstrument(QJsonObject* identity, QString* error) = 0;
     // UV-2101PC Photometer On (a 12-step self-test): connect runs it only when the operator asked (Initialise);
-    // otherwise connect fails with an error that starts with kNotInitialised.
+    // otherwise connect fails with an error that starts with kNotInitialised (GBC 920: it connects, and the identity says
+    // "initialised": false).
     void setAllowInitialise(bool on) { m_allowInit = on; }
     using InitFn = std::function<void(int step, int total, const QString& text)>;
     void setInitProgress(InitFn f) { m_initProgress = std::move(f); }
@@ -132,6 +135,7 @@ public:
     // Switches a lamp (key from capabilities().lamps) and reads all lamp states back into *state ({key: "on"|"off"}).
     virtual bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error);
     virtual void disconnect() {}
+    virtual bool gotoCell(int cell, QString* error);     // Capabilities::cells
     virtual bool lampMayBeOn() const { return false; }   // a lamp that disconnect() would have switched off
     // Handle anything the instrument sent on its own while idle (UV-2101PC frames need an ACK).
     virtual void pump() {}

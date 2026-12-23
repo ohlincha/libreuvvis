@@ -19,6 +19,8 @@ QJsonObject ScanParams::toJson() const {
     o["integration"] = num(integrationS);
     o["speed"] = speed.isEmpty() ? QJsonValue() : QJsonValue(speed);
     o["ordinate"] = ordinate.isEmpty() ? QJsonValue() : QJsonValue(ordinate);
+    if (sampleCell) o["sample_cell"] = sampleCell;
+    if (blankCell) o["blank_cell"] = blankCell;
     return o;
 }
 
@@ -39,6 +41,12 @@ ScanParams ScanParams::fromJson(const QJsonObject& o, const ScanParams& base) {
     get("step", p.stepNm);
     get("slit", p.slitNm);
     get("integration", p.integrationS);
+    for (const auto& c : {qMakePair("sample_cell", &p.sampleCell), qMakePair("blank_cell", &p.blankCell)}) {
+        if (!o.contains(c.first)) continue;
+        double v = 0;
+        get(c.first, v);
+        *c.second = std::isnan(v) ? 0 : v == std::floor(v) && v >= 0 && v < 100 ? int(v) : -1;   // -1: refused
+    }
     if (o.contains("speed")) {
         const QString s = o["speed"].isString() ? o["speed"].toString().trimmed().toLower() : QString();
         p.speed = (s == "none" || s == "null" || s == "default") ? QString() : s;
@@ -85,6 +93,7 @@ QJsonObject Capabilities::toJson() const {
     if (!slits.isEmpty()) o["slits"] = sl;
     o["speeds"] = QJsonArray::fromStringList(speeds);
     o["ordinates"] = QJsonArray::fromStringList(ordinates);
+    if (cells) o["cells"] = cells;
     o["settings"] = settings;
     o["lamps"] = lamps;
     QJsonObject d{{"step", defaultStep}};
@@ -102,6 +111,11 @@ bool Driver::autoZero(QString* error) {
 
 bool Driver::baseline(const ScanParams&, const ProgressFn&, const std::atomic_bool&, QString* error) {
     if (error) *error = QStringLiteral("%1: baseline is not available").arg(displayName());
+    return false;
+}
+
+bool Driver::gotoCell(int, QString* error) {
+    if (error) *error = QStringLiteral("%1: no cell changer").arg(displayName());
     return false;
 }
 
