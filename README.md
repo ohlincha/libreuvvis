@@ -42,7 +42,7 @@ reports another module.
 - **Lamps only on the operator's command**: the UV-2101PC's lamps are switched only when the operator asks
   (click the lamp status, or Instrument → Lamps), with a confirmation before switching one off; their state is read
   only after the photometer is initialised, because the query hangs an uninitialised one. The Lambda's UV (deuterium)
-  lamp is switched the same way (0.6.28, untested on the instrument); its tungsten lamp never. The GBC UV/VIS 920's deuterium lamp is lit by itself when a wavelength of 350 nm or less is measured, and put out afterwards. No Energy mode (UVPC switches the other lamp off in it). No raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,
+  lamp is switched the same way (0.6.28, untested on the instrument); its tungsten lamp never. The GBC UV/VIS 920's deuterium lamp is lit by itself when a wavelength of 350 nm or less is measured, and stays on until a measurement above it, or until disconnecting (it needs to be steady between blank and sample). No Energy mode (UVPC switches the other lamp off in it). No raw I²C (Lambda `SERV:IICB`), no clock setting, no changes to the Lambda's grating,
   detector, filter, gain or attenuator tables.
 - The program **asks the operator before the first byte** goes to an instrument (headless use needs an explicit
   `yes`). **Dry run** (command line only) shows what would be sent, with a simulator answering. If the connection drops during a time

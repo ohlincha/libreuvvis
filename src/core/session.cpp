@@ -726,6 +726,9 @@ QJsonObject Session::cmdSet(const QJsonObject& r) {
             }
         }
         if (!d->validate(p, &e)) return err(e);
+        const ScanParams was = params();   // a result is saved with the cell it was measured in
+        if (isActive() && was.sampleCell && (p.sampleCell != was.sampleCell || p.blankCell != was.blankCell))
+            return err("the cells cannot be changed during a measurement");
         if (!p.ordinate.isEmpty() && !c.ordinates.contains(p.ordinate))
             return err(c.ordinates.isEmpty() ? QStringLiteral("ordinate: absorbance only on this instrument")
                                              : "ordinate: one of " + c.ordinates.join(", "));
@@ -871,6 +874,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                                   {"value", std::isfinite(st.reading) ? QJsonValue(st.reading) : QJsonValue()},
                                   {"time", QDateTime::currentDateTime().toString(Qt::ISODateWithMs)},
                                   {"t", clock.elapsed() / 1000.0 / scale}};
+                    if (st.extra["weak_light"].toBool()) o["note"] = st.activity;
                     if (asBlank) {
                         if (std::isfinite(st.reading)) blanks.append({nm, st.reading});
                         o["blank"] = true;

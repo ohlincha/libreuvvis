@@ -118,8 +118,11 @@ void ApiServer::onReadyRead(QLocalSocket* s) {
                 reply(s, {{"ok", false}, {"error", "quit is for LibreUVVisCLI serve; close the window instead"}});
                 continue;
             }
-            if (m_session->isActive()) {
-                reply(s, {{"ok", false}, {"error", "busy; stop it first (stop, then wait)"}});
+            const QJsonObject wf = m_session->state()["workflow"].toObject();
+            const QJsonObject series = wf["series"].toObject();
+            if (m_session->isActive() || series["running"].toBool() || series["waiting_to_start"].toBool()
+                || wf["queue"].toObject()["running"].toBool()) {
+                reply(s, {{"ok", false}, {"error", "busy; stop it first (stop, series_stop or cancel, then wait)"}});
                 continue;
             }
             const QJsonObject d = m_session->isConnected() ? m_session->handle({{"cmd", "disconnect"}}) : QJsonObject{{"ok", true}};

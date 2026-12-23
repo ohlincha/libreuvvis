@@ -13,6 +13,7 @@
 #include <QMutex>
 #include <QObject>
 #include <atomic>
+#include <cmath>
 #include <functional>
 #include <memory>
 
@@ -68,6 +69,11 @@ public:
     // The extension's procedure state changed (emits idle() when nothing is running any more).
     void checkIdle();
     QJsonArray readings() const;   // the result of the last read_at job
+    bool hasReadBlank(double nm) const {   // a blank reading at this wavelength is kept
+        QMutexLocker l(&m_mutex);
+        for (const auto& q : m_readBlank) if (std::abs(q.first - nm) < 0.01) return true;
+        return false;
+    }
     bool needsInit() const { QMutexLocker l(&m_mutex); return m_needsInit; }   // (also while not connected)
     bool isConnected() const;
     bool waitIdle(int timeoutMs);   // runs an event loop until no job is running

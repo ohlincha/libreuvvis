@@ -307,6 +307,10 @@ private slots:
         QCOMPARE(w->session()->spectrum().meta["cell"].toInt(), 3);
         QCOMPARE(w->session()->background().meta["cell"].toInt(), 1);
         QVERIFY(!w->session()->handle({{"cmd", "set"}, {"sample_cell", 7}})["ok"].toBool());
+        // not while it measures
+        w->session()->handle({{"cmd", "measure"}});
+        QVERIFY(!w->session()->handle({{"cmd", "set"}, {"sample_cell", 4}})["ok"].toBool());
+        QVERIFY(done());
         QVERIFY(!w->workflow()->hasPrompt());
         // its own file again
         const QString dir = w->workflow()->currentFolder();
@@ -335,6 +339,13 @@ private slots:
         QVERIFY(!w->workflow()->samples().isEmpty());
         QVERIFY2(std::abs(w->session()->readings().last().toObject()["A"].toDouble() - 0.82) < 0.02,
                  QJsonDocument(w->session()->readings()).toJson());
+        // connected again: the blank at one wavelength is gone, and asked for again
+        QVERIFY(w->workflow()->readBlankReason({520}).isEmpty());
+        QVERIFY(w->session()->handle({{"cmd", "reconnect"}})["ok"].toBool());
+        QVERIFY(done());
+        QCOMPARE(w->workflow()->readBlankReason({520}), QString("no blank yet"));
+        QVERIFY(w->session()->handle({{"cmd", "blank"}, {"nm", 520}})["ok"].toBool());
+        QVERIFY(done());
         // a series of readings
         QVERIFY(w->session()->handle({{"cmd", "series_start"}, {"every", "fast"}, {"count", 4}, {"wavelengths", "520"}})["ok"].toBool());
         QTRY_VERIFY_WITH_TIMEOUT(!w->workflow()->series().running && w->workflow()->series().points == 4, 60000);

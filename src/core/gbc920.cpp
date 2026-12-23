@@ -580,7 +580,7 @@ QStringList Gbc920Driver::scanPlan(const ScanParams& p) const {
     l << hex(frame(0x0A, "\x01")) + QStringLiteral("  prepare");
     const bool lamp = p.endNm <= kLampChangeNm;
     bool mirror = false;
-    if (lamp) l << hex(frame(0x09, "\x01")) + QStringLiteral("  deuterium lamp on (off again at the end of the connection)");
+    if (lamp) l << hex(frame(0x09, "\x01")) + QStringLiteral("  deuterium lamp on (off again for a measurement above 350 nm only, or at the end of the connection)");
     const auto turn = [&](bool d2) {
         if (d2 != mirror) l << hex(frame(0x04, QByteArray(1, d2 ? 1 : 0))) + QStringLiteral("  source mirror to the %1 lamp").arg(d2 ? "deuterium" : "tungsten");
         mirror = d2;
@@ -919,7 +919,7 @@ bool Gbc920Driver::connectInstrument(QJsonObject* id, QString* error) {
     QString e;
     if (before && m_may.has("cells") && !askPort(&e)) m_io->note(e);   // (the initialisation has asked already)
     if (id) {
-        *id = QJsonObject{{"model", "GBC UV/VIS 920"}, {"cell_changer", m_ports > 0 && isChanger(m_port)}, {"initialised_before", before},
+        *id = QJsonObject{{"model", "GBC UV/VIS 920"}, {"cell_changer", m_may.has("cells") && (!m_ports || isChanger(m_port))}, {"initialised_before", before},
                           {"initialised", true}, {"door_open", m_st.door},
                           {"slit_nm", m_st.slit / 10.0}, {"filter", m_st.filter}};
         if (std::isfinite(m_a0)) (*id)["a0"] = m_a0;
@@ -948,6 +948,10 @@ bool Gbc920Driver::initialise(QString* error) {
         if (!waitUntil(quiet, 10000, "accessory question", error)) return false;
         if (!isChanger(m_port)) {
             if (error) *error = "No cell changer is reported. The start-up is only known with it; nothing was moved.";
+            return false;
+        }
+        if (m_st.door) {   // opened again meanwhile: nothing moves
+            if (error) *error = kDoor;
             return false;
         }
         ports = m_ports;
@@ -1136,6 +1140,10 @@ bool Gbc920Driver::gotoCell(int cell, QString* error) {
     if (!m_cell && !homeCells(error)) return false;
     if (cell == m_cell) return true;
     if (!ready(error)) return false;
+    if (cancelled()) {   // Stop on the way home: no second movement
+        if (error) *error = "stopped";
+        return false;
+    }
     m_cell = 0;
     if (!sendGroup(Place::ChangerMove, {changerMove(target - m_cellSteps)}, error) || !waitChanger(error) || !askPort(error))
         return false;
@@ -1157,6 +1165,10 @@ bool Gbc920Driver::setSlit(int tenths, QString* error) {
 
 bool Gbc920Driver::moveTo(int pos, int filter, bool betweenParts, QString* error) {
     if (m_st.pos == pos && m_st.filter == filter) return true;
+    if (m_st.door) {   // opened while the lamp or the mirror was waited for
+        if (error) *error = kDoor;
+        return false;
+    }
     QVector<QByteArray> g;
     if (!betweenParts) g << frame(0x02);
     if (m_st.filter != filter) g << frame(0x03, QByteArray(1, char(filter)));
@@ -1364,7 +1376,10 @@ bool Gbc920Driver::readValue(InstrumentStatus* st, QString* error) {
     const double zero = std::isfinite(base) ? base : std::isfinite(m_a0) ? m_a0 : 0;
     st->extra["zero"] = std::isfinite(base) ? "baseline" : std::isfinite(m_a0) ? "800 nm" : "none";
     st->readingOrdinate = kAbs;
-    if (meanReference(m_data, 0, m_data.size()) < kWeakLight) st->activity = "little light: the reading is uncertain; use a wider slit";
+    if (meanReference(m_data, 0, m_data.size()) < kWeakLight) {
+        st->extra["weak_light"] = true;
+        st->activity = "little light: the reading is uncertain; use a wider slit";
+    }
     if (t > 0) st->reading = -std::log10(t) - zero;
     else st->activity = "no light through the sample";
     return true;

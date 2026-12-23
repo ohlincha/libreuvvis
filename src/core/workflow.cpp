@@ -372,10 +372,17 @@ QString Workflow::readBlankReason(const QVector<double>& nms) const {
             bool found = false;
             for (double b : m_blank.nms) found = found || std::abs(b - nm) < 0.01;
             if (!found) return QStringLiteral("the wavelength changed");
+            // (the GBC 920's go with a new connection, a new blank scan and an auto zero)
+            if (m_blank.instrument == "gbc920" && !m_session->hasReadBlank(nm)) return QStringLiteral("no blank yet");
         }
     } else {   // a blank scan that covers the wavelengths (the Lambda computes A from it)
-        const double lo = std::min(m_blank.params.startNm, m_blank.params.endNm),
-                     hi = std::max(m_blank.params.startNm, m_blank.params.endNm);
+        double lo = std::min(m_blank.params.startNm, m_blank.params.endNm),
+               hi = std::max(m_blank.params.startNm, m_blank.params.endNm);
+        if (m_blank.instrument == "gbc920") {   // where its points really end: up to one step before the end asked for
+            const Spectrum b = m_session->background();
+            if (b.size() < 2) return QStringLiteral("no blank yet");
+            lo = std::max(lo, b.x.last() - 0.01);
+        }
         for (double nm : nms)
             if (nm < lo || nm > hi) return QStringLiteral("the blank does not cover %1 nm").arg(nmText(nm));
     }
@@ -907,6 +914,8 @@ bool Workflow::startRead(const QVector<double>& nms, const QString& name0, bool 
         if (!m_store.saveMeasurement(currentFolder(), name, sp, side, &saved, e)) return false;
         QJsonObject row = logRow("reading", saved.name, saved.name + ".csv");
         row["values"] = vals.join("; ");
+        for (const QJsonValue& v : rd)
+            if (v.toObject()["note"].toString().startsWith("little light")) row["note"] = "little light: uncertain";
         if (side.contains("ratio"))
             row["note"] = QStringLiteral("A%1/A%2 = %3").arg(nmText(nms[0]), nmText(nms[1])).arg(side["ratio"].toDouble(), 0, 'f', 3);
         return writeLog(row, e);
@@ -1809,6 +1818,8 @@ bool Workflow::startSampleRead(double nm, double seconds, const QString& name0, 
         }
         if (!writeSamplesCsv(m_samplesFile, e)) return false;
         QJsonObject log = logRow("reading", saved.name, saved.name + ".csv");
+        for (const QJsonValue& v : rd)
+            if (v.toObject()["note"].toString().startsWith("little light")) log["note"] = "little light: uncertain";
         log["values"] = QStringLiteral("A%1=%2").arg(nmText(nm), QString::number(mean, 'f', 4));
         log["note"] = QStringLiteral("mean of %1 readings over %2 s, SD %3%4").arg(a.size()).arg(seconds)
                           .arg(std::isfinite(sd) ? QString::number(sd, 'f', 4) : QStringLiteral("–"))

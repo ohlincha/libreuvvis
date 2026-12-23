@@ -592,6 +592,14 @@ private slots:
         QVERIFY2(r.d.gotoCell(2, &r.e), qPrintable(r.e));
         QCOMPARE(r.sent().mid(r.sent().size() - 5), (QVector<QByteArray>{frame(0x11, "\x41"), h("a52006130041010002"),
                  frame(0x11, "\x41"), changerMove(cellPosition("standard", 2)), frame(0x11, "\x41")}));
+        // Stop on the way home: it arrives there, and does not go on to the cell
+        r.d.applySettings({{"cell_holder", "thermostatted"}}, nullptr, &r.e);
+        r.cancel = true;
+        QVERIFY(!r.d.gotoCell(6, &r.e));
+        QCOMPARE(r.e, QStringLiteral("stopped"));
+        r.cancel = false;
+        QCOMPARE(r.d.cell(), 1);
+        r.d.applySettings({{"cell_holder", "standard"}}, nullptr, &r.e);
         QVERIFY(r.sim->setOption("changer", "jammed", nullptr));
         QVERIFY(!r.d.gotoCell(6, &r.e));
         QCOMPARE(r.sent().last(), h("a5200114"));   // halted

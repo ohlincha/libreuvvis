@@ -608,9 +608,9 @@ QWidget* MainWindow::buildPanel() {
         l->setSpacing(6);
         m_stepPair = pair(m_stepBox, m_step);
         m_slitTag = label("Slit", "muted");
-        l->addWidget(m_stepPair, 1);
+        l->addWidget(m_stepPair, 8);   // ("0.104 nm" in full)
         l->addWidget(m_slitTag);
-        l->addWidget(pair(m_slitBox, m_slit), 1);
+        l->addWidget(pair(m_slitBox, m_slit), 7);
         m_stepSlitLabel = label("Step", "muted");
         form->addRow(m_stepSlitLabel, w);
         m_stepSlitRow = w;
