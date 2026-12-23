@@ -34,6 +34,7 @@ struct Blank {
     QVector<double> nms;
     double lowNm = NAN, highNm = NAN;   // a scan: where its points really end (NaN: as params)
     QString holder, readingS;           // GBC 920: cell holder, reading time
+    QString module;                     // Lambda: the detector module fitted
     QDateTime time;
 };
 // The one rule: does this blank fit a measurement with the settings of `now` (its nms empty: a scan)? "" or why not.

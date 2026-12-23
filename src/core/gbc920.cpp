@@ -1004,9 +1004,18 @@ bool Gbc920Driver::initialise(QString* error) {
                                                 "lamp is then on until the next connection";
         return false;
     }
+    bool go = true;
     if (m_st.door) {   // nothing moves while the compartment is open
         connectStep(kDoor);
-        if (!waitUntil([this] { return !m_st.door && m_st.idle(); }, 600000, kDoor, error)) return false;
+        go = waitUntil([this] { return !m_st.door && m_st.idle(); }, 600000, kDoor, error);
+    }
+    if (!go || m_st.door || cancelled()) {   // it stays where it is; only the lamp of the initialisation goes off
+        if (error && error->isEmpty()) *error = "stopped";
+        m_cancel = nullptr;
+        QString e;
+        if (!lampOff(&e)) m_io->note("the deuterium lamp is still on: " + e);
+        m_cancel = cancel;
+        return false;
     }
     connectStep("Going to 800 nm");
     const int slit = 2;
@@ -1051,8 +1060,8 @@ bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
     if (!m_may.uv()) return !(m_st.d2Mirror || m_st.d2Lamp) || restoreSource(error);   // (ready() has refused if it cannot go back)
     const bool mirror = nm <= kLampChangeNm, lamp = lowestNm <= kLampChangeNm;
     if (lamp && !m_st.d2Lamp) {
-        if (cancelled()) {
-            if (error) *error = "stopped";
+        if (cancelled() || m_st.door) {
+            if (error) *error = cancelled() ? "stopped" : kDoor;
             return false;
         }
         connectStep("lighting the deuterium lamp");

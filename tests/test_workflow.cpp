@@ -939,6 +939,11 @@ private slots:
         rig.h({{"cmd", "continue"}});
         tick();
         QCOMPARE(rig.wf->series().points, 2);
+        QFile side(QString(rig.wf->series().file).replace("_series.csv", ".json"));   // the file names the second blank
+        QVERIFY(side.open(QIODevice::ReadOnly));
+        const QJsonArray later = QJsonDocument::fromJson(side.readAll()).object()["later_blanks"].toArray();
+        QCOMPARE(later.size(), 1);
+        QCOMPARE(later[0].toObject()["from_point"].toInt(), 2);
         // the slit changed between two points; no new blank: the series ends
         QVERIFY(rig.h({{"cmd", "set"}, {"slit", 0.5}})["ok"].toBool());
         rig.advance(10);
@@ -956,6 +961,15 @@ private slots:
         QVERIFY(rig.h({{"cmd", "read"}, {"nm", 520}})["ok"].toBool());
         QVERIFY(rig.session.readings().last().toObject()["A"].isDouble());
         QCOMPARE(rig.session.usedBlank(), rig.wf->blank().id);
+        // another blank read past the workflow is not used for its reading in silence
+        const QJsonObject no = rig.h({{"cmd", "read_at"}, {"nm", 520}, {"blank_id", "x"}});
+        QVERIFY(!no["ok"].toBool() && no["error"].toString().contains("not kept"));
+        Blank b, n;   // another detector module: not the same blank
+        b.valid = n.valid = true;
+        b.instrument = n.instrument = "lambda750";
+        b.module = "2d";
+        n.module = "sphere";
+        QCOMPARE(blankMisfit(b, n), QStringLiteral("the detector module changed"));
         rig.h({{"cmd", "set"}, {"slit", 1.5}});
         QCOMPARE(rig.wf->readBlankReason({520}), QStringLiteral("the slit changed"));
     }

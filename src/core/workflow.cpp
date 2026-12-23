@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSaveFile>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -657,7 +658,7 @@ QJsonObject Workflow::sidecarBase(const QString& kind) const {
             {"untested_on_hardware", false}};
     o["hardware_testing"] = k == "uv2101pc" ? "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan"
                           : k == "gbc920" ? "GBC UV/VIS 920 tested 2026-12-23: connect, initialise, readings and scans at 190 to 900 nm, stop, cell changer; "
-                                             "the absorbance not compared with a standard"
+                                             "the absorbance agrees with the original program within 0.4 %, not compared with a standard"
                                             : "Lambda 750 tested 2026-12-02: connect, 0 %T, scans";
     if (st["simulated"].toBool()) o["SIMULATED"] = "not a measurement: the simulator answered (no instrument)";
     if (!m_blankSkipped.isEmpty()) {   // no blank was used: don't name the stale one
@@ -857,7 +858,8 @@ bool Workflow::startRead(const QVector<double>& nms, const QString& name0, bool 
     QList<Step> steps = simSample(true);
     const QString name = sanitizeSampleName(name0);
     const bool bare = !m_blankSkipped.isEmpty();
-    steps << Step{[s, a, bare] { return s->handle({{"cmd", "read_at"}, {"nm", a}, {"no_baseline", bare}}); }, [this, nms, name, save](QString* e) {
+    const QString id = bare || !m_blank.valid ? QString() : m_blank.id;
+    steps << Step{[s, a, bare, id] { return s->handle({{"cmd", "read_at"}, {"nm", a}, {"no_baseline", bare}, {"blank_id", id}}); }, [this, nms, name, save](QString* e) {
         const QJsonArray rd = m_session->readings();
         m_lastValues.clear();
         Spectrum sp;
@@ -1649,6 +1651,16 @@ void Workflow::tick() {
         m_idleAfterBlank = false;
         withBlank(why, s.name, true, {}, [this] {
             m_series.lastError.clear();
+            QFile j(QString(m_series.file).replace(QRegularExpression("(_series)?\\.csv$"), ".json"));   // its file names every blank
+            if (j.open(QIODevice::ReadOnly)) {
+                QJsonObject side = QJsonDocument::fromJson(j.readAll()).object();
+                j.close();
+                QJsonArray later = side["later_blanks"].toArray();
+                later.append(QJsonObject{{"from_point", m_series.points + 1}, {"blank", m_blank.toJson(now())}});
+                side["later_blanks"] = later;
+                QSaveFile w(j.fileName());
+                if (w.open(QIODevice::WriteOnly) && w.write(QJsonDocument(side).toJson()) > 0) w.commit();
+            }
             emit changed();
             return ok({{"series", seriesJson()}});
         }, QStringLiteral("Blank done. Insert %1 and press Enter to go on with the series.").arg(s.name), false, readNms);
@@ -1756,7 +1768,8 @@ bool Workflow::startSampleRead(double nm, double seconds, const QString& name0, 
     // a repeat keeps the row's name; its file is <row name>_repeat_NNN
     const QString name = replace >= 0 ? sanitizeSampleName(m_samples[replace].name + "_repeat") : sanitizeSampleName(name0);
     const bool bare = !m_blankSkipped.isEmpty();
-    steps << Step{[s, nm, seconds, bare] { return s->handle({{"cmd", "read_at"}, {"nm", nm}, {"for_s", seconds}, {"no_baseline", bare}}); },
+    const QString id = bare || !m_blank.valid ? QString() : m_blank.id;
+    steps << Step{[s, nm, seconds, bare, id] { return s->handle({{"cmd", "read_at"}, {"nm", nm}, {"for_s", seconds}, {"no_baseline", bare}, {"blank_id", id}}); },
                   [this, nm, seconds, name, replace](QString* e) {
         const QJsonArray rd = m_session->readings();
         QVector<double> a;

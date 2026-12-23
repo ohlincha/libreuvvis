@@ -534,6 +534,20 @@ private slots:
         }
     }
 
+    void blankAtTheLampChange() {
+        Blank b, n;
+        b.valid = n.valid = true;
+        b.instrument = n.instrument = "gbc920";
+        b.params = params(400, 300);   // 0.06 nm
+        n.params = b.params;
+        n.nms = {349.95};
+        QVERIFY(blankMisfit(b, n).contains("other lamp"));
+        n.nms = {349.5};
+        QCOMPARE(blankMisfit(b, n), QString());
+        b.params = n.params = params(400, 349.5);
+        QVERIFY(blankMisfit(b, n).contains("other lamp"));
+    }
+
     void nothingMovesWithTheCompartmentOpen() {
         {   // disconnecting: the lamp goes off, its mirror stays
             Rig r;
@@ -557,6 +571,7 @@ private slots:
             t.join();
             const auto all = r.sent();
             for (const QByteArray& f : all) QVERIFY(f[3] != char(0x05));
+            QVERIFY(all.last() == frame(0x09, QByteArray(1, 0)));   // the lamp goes off
         }
     }
 

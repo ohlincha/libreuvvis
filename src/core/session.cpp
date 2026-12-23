@@ -447,9 +447,10 @@ QString blankMisfit(const Blank& b, const Blank& now) {
                 const double lo = std::isfinite(b.lowNm) ? b.lowNm - 0.01 : std::min(was.startNm, was.endNm);
                 const double hi = std::isfinite(b.highNm) ? b.highNm + 0.01 : std::max(was.startNm, was.endNm);
                 if (nm < lo || nm > hi) return QStringLiteral("the blank does not cover %1 nm").arg(nm, 0, 'g', 6);
-                // a scan across the lamp change measures its first points below it still with the tungsten lamp, a
-                // reading there uses the deuterium lamp (up to 0.03 A apart)
-                if (b.instrument == "gbc920" && nm <= 350 && nm > 349 && std::max(was.startNm, was.endNm) > 350)
+                // a scan across the lamp change measures its first point below it still with the tungsten lamp (one that
+                // ends within 0.6 nm of it: all of them), a reading there uses the deuterium lamp (up to 0.03 A apart)
+                const double below = std::min(was.startNm, was.endNm) > 349.3 ? 1 : 2 * (std::isfinite(was.stepNm) ? was.stepNm : 1);
+                if (b.instrument == "gbc920" && nm <= 350 && nm > 350 - below && std::max(was.startNm, was.endNm) > 350)
                     return QStringLiteral("the blank was taken with the other lamp at %1 nm: read a blank there").arg(nm, 0, 'g', 6);
             } else if (std::none_of(b.nms.begin(), b.nms.end(), [nm](double x) { return sameNm(x, nm); })) {
                 return QStringLiteral("the wavelength changed");
@@ -460,6 +461,7 @@ QString blankMisfit(const Blank& b, const Blank& now) {
     }
     if (isEnergy(was) && !isEnergy(p)) return QStringLiteral("the settings changed");
     if (was.blankCell != p.blankCell) return QStringLiteral("the blank is in another cell");
+    if (b.module != now.module) return QStringLiteral("the detector module changed");
     if (b.holder != now.holder) return QStringLiteral("the cell holder changed");
     return {};
 }
@@ -476,6 +478,7 @@ Blank Session::blankFor(const ScanParams& p, const QVector<double>& nms) const {
     QMutexLocker l(&m_mutex);
     b.instrument = m_kind;
     b.connection = connKey();
+    b.module = m_identity["module"].toString();
     if (m_kind == "gbc920") {   // as sent, else the default
         QJsonObject v = m_instSettings;
         for (const QJsonValue& s : makeDriver(m_kind)->capabilities().settings)
@@ -923,8 +926,12 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         Blank taken = blankFor(p, nms);
         // which blank corrects it: the one read at these wavelengths, else the scan
         const Blank onRead = readBlank(), onScan = scanBlank();
-        const bool fromRead = !asBlank && !bare && blankMisfit(onRead, taken).isEmpty();
-        const bool fromScan = !asBlank && !bare && !fromRead && blankMisfit(onScan, taken).isEmpty();
+        const QString want = r["blank_id"].toString();   // exactly this one (the workflow's, which its files name)
+        const auto usable = [&](const Blank& b) { return blankMisfit(b, taken).isEmpty() && (want.isEmpty() || b.id == want); };
+        const bool fromRead = !asBlank && !bare && usable(onRead);
+        const bool fromScan = !asBlank && !bare && !fromRead && usable(onScan);
+        if (!asBlank && !bare && !fromRead && !fromScan && !want.isEmpty() && !isEnergy(p))
+            return err("The blank asked for is not kept any more. Take a new one.");
         if (!asBlank && !bare && !fromRead && !fromScan && !isEnergy(p) && (onRead.valid || onScan.valid))
             return err("The blank does not fit: " + blankMisfit(onRead.valid ? onRead : onScan, taken) +
                        ". Take a new one, or read uncorrected with no_baseline=true.");
