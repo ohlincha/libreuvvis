@@ -508,7 +508,7 @@ static void gbcSignal(int sig) {
 static int gbcTest(const QStringList& words, const QJsonObject& args) {
     const QString port = args["port"].toString();
     for (auto it = args.begin(); it != args.end(); ++it)   // before the port is opened: --dry-run would otherwise be ignored
-        if (!QStringList{"port", "log", "time_scale", "go", "holder"}.contains(it.key()))
+        if (!QStringList{"port", "log", "time_scale", "go", "holder", "blocked_cell", "cell_spacing"}.contains(it.key()))
             return fail("gbc-test has no option --" + QString(it.key()).replace('_', '-')
                         + (it.key() == "dry_run" ? " (a step without --go only tells what it would do)" : ""), 2);
     if (port.isEmpty() || port == "true") return fail("gbc-test --port /dev/ttyUSB0 (or sim:gbc920)", 2);
@@ -524,8 +524,11 @@ static int gbcTest(const QStringList& words, const QJsonObject& args) {
     if (sim) {
         auto s = std::make_unique<Gbc920Simulator>();
         s->setTimeScale(args["time_scale"].toDouble(1));
+        for (const char* k : {"blocked_cell", "cell_spacing"})   // the simulator's holder
+            if (args.contains(k)) s->setOption(k, args[k].toVariant().toDouble(), nullptr);
         io = std::make_unique<SimTransport>(std::move(s), false);
     } else {
+        if (args.contains("blocked_cell") || args.contains("cell_spacing")) return fail("blocked-cell and cell-spacing are for the simulator", 2);
         io = std::make_unique<SerialTransport>(port, Gbc920Driver().serialSettings());
     }
     io->setLog(&log);

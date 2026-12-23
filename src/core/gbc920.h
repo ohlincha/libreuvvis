@@ -277,7 +277,8 @@ private:
 // "drop_frame" (the next transfer lacks one data frame), "garbage" (some bytes that belong to no frame, now).
 // Misbehaviour of what has not been tried on the instrument: "ignore_stop", "lamp_fails" (the deuterium lamp never
 // gets ready), "changer" ("ok", "jammed": the motor never stops, "stuck": it never moves, "absent"), "single_a5" (a
-// doubled A5 is not understood), "max_speed" (above it data are missing), "no_data" (readings and scans are ignored), "mirror_stuck".
+// doubled A5 is not understood), "max_speed" (above it data are missing), "no_data" (readings and scans are ignored), "mirror_stuck",
+// "cell_spacing" (motor steps), "blocked_cell" (1 to 6; 0: none).
 class Gbc920Simulator : public Simulator {
 public:
     QString kind() const override { return QStringLiteral("gbc920"); }
@@ -315,6 +316,8 @@ private:
     double m_lampOn = 0, m_mirrorEnd = 0, m_motorEnd = 0;
     bool m_d2 = false, m_d2Pending = false, m_mirror = false, m_double = true;
     int m_changer = 0;                        // steps from home
+    double m_spacing = 210;                   // of the simulated holder: windows with walls between them
+    int m_blockedCell = 0;
     QString m_changerState = QStringLiteral("ok");
     bool m_ignoreStop = false, m_lampFails = false, m_singleA5 = false, m_noData = false, m_mirrorStuck = false;
     int m_maxSpeed = 0;                       // 0: none

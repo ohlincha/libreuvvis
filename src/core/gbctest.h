@@ -73,6 +73,9 @@ private:
     bool waitFor(const std::function<bool()>& done, double limitS, const QString& what, bool giveUpEarly = true);
     bool settle(double limitS = 30);       // two status replies at rest
     bool port();
+    bool moveCells(int steps, const QString& what);
+    bool everyCell(const QString& holder);
+    bool acrossHolder(const QString& holder);
     bool goTo(double nm, int filter);
     bool filter(int n);
     bool lamp(bool on);

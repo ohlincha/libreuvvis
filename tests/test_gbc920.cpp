@@ -776,6 +776,41 @@ private slots:
         QCOMPARE(r.sim->received().size(), n);
     }
 
+    void cells() {   // every cell, and the light across the holder in small moves
+        Rig r(0.02);
+        QVector<QJsonObject> lines;
+        GbcTest t(r.io.get(), "x", {}, [&](const QJsonObject& o) { lines << o; });
+        const auto step = [&](int n, const QJsonObject& more = {}) {
+            QJsonObject q{{"cmd", "step"}, {"n", n}, {"go", true}};
+            for (auto it = more.begin(); it != more.end(); ++it) q[it.key()] = it.value();
+            return t.handle(q);
+        };
+        QVERIFY(step(0)["passed"].toBool());
+        QVERIFY(!step(15)["ok"].toBool());                    // step 12 first
+        QVERIFY(step(12)["passed"].toBool());
+        QVERIFY(!t.handle({{"cmd", "step"}, {"n", 15}})["ok"].toBool());   // not without go
+        r.sim->setOption("blocked_cell", 4, nullptr);
+        QJsonObject f = step(15);
+        QVERIFY2(f["passed"].toBool(), QJsonDocument(f).toJson().constData());
+        f = f["found"].toObject();
+        QCOMPARE(f["little_light_at"].toArray(), (QJsonArray{4}));
+        QCOMPARE(f["cells"].toArray().size(), 6);
+        QCOMPARE(f["cells"].toArray()[5].toObject()["steps_from_home"].toInt(), 1050);
+        QVERIFY(f["home_after_the_same_steps"].toBool());
+        QVERIFY(lines.last()["event"] == "table" || std::any_of(lines.begin(), lines.end(), [](const QJsonObject& o) { return o["event"] == "table"; }));
+        r.sim->setOption("blocked_cell", 0, nullptr);
+        f = step(16)["found"].toObject();
+        QVERIFY2(std::abs(f["spacing"].toDouble() - 210) < 4, QJsonDocument(f).toJson().constData());
+        r.sim->setOption("cell_spacing", 255.9, nullptr);      // the other holder: seen in both
+        f = step(16)["found"].toObject();
+        QVERIFY2(std::abs(f["spacing"].toDouble() - 255.9) < 5, QJsonDocument(f).toJson().constData());
+        QCOMPARE(f["points"].toArray().last().toArray()[0].toInt(), 1050);   // not beyond the chosen holder's last cell
+        QVERIFY(step(15)["found"].toObject()["little_light_at"].toArray().size() >= 2);
+        QCOMPARE(step(15, {{"holder", "standard"}})["found"].toObject()["little_light_at"].toArray().size(), 0);
+        QVERIFY(!step(15, {{"holder", "other"}})["ok"].toBool());
+        QVERIFY(t.handle({{"cmd", "status"}})["normal"].toBool());
+    }
+
     void rehearsal() {   // all steps, in order
         Rig r(0.02);
         QTemporaryDir dir;
@@ -836,7 +871,7 @@ private slots:
         const QJsonObject o = go(step);
         QVERIFY(!o["ok"].toBool() && !o["error"].toString().isEmpty());
         if (!last.isEmpty()) QCOMPARE(r.sent().last().toHex(), last);
-        QCOMPARE(t.summary()["steps"].toObject().size(), 15);
+        QCOMPARE(t.summary()["steps"].toObject().size(), 17);
         // no further step, and nothing sent, until the status is normal
         QVERIFY(t.blocked());
         const int n = r.sim->received().size();

@@ -33,6 +33,8 @@ bool Gbc920Simulator::setOption(const QString& key, const QJsonValue& value, QSt
     else if (key == "no_data") m_noData = on;
     else if (key == "mirror_stuck") m_mirrorStuck = on;
     else if (key == "max_speed") m_maxSpeed = value.toInt();
+    else if (key == "cell_spacing") m_spacing = value.toDouble(210);
+    else if (key == "blocked_cell") m_blockedCell = value.toInt();
     else if (key == "changer") {
         const QString s = value.toString();
         if (!QStringList{"ok", "jammed", "stuck", "absent"}.contains(s)) {
@@ -43,7 +45,7 @@ bool Gbc920Simulator::setOption(const QString& key, const QJsonValue& value, QSt
     } else if (key == "garbage") {
         if (on) sendAt(QByteArray("\x81\x19\x07", 3), now());
     } else if (!Simulator::setOption(key, value, error)) {
-        if (error && error->endsWith(")")) error->insert(error->size() - 1, ", cold, door_open, off, drop_frame, garbage, ignore_stop, lamp_fails, changer, single_a5, max_speed, no_data, mirror_stuck");
+        if (error && error->endsWith(")")) error->insert(error->size() - 1, ", cold, door_open, off, drop_frame, garbage, ignore_stop, lamp_fails, changer, single_a5, max_speed, no_data, mirror_stuck, cell_spacing, blocked_cell");
         return false;
     }
     return true;
@@ -61,6 +63,8 @@ QJsonValue Gbc920Simulator::option(const QString& key) const {
     if (key == "no_data") return m_noData;
     if (key == "mirror_stuck") return m_mirrorStuck;
     if (key == "max_speed") return m_maxSpeed;
+    if (key == "cell_spacing") return m_spacing;
+    if (key == "blocked_cell") return m_blockedCell;
     return Simulator::option(key);
 }
 
@@ -125,6 +129,8 @@ QByteArray Gbc920Simulator::dataFrame(double nm) {
             r = !lit ? 0 : 1500 + 12000 * band(nm, 240, 60) + 9000 * band(nm, 486.0, 0.4) + 7000 * band(nm, 656.1, 0.4);
         }
         s = r * std::pow(10.0, -(offsetAt(nm) + absorbanceAt(nm)));
+        const int cell = int(std::lround(m_changer / m_spacing));   // the holder: windows 100 steps wide, walls between them
+        s *= cell + 1 == m_blockedCell ? 0 : std::clamp((65 - std::abs(m_changer - cell * m_spacing)) / 30, 0.0, 1.0);
         r += noise(m_rng) * std::sqrt(r) * 0.08;
         s += noise(m_rng) * std::sqrt(s) * 0.08;
     }

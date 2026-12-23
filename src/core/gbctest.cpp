@@ -66,6 +66,16 @@ const QVector<GbcTest::Step>& GbcTest::steps() {
         {14, "Leave the instrument as it was", {"13 (only after step 12)", "04 00", "09 00", "05 to 500 nm", "03 04", "01 twice"},
          "everything at rest, lamp off, mirror back", "switch the instrument off and on again",
          "whatever is not yet in its place", 20, true, {0}},
+        // Not among the numbered fourteen of "next": asked for by number.
+        {15, "Every cell: light through cells 1 to 6", {"13 home, 11 41", "05 to 500 nm", "08 (80 data) at each cell",
+             "12 01, steps, 01 five times, from cell to cell", "12 00, all steps, 01", "11 41"},
+         "light at every cell, none at a blocked one; back at the first position after the same number of steps",
+         "light missing at many cells: another holder (holder=standard), step 16 shows the spacing", "cell changer, grating", 40,
+         true, {0, 12}},
+        {16, "Light across the holder, in small moves", {"13 home, 11 41", "05 to 500 nm",
+             "12 01, 30 steps, 01 and 08 (80 data), up to cell 6 of the chosen holder", "13 home, 11 41"},
+         "light and shade by turns: windows and walls, or a blocked cell; their distance is the spacing of the cells",
+         "always light: the holder has no walls in the beam, put a blocked cuvette in", "cell changer, grating", 150, true, {0, 12}},
     };
     return v;
 }
@@ -417,6 +427,108 @@ bool GbcTest::changer(const QByteArray& command, const QString& what, bool homeA
     return fail(homeAfter ? "the changer is not at its first position" : "the changer has not left its first position");
 }
 
+// A move without the question where the changer is: near home its switch may still be closed.
+bool GbcTest::moveCells(int steps, const QString& what) {
+    m_changerAsked = m_changerMoving = true;
+    save();
+    if (!send(Place::ChangerMove, {changerMove(steps)}, what, "the changer moves and stops", "cell changer")
+        || !waitFor([] { return true; }, 30, "cell changer"))
+        return false;
+    m_changerMoving = false;
+    return true;
+}
+
+bool GbcTest::everyCell(const QString& holder) {
+    QVector<QJsonObject> rows;
+    double most = 0;
+    int at = 0;
+    for (int cell = 1; cell <= kCells; ++cell) {
+        const int to = cellPosition(holder, cell);
+        if (to != at && !moveCells(to - at, QStringLiteral("to cell %1 (%2 steps)").arg(cell).arg(to - at))) return false;
+        at = to;
+        Light l;
+        if (!port()) return false;
+        const bool home = changerHome(m_portValue);
+        if (!read(&l) || !ask()) return false;
+        const double ratio = l.reference > 0 ? l.sample / l.reference : 0;
+        most = std::max(most, ratio);
+        rows << QJsonObject{{"cell", cell}, {"steps_from_home", to}, {"sample", std::round(l.sample)},
+                            {"reference", std::round(l.reference)}, {"ratio", std::round(1000 * ratio) / 1000},
+                            {"voltage", m_st.gain}, {"volts", std::round(m_st.gain / 4.55)}, {"home", home}};
+        say(QJsonObject{{"event", "cell"}, {"row", rows.last()}});
+    }
+    if (!moveCells(-at, QStringLiteral("back by all %1 steps").arg(at)) || !port()) return false;
+    const bool back = changerHome(m_portValue);   // no steps lost
+    QJsonArray table, blocked;
+    QString text = QStringLiteral("cell  steps  sample  reference  ratio  voltage  home\n");
+    for (QJsonObject& r : rows) {
+        const bool dark = r["ratio"].toDouble() < 0.5 * most;
+        r["blocked"] = dark;
+        if (dark) blocked.append(r["cell"]);
+        table.append(r);
+        text += QStringLiteral("%1 %2 %3 %4 %5 %6  %7%8\n").arg(r["cell"].toInt(), 4).arg(r["steps_from_home"].toInt(), 6)
+                    .arg(r["sample"].toInt(), 7).arg(r["reference"].toInt(), 10).arg(r["ratio"].toDouble(), 6, 'f', 3)
+                    .arg(r["voltage"].toInt(), 8).arg(r["home"].toBool() ? "yes" : "no", dark ? "   little light" : "");
+    }
+    m_found = {{"holder", holder}, {"nm", 500}, {"cells", table}, {"little_light_at", blocked}, {"home_after_the_same_steps", back}};
+    say({{"event", "table"}, {"text", text}});
+    if (!back) m_found["note"] = "steps were lost on the way: the changer was not home after the same number of steps back";
+    return back || changer(frame(0x13, kHome), "cell changer to its first position", true);
+}
+
+bool GbcTest::acrossHolder(const QString& holder) {
+    constexpr int kMove = 30;
+    const int end = cellPosition(holder, kCells);   // never beyond the last cell of the chosen holder
+    QVector<double> x, v;
+    QJsonArray points;
+    QString text = QStringLiteral("steps  sample  reference  ratio\n");
+    for (int at = 0;;) {
+        Light l;
+        if (!read(&l)) return false;
+        x << at;
+        v << (l.reference > 0 ? l.sample / l.reference : 0);
+        points.append(QJsonArray{at, std::round(l.sample), std::round(l.reference), std::round(1000 * v.last()) / 1000});
+        text += QStringLiteral("%1 %2 %3 %4\n").arg(at, 5).arg(int(l.sample), 7).arg(int(l.reference), 10).arg(v.last(), 6, 'f', 3);
+        if (at >= end) break;
+        const int by = std::min(kMove, end - at);
+        if (!moveCells(by, QStringLiteral("%1 steps further, to %2").arg(by).arg(at + by))) return false;
+        at += by;
+    }
+    if (!changer(frame(0x13, kHome), "cell changer to its first position", true)) return false;
+    // stretches of light and shade that begin and end inside the range: their middles
+    const double half = *std::max_element(v.begin(), v.end()) / 2;
+    QVector<double> light, shade;
+    const auto cross = [&](int i) { return x[i - 1] + (x[i] - x[i - 1]) * (half - v[i - 1]) / (v[i] - v[i - 1]); };
+    double from = NAN;
+    for (int i = 1; i < v.size(); ++i) {
+        if ((v[i] > half) == (v[i - 1] > half)) continue;
+        const double c = cross(i);
+        if (std::isfinite(from)) (v[i] > half ? shade : light) << (from + c) / 2;
+        from = c;
+    }
+    const auto list = [](const QVector<double>& l) {
+        QJsonArray a;
+        for (double d : l) a.append(std::round(d));
+        return a;
+    };
+    m_found = {{"holder", holder}, {"nm", 500}, {"points", points}, {"light_middles", list(light)}, {"shade_middles", list(shade)}};
+    // the spacing that puts every middle of light on a whole number of cells from home
+    if (light.size() >= 2) {
+        double best = 0, least = 1e9;
+        for (double d = 180; d <= 290; d += 0.5) {
+            double sum = 0;
+            for (double m : light) sum += std::pow(m - d * std::round(m / d), 2);
+            if (sum < least) least = sum, best = d;
+        }
+        m_found["spacing"] = best;
+        m_found["spacing_misfit"] = std::round(std::sqrt(least / light.size()));
+    } else {
+        m_found["note"] = "too few windows for a spacing: no walls in the beam, or the light is blocked";
+    }
+    say({{"event", "table"}, {"text", text}});
+    return true;
+}
+
 // ======================================================================= the steps, done
 
 static QJsonObject light(double sample, double reference) {
@@ -586,6 +698,15 @@ bool GbcTest::run(int n, const QJsonObject& request) {
                && changer(changerMove(steps), "cell changer to cell 2", false)
                && changer(changerMove(-steps), "cell changer back to cell 1", true);
     }
+    case 15:
+    case 16: {
+        const QString holder = request["holder"].toString("thermostatted");
+        if (cellPosition(holder, 2) < 0) return fail("holder: thermostatted or standard");
+        if (!port()) return false;
+        if (!isChanger(m_portValue)) return fail("no cell changer is fitted; nothing was moved");
+        if (!changer(frame(0x13, kHome), "cell changer to its first position", true) || !goTo(500, 4)) return false;
+        return n == 15 ? everyCell(holder) : acrossHolder(holder);
+    }
     case 14:
         if (m_changerAsked && passed(12) && !changer(frame(0x13, kHome), "cell changer to its first position", true)) return false;
         return mirror(false) && lamp(false) && goTo(500, 4) && settle(30);
@@ -675,7 +796,7 @@ QJsonObject GbcTest::plan(const Step& s) const {
 
 int GbcTest::nextStep() const {
     for (const Step& s : steps()) {
-        if (m_results.contains(s.n)) continue;
+        if (m_results.contains(s.n) || s.n > 14) continue;
         bool can = true;
         for (int k : s.needs) can = can && passed(k);
         if (can) return s.n;
@@ -724,7 +845,7 @@ QJsonObject GbcTest::doStep(int n, const QJsonObject& request) {
     if (m_blocked) return no("no step until \"status\" finds the instrument normal (" + m_blockedWhy + ")");
     for (int k : s->needs)
         if (!passed(k)) return no(QStringLiteral("step %1 has to pass first").arg(k));
-    if (n == 13 && request.contains("holder") && cellPosition(request["holder"].toString(), 2) < 0)
+    if ((n == 13 || n > 14) && request.contains("holder") && cellPosition(request["holder"].toString(), 2) < 0)
         return no("holder: thermostatted or standard");
     if (s->go && !request["go"].toBool())
         return no(QStringLiteral("this step needs \"go\": true from the person beside the instrument (%1)").arg(QLatin1String(s->moves)));
