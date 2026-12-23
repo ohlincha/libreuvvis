@@ -144,8 +144,8 @@ private slots:
         // every part of any allowed scan passes the allow-list, covers all points once
         for (const Interval& iv : intervals()) {
             const bool recorded = iv.speed == 0x30 || iv.speed == 0x10;
-            const Confirmed may(recorded ? QStringList{"a5"} : QStringList{"a5", "speeds"});
-            QCOMPARE(checkGroup(Place::Scan, {frame(0x07, u16(20199) + u16(21203) + u16(iv.speed) + u16(iv.frames * int(20 / iv.nm)))}, nullptr), recorded);
+            const Confirmed may = Confirmed::only(recorded ? QStringList{"a5"} : QStringList{"a5", "speeds"});
+            QCOMPARE(checkGroup(Place::Scan, {frame(0x07, u16(20199) + u16(21203) + u16(iv.speed) + u16(iv.frames * int(20 / iv.nm)))}, nullptr, Confirmed::only({})), recorded);
             for (double start = 800; start > 402; start -= 7.13)
                 for (double end : {400.0, 549.99, 550.0, 700.0, start - 1}) {
                     if (end > start - 1) continue;
@@ -162,8 +162,9 @@ private slots:
         }
     }
 
-    void allowlist() {
+    void allowlist() {   // with the recorded functions only
         Gbc920Driver d;
+        d.setConfirmed(Confirmed::only({}));
         for (const char* ok : {"a5200101", "a520020a01", "a520020900", "a5200114", "a52002a5" /* cut */ })
             QCOMPARE(d.checkCommand(h(ok), nullptr), QByteArray(ok) != "a52002a5");
         for (const char* ok : {"a5200102a52003058089", "a5200102a520020305a52003058089", "a520020602", "a520020614",
@@ -240,6 +241,7 @@ private slots:
 
     void gotoAndRead() {
         Rig r;
+        r.d.setConfirmed(Confirmed::only({}));
         QVERIFY2(r.connect(), qPrintable(r.e));
         QVERIFY2(r.d.autoZero(&r.e), qPrintable(r.e));
         QVERIFY2(r.d.gotoWavelength(700, &r.e), qPrintable(r.e));
@@ -297,8 +299,9 @@ private slots:
         QVERIFY(s.meta["note"].toString().contains("does not cover"));
     }
 
-    void stopKeepsTheRunningPart() {
+    void stopKeepsTheRunningPart() {   // without the stop command
         Rig r(0.002);
+        r.d.setConfirmed(Confirmed::only({}));
         QVERIFY2(r.connect(), qPrintable(r.e));
         Spectrum s;
         QVERIFY(!r.scan(params(560, 540), &s, [&](int, int, const Spectrum&) { r.stop = true; }));
@@ -367,14 +370,40 @@ private slots:
         QVERIFY(s.isEmpty());
     }
 
-    // ---- what has not been tried on the instrument
+    // ---- the gates
+
+    void newDefault() {   // everything the instrument was seen to do is on, without a settings key
+        const Confirmed c;
+        for (const Capability& x : capabilityTable()) QVERIFY2(x.confirmed && c.has(x.key), x.key);
+        QVERIFY(!c.has("test"));
+        QCOMPARE(c.maxSpeed(), 1000);
+        QCOMPARE(c.maxFrames(), kLongFrames);
+        Gbc920Driver d;
+        for (const char* yes : {"a5200102", "a520020900", "a520020901", "a520020400", "a520020401", "a5200305a5a562",
+                                "a52006130041010002", "a520051201d20001"})
+            QVERIFY2(d.checkCommand(h(yes), nullptr), yes);
+        for (const char* no : {"a520030f0001", "a520020b00", "a520010e", "a520010d", "a520020a00", "a5300105", "a5200110",
+                               "a520020302", "a520051201d20002", "a520051201050501", "a520020402",
+                               "a520030552" /* cut */, "a5200305b824" /* 184 nm */, "a52003059ab0" /* 900.2 nm */})
+            QVERIFY2(!d.checkCommand(h(no), nullptr), no);
+        const Capabilities k = d.capabilities();
+        QCOMPARE(k.minNm, 190.0);
+        QCOMPARE(k.maxNm, 900.0);
+        QCOMPARE(k.speeds.size(), 7);
+        QString e;
+        ScanParams p = params(900, 190, "500.9 nm/min", 0.104);
+        QVERIFY2(d.validate(p, &e), qPrintable(e));
+        p.endNm = 189;
+        QVERIFY(!d.validate(p, &e));
+    }
 
     void capabilities() {
         // refused in normal use, one by one, until confirmed
         const auto refused = [](const char* bytes, const QStringList& keys) {
             Gbc920Driver d;
+            d.setConfirmed(Confirmed::only({}));
             const bool before = d.checkCommand(h(bytes), nullptr);
-            d.setConfirmed(Confirmed(keys));
+            d.setConfirmed(Confirmed::only(keys));
             return !before && d.checkCommand(h(bytes), nullptr);
         };
         QVERIFY(refused("a5200102", {"stop"}));
@@ -387,24 +416,26 @@ private slots:
         QStringList all;
         for (const Capability& c : capabilityTable()) all << c.key;
         Gbc920Driver d;
-        d.setConfirmed(Confirmed(all));
+        d.setConfirmed(Confirmed::only(all));
         for (const char* no : {"a520030f0001", "a520020b00", "a520020b01", "a520010e", "a520010d", "a520020a00", "a5300105",
                                "a5200110", "a520020302" /* alone */, "a5200115", "a5200117", "a5200118", "a520051201d20002",
                                "a520051201050501", "a520020402"})
             QVERIFY2(!d.checkCommand(h(no), nullptr), no);
         // the window's choices
-        QCOMPARE(Gbc920Driver().capabilities().minNm, 400.0);
-        QCOMPARE(Gbc920Driver().capabilities().maxNm, 800.0);
-        QCOMPARE(Gbc920Driver().capabilities().speeds, (QStringList{"48 nm/min", "15.6 nm/min"}));
-        QCOMPARE(Gbc920Driver().capabilities().steps, (QVector<double>{0.052, 0.06, 0.08}));
+        Gbc920Driver only;
+        only.setConfirmed(Confirmed::only({}));
+        QCOMPARE(only.capabilities().minNm, 400.0);
+        QCOMPARE(only.capabilities().maxNm, 800.0);
+        QCOMPARE(only.capabilities().speeds, (QStringList{"48 nm/min", "15.6 nm/min"}));
+        QCOMPARE(only.capabilities().steps, (QVector<double>{0.052, 0.06, 0.08}));
         QCOMPARE(d.capabilities().minNm, 190.0);
         QCOMPARE(d.capabilities().maxNm, 900.0);
-        QCOMPARE(Confirmed({"range"}).minNm(), 400.0);   // the lamp is needed as well
-        QCOMPARE(Confirmed({" stop ", "nonsense", "speeds:200", "lamp:3"}).maxSpeed(), 200);
-        QVERIFY(!Confirmed({"lamp:3"}).has("lamp"));
-        QCOMPARE(Confirmed({"speeds:9999"}).maxSpeed(), 1000);
-        QVERIFY(!Confirmed({"speeds:x"}).has("speeds"));
-        QVERIFY(!Confirmed({"speeds:1"}).maxSpeed());
+        QCOMPARE(Confirmed::only({"range"}).minNm(), 400.0);   // the lamp is needed as well
+        QCOMPARE(Confirmed::only({" stop ", "nonsense", "speeds:200", "lamp:3"}).maxSpeed(), 200);
+        QVERIFY(!Confirmed::only({"lamp:3"}).has("lamp"));
+        QCOMPARE(Confirmed::only({"speeds:9999"}).maxSpeed(), 1000);
+        QVERIFY(!Confirmed::only({"speeds:x"}).has("speeds"));
+        QVERIFY(!Confirmed::only({"speeds:1"}).maxSpeed());
         for (const Speed& x : speeds()) QVERIFY(x.code >= 2);
         // speeds by formula
         QCOMPARE(trueSpeed(48), 48.0);
@@ -428,17 +459,17 @@ private slots:
         {
             WorkflowSettings w(dir.path() + "/s.ini");
             QVERIFY(labConfirmed().has("stop"));
-            QCOMPARE(labConfirmed().maxSpeed(), 500);
+            QCOMPARE(labConfirmed().maxSpeed(), 1000);   // a lower one from an earlier test takes nothing away
             QVERIFY(Gbc920Driver().capabilities().speeds.contains("500.9 nm/min"));
         }
         setLabConfirmed({});
-        QVERIFY(!labConfirmed().has("stop"));
+        QVERIFY(labConfirmed().has("stop"));
     }
 
     void stopAtOnce() {
         for (bool ignored : {false, true}) {
             Rig r(0.01);
-            r.d.setConfirmed(Confirmed({"stop"}));
+            r.d.setConfirmed(Confirmed::only({"stop"}));
             r.set("ignore_stop", ignored);
             QVERIFY2(r.connect(), qPrintable(r.e));
             Spectrum s;
@@ -480,7 +511,7 @@ private slots:
         QCOMPARE(st.wavelengthNm, 250.0);
         QVERIFY(st.extra["d2_mirror"].toBool());
         // a mirror left there is noticed when it cannot be moved back
-        r.d.setConfirmed(Confirmed());
+        r.d.setConfirmed(Confirmed::only({}));
         QVERIFY(!r.scan(params(410, 405), &s));
         QVERIFY2(r.e.contains("source mirror"), qPrintable(r.e));
 
@@ -496,10 +527,11 @@ private slots:
 
     void cellChanger() {
         Rig r;
+        r.d.setConfirmed(Confirmed::only({}));
         QVERIFY2(r.connect(), qPrintable(r.e));
         QVERIFY(!r.d.gotoCell(2, &r.e));
         QVERIFY(r.sent().isEmpty());
-        r.d.setConfirmed(Confirmed({"cells"}));
+        r.d.setConfirmed(Confirmed::only({"cells"}));
         QVERIFY2(r.d.gotoCell(3, &r.e), qPrintable(r.e));
         QCOMPARE(r.d.cell(), 3);
         QVERIFY2(r.d.gotoCell(2, &r.e), qPrintable(r.e));
@@ -543,7 +575,7 @@ private slots:
         };
         // at the end of the connection, also while the program is being closed
         Rig r;
-        r.d.setConfirmed(Confirmed({"range", "filters", "lamp", "mirror"}));
+        r.d.setConfirmed(Confirmed::only({"range", "filters", "lamp", "mirror"}));
         QVERIFY2(r.connect(), qPrintable(r.e));
         QVERIFY2(r.d.gotoWavelength(300, &r.e), qPrintable(r.e));
         QVERIFY(lit(r));
@@ -560,7 +592,7 @@ private slots:
         QVERIFY(!lit(q));
         // the mirror goes back also if the ultraviolet as a whole is not confirmed
         Rig m;
-        m.d.setConfirmed(Confirmed({"mirror"}));
+        m.d.setConfirmed(Confirmed::only({"mirror"}));
         QVERIFY2(m.connect(), qPrintable(m.e));
         m.sim->inject(QByteArray("\x04\x01", 2));
         QTest::qWait(100);
@@ -571,7 +603,7 @@ private slots:
 
     void lampOffWithoutTheMirror() {   // the mirror does not go back: the lamp goes out all the same
         Rig r;
-        r.d.setConfirmed(Confirmed({"range", "filters", "lamp", "mirror"}));
+        r.d.setConfirmed(Confirmed::only({"range", "filters", "lamp", "mirror"}));
         QVERIFY2(r.connect(), qPrintable(r.e));
         QVERIFY2(r.d.gotoWavelength(300, &r.e), qPrintable(r.e));
         QVERIFY(r.sim->setOption("mirror_stuck", true, nullptr));
@@ -601,18 +633,18 @@ private slots:
 
     void a5BeforeItMoves() {
         Rig r;
+        r.d.setConfirmed(Confirmed::only({}));
         QVERIFY2(r.connect(), qPrintable(r.e));
         QVERIFY(!r.d.gotoWavelength(501.06, &r.e));
         QVERIFY(!r.scan(params(501.06, 490), nullptr));
         QVERIFY2(r.e.contains("not yet tried"), qPrintable(r.e));
         QVERIFY(r.sent().isEmpty());
-        r.d.setConfirmed(Confirmed({"a5"}));
+        r.d.setConfirmed(Confirmed::only({"a5"}));
         QVERIFY2(r.d.gotoWavelength(501.06, &r.e), qPrintable(r.e));
         QString why;   // the usual ranges are not concerned
         for (const auto& sp : {qMakePair("48 nm/min", 0.06), qMakePair("48 nm/min", 0.08), qMakePair("15.6 nm/min", 0.052)})
             for (const auto& range : {qMakePair(800, 400), qMakePair(700, 400), qMakePair(600, 400), qMakePair(800, 500)})
-                if (!Gbc920Driver().validate(params(range.first, range.second, sp.first, sp.second), &why))
-                    qWarning("%d-%d nm, %s, %g: %s", range.first, range.second, sp.first, sp.second, qPrintable(why));
+                QVERIFY2(Gbc920Driver().validate(params(range.first, range.second, sp.first, sp.second), &why), qPrintable(why));
     }
 
     void doorForAMoment() {   // open and closed again within one read

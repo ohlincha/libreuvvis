@@ -50,15 +50,15 @@ const QVector<Capability>& capabilityTable() {
         {"lamp_off", "deuterium lamp off", true, true},
         {"accessory", "accessory port read; accessory motor halted", true, true},
         // tried on the instrument with gbc-test, 2026-12-23: all steps passed
-        {"a5", "a byte A5 inside a command sent twice (501.06 nm and every 5.12 nm from there)", true, true},
-        {"stop", "stop of a running scan or reading", true, true},
-        {"filters", "filters below 375 nm", true, true},
-        {"lamp", "deuterium lamp on", true, true},
-        {"mirror", "source mirror", true, true},
-        {"range", "190 to 900 nm", true, true},
-        {"speeds", "scan speeds by formula", true, true},
-        {"long_parts", "scan parts of up to 12,000 data", true, true},
-        {"cells", "cell changer", true, true},
+        {"a5", "a byte A5 inside a command sent twice (501.06 nm and every 5.12 nm from there)", true, false},
+        {"stop", "stop of a running scan or reading", true, false},
+        {"filters", "filters below 375 nm", true, false},
+        {"lamp", "deuterium lamp on", true, false},
+        {"mirror", "source mirror", true, false},
+        {"range", "190 to 900 nm", true, false},
+        {"speeds", "scan speeds by formula", true, false},
+        {"long_parts", "scan parts of up to 12,000 data", true, false},
+        {"cells", "cell changer", true, false},
     };
     return t;
 }
@@ -67,8 +67,22 @@ constexpr int kTopSpeed = 1000;   // the fastest one in the instrument test
 
 Confirmed::Confirmed(const QStringList& keys) {
     for (const Capability& c : capabilityTable())
-        if (c.confirmed || !c.gated) m_keys.insert(QLatin1String(c.key));
+        if (c.confirmed) m_keys.insert(QLatin1String(c.key));
     if (has("speeds")) m_maxSpeed = kTopSpeed;
+    add(keys);
+}
+
+Confirmed Confirmed::only(const QStringList& keys) {
+    Confirmed c;
+    c.m_keys.clear();
+    c.m_maxSpeed = 0;
+    for (const Capability& x : capabilityTable())
+        if (x.recorded) c.m_keys.insert(QLatin1String(x.key));
+    c.add(keys);
+    return c;
+}
+
+void Confirmed::add(const QStringList& keys) {
     for (const QString& entry : keys) {
         const QStringList kv = entry.trimmed().split(':');
         const QString key = kv[0].trimmed();

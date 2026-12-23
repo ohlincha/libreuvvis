@@ -1999,12 +1999,8 @@ QJsonObject Workflow::cmdPreset(const QJsonObject& r) {
             if (id == "sphere" && m_session->kind() != "lambda750") return err("%R (sphere): Lambda 750 only.");
             set["start"] = p.startNm;
             set["end"] = p.endNm;
-            // the instrument's own step where its list lacks the preset's (GBC 920)
-            const auto d = makeDriver(m_session->kind());
-            const QVector<double> steps = d ? d->capabilities().steps : QVector<double>();
-            bool takes = steps.isEmpty() || m_session->kind() != "gbc920";
-            for (double x : steps) takes = takes || same(x, p.stepNm);
-            if (takes) set["step"] = p.stepNm;
+            // GBC 920: a step belongs to a speed, and a preset does not change the speed
+            if (m_session->kind() != "gbc920") set["step"] = p.stepNm;
             if (!p.ordinate.isEmpty()) set["ordinate"] = p.ordinate;
             found = true;
         }

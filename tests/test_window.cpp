@@ -196,16 +196,16 @@ private slots:
         QVERIFY(simulate(*w, "lambda750"));
         QVERIFY(boxWith(*w, "E1"));
         QVERIFY(shows(*w, "Lamps:"));
-        QVERIFY(w->session()->handle({{"cmd", "set"}, {"start", 900}, {"end", 250}, {"step", 1}, {"slit", 5}, {"ordinate", "E1"}})["ok"].toBool());
+        QVERIFY(w->session()->handle({{"cmd", "set"}, {"start", 1000}, {"end", 250}, {"step", 1}, {"slit", 5}, {"ordinate", "E1"}})["ok"].toBool());
         QVERIFY(simulate(*w, "gbc920"));
-        QVERIFY(shows(*w, "range 800 to 400 nm (was 900 to 250)"));
+        QVERIFY(shows(*w, "range 900 to 250 nm (was 1000 to 250)"));
         QVERIFY(shows(*w, "slit 2 nm (was 5)"));
         QVERIFY(shows(*w, "step 0.06 nm (was 1)"));
-        QCOMPARE(w->session()->params().startNm, 800.0);
+        QCOMPARE(w->session()->params().startNm, 900.0);
         QCOMPARE(w->session()->params().slitNm, 2.0);
         QVERIFY(!boxWith(*w, "E1") && !boxWith(*w, "%R") && boxWith(*w, "%T"));
         QVERIFY(!shows(*w, "Lamps:"));
-        QVERIFY(button(*w, "Vis")->isVisible() && !button(*w, "UV–Vis")->isVisible());
+        QVERIFY(button(*w, "Vis")->isVisible() && button(*w, "UV–Vis")->isVisible());
         // speed and step together, whichever is chosen
         pick(boxWith(*w, "15.6 nm/min"), "15.6 nm/min");
         QCOMPARE(w->session()->params().stepNm, 0.052);
@@ -215,7 +215,7 @@ private slots:
         QTRY_COMPARE(boxWith(*w, "15.6 nm/min")->currentData().toString(), QString("48 nm/min"));
         QVERIFY(!w->session()->handle({{"cmd", "set"}, {"speed", "15.6 nm/min"}, {"step", 0.08}})["ok"].toBool());
         QVERIFY(!w->session()->handle({{"cmd", "set"}, {"step", 0.07}})["ok"].toBool());
-        QVERIFY(!w->session()->handle({{"cmd", "set"}, {"start", 850}})["ok"].toBool());
+        QVERIFY(!w->session()->handle({{"cmd", "set"}, {"start", 901}})["ok"].toBool());
         QVERIFY(w->session()->handle({{"cmd", "preset_set"}, {"name", "vis"}})["ok"].toBool());
         QCOMPARE(w->session()->params().stepNm, 0.08);
         // the next instrument does not start with this one's
@@ -224,11 +224,11 @@ private slots:
         QVERIFY(w->session()->params().speed.isEmpty());
         QVERIFY(boxWith(*w, "E1"));
         // chosen in the menu, not connected yet: its settings already
-        w->session()->handle({{"cmd", "set"}, {"start", 800}, {"end", 200}});
+        w->session()->handle({{"cmd", "set"}, {"start", 1000}, {"end", 180}});
         menu(*w)->choose("gbc920");
         QCOMPARE(menu(*w)->currentText(), QString("GBC UV/VIS 920"));
-        QCOMPARE(w->session()->params().endNm, 400.0);
-        QVERIFY(shows(*w, "range 800 to 400 nm (was 800 to 200)"));
+        QCOMPARE(w->session()->params().endNm, 190.0);
+        QVERIFY(shows(*w, "range 900 to 190 nm (was 1000 to 180)"));
     }
     void gbcInitialises() {
         std::unique_ptr<MainWindow> w(window());
@@ -314,7 +314,7 @@ private slots:
         QVERIFY(w->session()->handle({{"cmd", "series_start"}, {"every", "fast"}, {"count", 4}, {"wavelengths", "520"}})["ok"].toBool());
         QTRY_VERIFY_WITH_TIMEOUT(!w->workflow()->series().running && w->workflow()->series().points == 4, 60000);
         QVERIFY(done());
-        // Stop: says that the running part is finished first; its points are kept
+        // Stop: at once; the points so far are kept
         QVERIFY(w->session()->handle({{"cmd", "set"}, {"start", 700}, {"end", 480}, {"slit", 0.5}})["ok"].toBool());
         QVERIFY(w->session()->handle({{"cmd", "blank"}})["ok"].toBool());
         QVERIFY(done());
@@ -322,11 +322,10 @@ private slots:
         QVERIFY(w->session()->handle({{"cmd", "measure"}})["ok"].toBool());
         QTRY_VERIFY(w->session()->state()["progress"].toObject()["done"].toInt() > 10);
         button(*w, "Stop")->click();
-        QVERIFY(shows(*w, "The instrument first finishes the running part: at most "));
-        QTRY_VERIFY(shows(*w, "stopping: the instrument finishes the running part, at most "));
+        QVERIFY(!shows(*w, "first finishes the running part"));
         QVERIFY(done());
         QVERIFY(w->session()->spectrum().meta["stopped"].toBool());
-        QVERIFY(w->session()->spectrum().size() > 100);
+        QVERIFY(w->session()->spectrum().size() > 10 && w->session()->spectrum().size() < 3000);
     }
 };
 

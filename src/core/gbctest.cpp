@@ -171,7 +171,7 @@ QJsonObject GbcTest::summary() const {
     const QStringList keys = confirmedKeys();
     QJsonObject caps;
     for (const Capability& c : capabilityTable())
-        if (!c.confirmed) {
+        if (!c.recorded) {
             const QLatin1String k(c.key);
             const bool yes = keys.contains(k) || (k == QLatin1String("speeds") && m_topSpeed);
             caps[k] = QString(QLatin1String(c.what)) + (yes ? ": confirmed" : ": not confirmed");

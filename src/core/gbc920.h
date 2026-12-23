@@ -29,12 +29,12 @@ constexpr double kFramesPerSecond = 80;
 constexpr int kInitSeconds = 180;         // the initialisation, about
 constexpr double kDark = 1000;           // counts without light, both beams
 
-// ---- what the instrument has been seen to do, and what is expected of it but not yet tried
+// ---- what the instrument has been seen to do. A function that is not confirmed is refused in normal use.
 struct Capability {
     const char* key;
     const char* what;
     bool confirmed;    // seen on the instrument
-    bool gated;        // not confirmed: refused in normal use
+    bool recorded;     // seen in the recordings of the vendor program as well; the others were tried with gbc-test
 };
 const QVector<Capability>& capabilityTable();   // the one place where this is kept
 
@@ -43,6 +43,7 @@ const QVector<Capability>& capabilityTable();   // the one place where this is k
 class Confirmed {
 public:
     explicit Confirmed(const QStringList& keys = {});   // unknown keys are left out
+    static Confirmed only(const QStringList& keys);   // the recorded functions and these: for the tests of the gates
     static Confirmed everything();      // for the instrument test only
     bool has(const char* key) const { return m_keys.contains(QLatin1String(key)); }
     int maxSpeed() const { return m_maxSpeed; }          // of the speeds by formula; 0: none
@@ -52,6 +53,7 @@ public:
     int maxFrames() const { return has("long_parts") ? kLongFrames : kMaxFrames; }
 
 private:
+    void add(const QStringList& keys);
     QSet<QString> m_keys;
     int m_maxSpeed = 0;
 };
