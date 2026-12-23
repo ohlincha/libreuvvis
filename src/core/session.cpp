@@ -981,8 +981,8 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                             for (const auto& q : m_blankReadings)
                                 if (sameNm(q.first, nm)) b = q.second;
                         }
-                        if (used.isEmpty()) o["uncorrected"] = true;
-                        else o["blank_id"] = used;
+                        if (!used.isEmpty()) o["blank_id"] = used;
+                        else if (m_kind != "uv2101pc") o["uncorrected"] = true;   // (that one applies its own baseline)
                         if (st.readingOrdinate == kAbs && std::isfinite(st.reading))
                             o["A"] = fromRead ? st.reading - b : st.reading;
                         if (st.readingOrdinate == kRaw && std::isfinite(st.reading)) {
@@ -1099,8 +1099,8 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         const bool bare = r["no_baseline"].toBool();   // said to be uncorrected
         const QString used = bare || isEnergy(p) || !kept.valid ? QString() : kept.id;
         // the UV-2101PC corrects with the baseline in it, whatever is asked for: said in the file
-        const bool still = bare && kept.valid && caps.baselineKind == "instrument";
-        startJob(job, [this, p, progress, title, bare, used, still, misfit](QString* e) {
+        const bool inInstrument = caps.baselineKind == "instrument", still = bare && kept.valid && inInstrument;
+        startJob(job, [this, p, progress, title, bare, used, inInstrument, still, misfit](QString* e) {
             Spectrum s;
             if (bare) m_driver->setBaselineData({});
             if (!toCell(p.sampleCell, e)) return false;
@@ -1116,6 +1116,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
             QMutexLocker l(&m_mutex);
             m_usedBlank = used;
             if (!used.isEmpty()) s.meta["blank_id"] = used;
+            else if (inInstrument) s.meta["baseline"] = "the one in the instrument";
             else if (!isEnergy(p)) s.meta["uncorrected"] = true;
             if (still) s.meta["note"] = "no new blank: the instrument still applied its last baseline" +
                                         (misfit.isEmpty() ? QString() : " (" + misfit + ")");

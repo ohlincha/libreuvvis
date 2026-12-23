@@ -750,6 +750,7 @@ bool Workflow::startBlank(const QString& blankName0, EndFn end, QString* error) 
     QString blankName = blankName0.trimmed().isEmpty() ? m_settings.lastBlankName() : blankName0.trimmed();
     if (!m_blankOverride.isEmpty()) blankName = m_blankOverride;
     m_blankOverride.clear();
+    m_blankSkipped.clear();
     auto drv = makeDriver(m_session->kind());
     const Capabilities caps = drv->capabilities();
     if (!caps.baseline) {
@@ -797,6 +798,7 @@ bool Workflow::startReadBlank(const QVector<double>& nms, const QString& blankNa
     QString blankName = blankName0.trimmed().isEmpty() ? m_settings.lastBlankName() : blankName0.trimmed();
     if (!m_blankOverride.isEmpty()) blankName = m_blankOverride;
     m_blankOverride.clear();
+    m_blankSkipped.clear();
     const Capabilities caps = makeDriver(m_session->kind())->capabilities();
     // UV-2101PC: auto zero at the wavelength, with the blank in (as its New blank does after the baseline)
     const bool zero = m_settings.autoZeroEach() && caps.autoZero && caps.autoZeroKind == "blank" && nms.size() == 1;
