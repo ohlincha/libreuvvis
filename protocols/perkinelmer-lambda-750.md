@@ -355,7 +355,7 @@ answered until the first point exists (about 4.8 s); the simulator does the same
 ## 15. Standard 2D detector module (tap capture, 2026-12-07)
 
 All captures from 2026-11-29 to 2026-12-03 were made with the 60 mm sphere fitted; this one has the standard
-2D detector module (package `incoming/banshee-2d-20261207.tar.gz` on beryllium).
+2D detector module.
 - `DIAG:ACC:NAM?` → `RBeamAtt,SBeamAtt,uv/vis/nir detector`: the module can be told from the answer.
 - The method tables (DET/GRAT/SLIT/AVER changes at 860.8 nm, LAMP 3350/319.2/150, gains, attenuators) are the
   same as with the sphere: they come from the method, not the module.
@@ -364,8 +364,7 @@ All captures from 2026-11-29 to 2026-12-03 were made with the 60 mm sphere fitte
 - Also seen: `DIAG:0TCAL?`, `DIAG:SLITCAL?`, `DIAG:UVVISCAL?`, `DIAG:NIRCAL?` (calibration records),
   `REG:AVER:DEP` (0.2 s), `REG:FILT:DEP:*?` (a 10-point filter table), `SYST:TIME`/`SYST:DATE` (UV WinLab sets the
   instrument's clock).
-- Tick recorded the same session on the PE PC (Windows 7; `(private)` on
-  beryllium; MSLambdaServer.exe on COM1, 9600 8N1, XON/XOFF; attached after the connect). Checked line by line
+- Tick recorded the same session on the PE PC (Windows 7; MSLambdaServer.exe on COM1, 9600 8N1, XON/XOFF; attached after the connect). Checked line by line
   against LibreUVVis's allow-list: every measurement command passes. Refused, as intended: the clock
   (`SYST:TIME:*`, `SYST:DATE:*`), raw I2C (`SERV:IICB:*`) and `REG:VISLA:EN`. Not on the list but read-only:
   `SERV:UVLA:LIFET?`, `SERV:VISLA:LIFET?`, `REG:FILT:*? STA` (allowed since 0.7.9; LibreUVVis reads the lamp
