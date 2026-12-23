@@ -1046,6 +1046,10 @@ bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
         }
     }
     if (mirror != m_st.d2Mirror) {
+        if (m_st.door) {
+            if (error) *error = kDoor;
+            return false;
+        }
         if (!sendGroup(Place::Mirror, {frame(0x04, QByteArray(1, mirror ? 1 : 0))}, error)
             || !waitUntil([&] { return m_st.d2Mirror == mirror && m_st.idle(); }, 30000, "source mirror", error))
             return false;
@@ -1115,6 +1119,10 @@ bool Gbc920Driver::homeCells(QString* error) {
     if (!ready(error) || !askPort(error)) return false;
     if (!isChanger(m_port)) {
         if (error) *error = "No cell changer is fitted.";
+        return false;
+    }
+    if (m_st.door) {
+        if (error) *error = kDoor;
         return false;
     }
     if (!sendGroup(Place::ChangerHome, {frame(0x13, QByteArray("\x00\x41\x01\x00\x02", 5))}, error) || !waitChanger(error)

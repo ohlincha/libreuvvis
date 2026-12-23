@@ -914,10 +914,12 @@ bool Workflow::startRead(const QVector<double>& nms, const QString& name0, bool 
         if (!m_store.saveMeasurement(currentFolder(), name, sp, side, &saved, e)) return false;
         QJsonObject row = logRow("reading", saved.name, saved.name + ".csv");
         row["values"] = vals.join("; ");
+        QString weak;
         for (const QJsonValue& v : rd)
-            if (v.toObject()["note"].toString().startsWith("little light")) row["note"] = "little light: uncertain";
+            if (v.toObject()["note"].toString().startsWith("little light")) weak = "little light: uncertain; ";
+        if (!weak.isEmpty()) row["note"] = weak.chopped(2);
         if (side.contains("ratio"))
-            row["note"] = QStringLiteral("A%1/A%2 = %3").arg(nmText(nms[0]), nmText(nms[1])).arg(side["ratio"].toDouble(), 0, 'f', 3);
+            row["note"] = weak + QStringLiteral("A%1/A%2 = %3").arg(nmText(nms[0]), nmText(nms[1])).arg(side["ratio"].toDouble(), 0, 'f', 3);
         return writeLog(row, e);
     }};
     return runProcedure("read", steps, std::move(end), error);
@@ -1818,10 +1820,12 @@ bool Workflow::startSampleRead(double nm, double seconds, const QString& name0, 
         }
         if (!writeSamplesCsv(m_samplesFile, e)) return false;
         QJsonObject log = logRow("reading", saved.name, saved.name + ".csv");
+        QString weak;
         for (const QJsonValue& v : rd)
-            if (v.toObject()["note"].toString().startsWith("little light")) log["note"] = "little light: uncertain";
+            if (v.toObject()["note"].toString().startsWith("little light")) weak = "little light: uncertain; ";
+        if (!weak.isEmpty()) log["note"] = weak.chopped(2);
         log["values"] = QStringLiteral("A%1=%2").arg(nmText(nm), QString::number(mean, 'f', 4));
-        log["note"] = QStringLiteral("mean of %1 readings over %2 s, SD %3%4").arg(a.size()).arg(seconds)
+        log["note"] = weak + QStringLiteral("mean of %1 readings over %2 s, SD %3%4").arg(a.size()).arg(seconds)
                           .arg(std::isfinite(sd) ? QString::number(sd, 'f', 4) : QStringLiteral("–"))
                           .arg(replace >= 0 ? "; repeat of " + row.name : QString());
         return writeLog(log, e);

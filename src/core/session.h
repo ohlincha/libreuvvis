@@ -71,7 +71,7 @@ public:
     QJsonArray readings() const;   // the result of the last read_at job
     bool hasReadBlank(double nm) const {   // a blank reading at this wavelength is kept
         QMutexLocker l(&m_mutex);
-        for (const auto& q : m_readBlank) if (std::abs(q.first - nm) < 0.01) return true;
+        for (const auto& q : m_readBlank) if (std::abs(q.first - nm) < 1e-6) return true;
         return false;
     }
     bool needsInit() const { QMutexLocker l(&m_mutex); return m_needsInit; }   // (also while not connected)
