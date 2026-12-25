@@ -399,10 +399,12 @@ QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int max
         if (rest > 0 && rest < 8 && rest * iv.nm < 0.6 && last < limit)   // (beyond a change they need their own filter and lamp)
             last = last + rest - first < maxFrames / iv.frames ? total - 1 : last - std::min(8, (last - first) / 2);
         p.points = last - first + 1;
-        p.frames = p.points * iv.frames;
+        // A last part of a few points (under 0.6 nm) beyond a change is sent as one of 8: no shorter one was ever recorded. The rest is not used
+        const int sent = !parts.isEmpty() && p.points < 8 && p.points * iv.nm < 0.6 ? 8 : p.points;
+        p.frames = sent * iv.frames;
         p.pos = parts.isEmpty() ? position(startNm) : int(std::floor(exact(first) + 0.53));
         p.high = parts.isEmpty() ? edge(p.pos) : parts.last().low;
-        p.low = edge(exact(last + 1));
+        p.low = edge(exact(first + sent));
         if (last == total - 1)   // as recorded; the grating is never sent below the range (it runs on by itself)
             p.low = std::max({p.low, p.points < 8 ? 0 : position(endNm) - int(std::ceil(units / 2 - 1e-3)) + 1, position(minNm) - 1});
         parts.append(p);

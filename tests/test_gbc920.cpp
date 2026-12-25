@@ -792,6 +792,7 @@ private slots:
             int points = 0;
             for (const Part& p : parts) {
                 points += p.points;
+                QVERIFY(p.frames >= 8 * iv->frames && p.frames >= p.points * iv->frames);   // never a shorter part than recorded
                 const double last = from - (p.first + p.points - 1) * iv->nm;
                 QVERIFY(from - p.first * iv->nm <= kLampChangeNm || last + iv->nm > kLampChangeNm);
                 QVERIFY2(p.filter == filterFor(last + iv->nm), qPrintable(QStringLiteral("%1 to %2: %3").arg(from).arg(to).arg(last)));
