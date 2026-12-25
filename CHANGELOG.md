@@ -1,0 +1,51 @@
+# Versions
+
+Newest first.
+
+## 0.8.10 (25 December 2026)
+
+The start-up window shows the steps the GBC UV/VIS 920 and the Lambda 750 report, and closing it stops nothing else.
+
+## 0.8.9 (23 December 2026)
+
+GBC UV/VIS 920: a wavelength shift of 0.4 nm is corrected.
+
+## 0.8.8 (22 December 2026)
+
+Files of the GBC UV/VIS 920: %T scale; spectra with units of their own are not mixed in one plot; a damaged wavelength step is refused.
+
+## 0.8.7 (22 December 2026)
+
+One instrument menu at the top left.
+
+## 0.7.9 (7 December 2026)
+
+Lambda 750: the lamps' hours, read at connect and shown in the Lamps tooltip, with a note when the UV lamp is past the usual 2000 h.
+The read-only lamp-hour and filter queries are allowed (untested on the instrument).
+
+## 0.7.8 (7 December 2026)
+
+Lambda 750: %R with the integrating sphere. Choose %R under Ordinate, or the `sphere` preset from the command line (800 to 400 nm, %R),
+which is refused when the instrument reports another module.
+
+## 0.7.7 (7 December 2026)
+
+The Lambda 750 reports which detector module is fitted (the standard one or the 60 mm integrating sphere), and the simulator has either
+(*Instrument ▸ Simulator: integrating sphere fitted*). Measuring works the same with either module (untested on the instrument with the
+standard module).
+
+## 0.6.28
+
+Lambda 750: UV lamp off and on (untested on the instrument).
+
+## 0.6.27
+
+Lambda 750: Advanced settings (checked against the original software on an emulated instrument, untested on the instrument).
+
+## 0.6.26
+
+Sign-in page, one folder per user, and the usage log. Files in the older layout, `<date>/<operator>/`, are still read and never moved.
+
+## 0.6.7
+
+Lambda 750: a finished scan is no longer left open on the instrument.
