@@ -1,4 +1,4 @@
-// The window with the instrument menu: files only at the start, an instrument is connected only with Connect, the
+// The window with the instrument menu: no instrument at the start, an instrument is connected only with Connect, the
 // simulator measures, and the choice is locked while it does.
 #include "gui/instrumentmenu.h"
 #include "gui/mainwindow.h"
@@ -35,10 +35,25 @@ private slots:
         std::unique_ptr<MainWindow> w(window());
         QStringList keys;
         for (int i = 0; i < menu(*w)->count(); ++i) keys << menu(*w)->itemData(i).toString();
-        QCOMPARE(keys, (QStringList{"files", "lambda750", "uv2101pc", "gbc920", "simulator"}));
-        QVERIFY(menu(*w)->filesOnly());
+        QCOMPARE(keys, (QStringList{"lambda750", "uv2101pc", "gbc920", "simulator"}));
+        QVERIFY(menu(*w)->none());
+        QVERIFY(menu(*w)->currentIndex() == -1 && menu(*w)->currentText().isEmpty());
+        QCOMPARE(menu(*w)->placeholderText(), QString("No instrument"));
         QVERIFY(!connectButton(*w)->isVisible());
         QVERIFY(!w->session()->isConnected() && !w->session()->isActive());
+    }
+    void anOldFilesOnlySetting() {   // "files" was an entry until 0.8.9
+        const QString ini = m_dir.filePath("old.ini");
+        {
+            QSettings s(ini, QSettings::IniFormat);
+            s.setValue("users/sign_in", false);
+            s.setValue("gui/instrument_menu", "files");
+        }
+        MainWindow w(QStringLiteral("libreuvvis-test-old-%1").arg(QCoreApplication::applicationPid()), ini, m_dir.filePath("data"));
+        w.show();
+        QVERIFY(menu(w)->none() && menu(w)->following());   // and a detected instrument is still selected
+        menu(w)->choose("uv2101pc");
+        QCOMPARE(QSettings(ini, QSettings::IniFormat).value("gui/instrument_menu").toString(), QString("uv2101pc"));
     }
     void opensAnInstrumentsFile() {   // a GBC .UVD: shown with how it was measured; a damaged one changes nothing
         std::unique_ptr<MainWindow> w(window());
@@ -89,7 +104,7 @@ private slots:
         QVERIFY(!connectButton(*w)->isVisible());
         w->session()->handle({{"cmd", "blank"}, {"name", "water"}});
         QVERIFY(w->session()->isActive());
-        menu(*w)->choose(InstrumentMenu::filesKey());   // refused while it measures
+        menu(*w)->choose("uv2101pc");   // refused while it measures
         QVERIFY(menu(*w)->simulator());
         QTRY_VERIFY(!menu(*w)->isEnabled());
         w->session()->waitIdle(60000);
@@ -97,9 +112,9 @@ private slots:
         w->session()->waitIdle(60000);
         QVERIFY(w->session()->handle({{"cmd", "spectrum"}})["ok"].toBool());
         QTRY_VERIFY(menu(*w)->isEnabled());
-        menu(*w)->choose(InstrumentMenu::filesKey());
+        menu(*w)->choose("uv2101pc");
         QVERIFY(!w->session()->isConnected());
-        QVERIFY(menu(*w)->filesOnly());
+        QCOMPARE(menu(*w)->key(), QString("uv2101pc"));
     }
     void closingTheStartWindowStopsNothingElse_data() {
         QTest::addColumn<QString>("kind");
@@ -157,7 +172,7 @@ private slots:
         });
         connectButton(*w)->click();   // (hidden for the simulator: the same path as for an instrument)
         QTRY_VERIFY_WITH_TIMEOUT(!w->session()->isConnected(), 30000);
-        QTRY_VERIFY(menu(*w)->filesOnly() && menu(*w)->isEnabled());
+        QTRY_VERIFY(menu(*w)->none() && menu(*w)->isEnabled());
     }
     void disconnectDuringAQueue() {   // it goes no further and does not connect again
         std::unique_ptr<MainWindow> w(window());
@@ -181,7 +196,7 @@ private slots:
         QTest::qWait(1500);
         QVERIFY(!w->session()->isConnected() && !w->session()->isActive());
         QVERIFY(!w->workflow()->queueRunning());
-        QVERIFY(menu(*w)->filesOnly() && menu(*w)->isEnabled());
+        QVERIFY(menu(*w)->none() && menu(*w)->isEnabled());
     }
     void connectedFromElsewhere() {   // the local API: the menu follows
         std::unique_ptr<MainWindow> w(window());
@@ -189,7 +204,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(menu(*w)->simulator(), 30000);
         QTRY_VERIFY_WITH_TIMEOUT(!w->session()->isActive(), 30000);
         w->session()->handle({{"cmd", "disconnect"}});
-        QTRY_VERIFY(menu(*w)->filesOnly());
+        QTRY_VERIFY(menu(*w)->none());
     }
 
 private:
@@ -299,17 +314,16 @@ private slots:
         connect(&t, &QTimer::timeout, this, [&] {
             QDialog* d = dialog();
             if (!d || offered || !button(*d, "Initialise")) return;
-            offered = shows(*d, "beam must be empty and the lid closed") && shows(*d, "about 3 minutes");
+            offered = shows(*d, "Take out all cuvettes. Close the sample compartment.") && shows(*d, "about 3 min");
             button(*d, "Initialise")->click();
         });
         t.start(20);
         QVERIFY(w->session()->handle({{"cmd", "reconnect"}, {"sim_cold", true}})["ok"].toBool());
         QTRY_VERIFY_WITH_TIMEOUT(offered, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(dialog() && shows(*dialog(), " left"), 10000);
-        QVERIFY(shows(*dialog(), "The beam must be empty and the lid closed"));
-        QVERIFY(!shows(*dialog(), "Step"));
+        QVERIFY(shows(*dialog(), "Keep the lid closed and the beam empty"));
         QTRY_VERIFY_WITH_TIMEOUT(dialog() && shows(*dialog(), "is ready"), 30000);
-        QVERIFY(shows(*dialog(), "zero at 800 nm was read"));
+        QVERIFY(shows(*dialog(), "Zero at 800 nm read"));
         button(*dialog(), "Close")->click();
         QVERIFY(w->session()->isConnected());
         QVERIFY(w->session()->handle({{"cmd", "reconnect"}})["ok"].toBool());   // the simulator stays initialised

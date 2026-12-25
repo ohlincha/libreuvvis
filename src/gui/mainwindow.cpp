@@ -393,7 +393,7 @@ QWidget* MainWindow::buildHeader() {
     m_instSelect->chosen = [this](const QString& to, const QString&) { return onInstrumentChosen(to); };
     m_instSelect->remember = [this](const QString& key) { m_wf->settings().setValue(QStringLiteral("gui/instrument_menu"), key); };
     m_instSelect->restore(m_wf->settings().value(QStringLiteral("gui/instrument_menu")).toString());
-    if (!m_instSelect->filesOnly()) m_kind = m_instSelect->key();
+    if (!m_instSelect->none()) m_kind = m_instSelect->key();
     row->addWidget(m_instSelect);
     m_connectBtn = new QPushButton("Connect");
     m_connectBtn->setObjectName("connectButton");
@@ -2783,7 +2783,7 @@ void MainWindow::fillInstSelect() {
     for (const QString& k : driverKinds()) m_instSelect->setItemText(m_instSelect->findData(k), chipName(m_wf->settings().nickname(k), k));
 }
 
-// The instrument menu: files only and an instrument just end the connection there is (Connect connects), the simulator
+// The instrument menu: an instrument just ends the connection there is (Connect connects), the simulator
 // (the instrument chosen in the left panel) starts at once. Refused while anything runs (refresh() disables the menu then).
 bool MainWindow::onInstrumentChosen(const QString& to) {
     if (m_session.isActive() || m_wf->series().running || m_wf->series().waitingToStart || m_wf->queueRunning()) return false;
@@ -2796,7 +2796,7 @@ bool MainWindow::onInstrumentChosen(const QString& to) {
         if (m_kind == "lambda750") r["sim_module"] = simModule();
         if (m_simCold) r["sim_cold"] = true;
         showChanged(run(r));
-    } else if (to != InstrumentMenu::filesKey()) {
+    } else if (to != InstrumentMenu::noneKey()) {
         m_kind = to;
         m_wf->settings().setValue("gui/last_instrument", m_kind);
         selectInstrument(m_kind);
@@ -2828,7 +2828,7 @@ void MainWindow::onConnectButton() {
         if (m_session.state()["job"].toString() == "connect") run({{"cmd", "stop"}});
         return;
     }
-    if (m_instSelect->filesOnly() || m_instSelect->simulator()) return;
+    if (m_instSelect->none() || m_instSelect->simulator()) return;
     m_kind = m_instSelect->key();
     if (m_session.state()["initialise"].toObject()["needed"].toBool() && (m_kind == "uv2101pc" || m_kind == "gbc920")) {
         QMenu m(this);
@@ -3037,9 +3037,9 @@ void MainWindow::refresh() {
         });
     }
     const bool connecting = !connected && busy && st["job"].toString() == "connect";
-    // the menu shows what is connected (also from the local API); a simulator that has gone is files only again
+    // the menu shows what is connected (also from the local API); a simulator that has gone is no instrument again
     const QString shown = connected ? (simulated ? InstrumentMenu::simulatorKey() : kind)
-                          : m_instSelect->simulator() && !busy && !m_switching ? InstrumentMenu::filesKey() : m_instSelect->key();
+                          : m_instSelect->simulator() && !busy && !m_switching ? InstrumentMenu::noneKey() : m_instSelect->key();
     if (shown != m_instSelect->key()) m_instSelect->select(shown);
     m_simBox->setVisible(m_instSelect->simulator());
     if (m_simBox->isVisibleTo(this)) m_simKind->setCurrentIndex(std::max(0, m_simKind->findData(kind)));
@@ -3050,7 +3050,7 @@ void MainWindow::refresh() {
     m_simDoor->setVisible(gbc && simulated);
     m_simDoor->setChecked(m_doorOpen);
     m_simColdAct->setVisible(gbc && simulated);
-    const bool files = m_instSelect->filesOnly(), instrument = !files && !m_instSelect->simulator();
+    const bool files = m_instSelect->none(), instrument = !files && !m_instSelect->simulator();
     const bool idle = !busy && !m_disconnectWhenIdle && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning();
     m_instSelect->setEnabled(idle);
     m_simKind->setEnabled(idle);
@@ -3192,7 +3192,7 @@ void MainWindow::refresh() {
     const bool cold = connected && !busy && m_session.needsInit();
     if (cold) { big = "Initialise…"; enable = true; }
     if ((m_mode == 0 || m_mode == kModeSingleWl) && s.running) { enable = false; m_measure->setToolTip("A time series is running"); }
-    else if (!connected) m_measure->setToolTip(m_instSelect->filesOnly() ? "Choose an instrument or the simulator at the top left." : "Connect to the instrument first.");
+    else if (!connected) m_measure->setToolTip(m_instSelect->none() ? "No instrument. Choose one at the top left." : "Connect to the instrument first.");
     else if (m_mode != 3) m_measure->setToolTip("");
     if (auto* wf = qobject_cast<QFormLayout*>(m_wlForm->layout())) {   // the wavelength rows of the spectral settings
         wf->setRowVisible(m_calNmRow, m_mode == 3);
@@ -3253,7 +3253,7 @@ void MainWindow::refresh() {
         m_sample->setEnabled(!queue);
         m_sampleBox->setToolTip(queue ? "In Queue mode the names come from the queue list." : QString());
         m_plot->setPlaceholder(connected ? QStringLiteral("No spectrum yet. Press Measure.")
-                                : m_instSelect->filesOnly() ? QStringLiteral("Open a file, or choose an instrument or the simulator at the top left.")
+                                : m_instSelect->none() ? QStringLiteral("No instrument. Choose one at the top left, or open a file.")
                                                             : QStringLiteral("Not connected. Press Connect."));
     }
     stop = false;   // one Stop button (next to Clear); the big button never becomes a second one

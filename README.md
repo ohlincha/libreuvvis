@@ -81,7 +81,7 @@ logging by hand.
   trip, the wavelength set once; about 7 and 9 readings/s on the simulators (not yet measured on the instruments).
 - **Queue**: a list of sample names (type or paste from a spreadsheet); the program asks for each cuvette in turn
   ("insert cuvette, press Enter") and saves each under its own name.
-- **Header**: the instrument menu at the top left (Files only at the start; an instrument, then Connect; or the
+- **Header**: the instrument menu at the top left (an instrument, then Connect; or the
   Simulator, a Lambda 750, ready at once), the instrument's state (ready/busy), the warm-up state the instrument reports (UV-2101PC self-test after power-on), the blank
   and its age, where files go, and who is measuring.
 - The traffic log (Instrument → Traffic log) still shows every byte both ways. Dark theme; fonts Inter and

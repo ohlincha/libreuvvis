@@ -158,7 +158,7 @@ private:
     QLabel *m_pillName = nullptr, *m_pillModel = nullptr, *m_lamps = nullptr, *m_blankLabel = nullptr,
            *m_saving = nullptr;
     QComboBox* m_operator = nullptr;
-    InstrumentMenu* m_instSelect = nullptr;   // files only, an instrument, or the simulator
+    InstrumentMenu* m_instSelect = nullptr;   // an instrument, or the simulator
     QAction* m_reconnect = nullptr;
     QString m_lastConnected;             // the menu entry last connected
     bool m_switching = false;            // the menu's choice is being carried out
