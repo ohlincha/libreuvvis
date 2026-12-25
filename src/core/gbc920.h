@@ -9,6 +9,7 @@
 // The saved files (.UVD) are read by core/gbc.h.
 #include "core/driver.h"
 
+#include <QElapsedTimer>
 #include <QByteArray>
 #include <QMap>
 #include <QSet>
@@ -26,7 +27,7 @@ constexpr double kLampChangeNm = 350;    // at and below: deuterium lamp
 constexpr double kZeroNm = 800;          // where A0 is read
 constexpr int kZeroFrames = 80;
 constexpr double kFramesPerSecond = 80;
-constexpr int kInitSeconds = 180;         // the initialisation, about (160 to 180 s seen, and the slit after it)
+constexpr int kInitSeconds = 191;         // from the first command of the start-up to the zero at 800 nm, as on the instrument
 constexpr double kDark = 1000;           // counts without light, both beams
 constexpr double kWeakLight = 1000;      // reference counts per frame above the dark: below, a point is uncertain
 
@@ -116,6 +117,21 @@ struct Status {
                                        && !motor1 && !motor2; }
     bool needsInit() const { return uninitialised || grating == 5; }
     bool initialising() const { return needsInit() && d2Lamp; }
+};
+// The steps of the start-up as the status replies show them, each once and only when it was reported. The instrument
+// homes twice (0C 0C): the wavelength drive and the filter wheel run to zero, the slit to 0.2 nm and back, and the
+// deuterium lamp's mirror goes in and out.
+class InitSteps {
+public:
+    enum Step { Changer, LampOn, Zero1, Slit1, Lamp1, Run1, Zero2, Slit2, Lamp2, Run2, LampOff, At800, ZeroRead, kSteps };
+    QStringList feed(const Status& st);      // the steps this reply reports for the first time
+    QString tick(Step s);                    // "" = it was there already
+    // Seconds into the start-up: the time of the last step and what has passed since, never beyond the next step.
+    int seconds(double sinceLastStep) const;
+
+private:
+    bool m_seen[kSteps] = {};
+    int m_last = -1;
 };
 bool parseStatus(const QByteArray& frame, Status* st);   // false: not a status reply, or impossible values
 
@@ -243,6 +259,7 @@ private:
     bool waitSettled(int pos, int slit, int filter, int timeoutMs, QString* error);   // -1: any
     bool ready(QString* error);  // answers, initialised, idle, compartment closed, the changer where it was left
     bool initialise(QString* error);
+    void initSeen();             // steps and time of the initialisation -> m_initProgress
     bool setSlit(int tenths, QString* error);
     bool moveTo(int pos, int filter, bool betweenParts, QString* error);
     // Sends the group and collects n data frames. Compartment open, missing or disturbed data: false.
@@ -269,6 +286,10 @@ private:
     QVector<gbc920::Data> m_data;
     double m_a0 = NAN;
     Spectrum m_baseline;
+    gbc920::InitSteps m_steps;
+    bool m_starting = false;     // the initialisation runs: every status reply goes to m_steps
+    QElapsedTimer m_stepTimer;
+    int m_initShown = -1;
     bool m_readDue = false;      // a goto was done: the next status takes a reading
     int m_readFrames = 160;      // 2 s
     gbc920::Confirmed m_may = gbc920::labConfirmed();
@@ -312,11 +333,13 @@ private:
     QByteArray statusFrame(double t) const;
     QByteArray dataFrame(double nm);
     int posAt(double t) const;
+    double runAt(double t) const;
     int changerAt(double t) const;
 
     gbc920::RequestParser m_parser;
     std::deque<Queued> m_queue;
     Action m_action = None;
+    bool m_firstRun = false;     // of the two of the initialisation
     double m_actionStart = 0, m_dataStart = 0, m_actionEnd = 0;
     int m_frames = 0, m_sent = 0;             // of the running transfer
     int m_drop = -1;                          // index of the frame to leave out

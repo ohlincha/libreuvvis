@@ -202,12 +202,12 @@ QJsonObject Session::state() const {
             in["elapsed_s"] = el;
             // seconds after I at which each step reported on Frankie, 2026-12-02 (275.5 s in all)
             static const double kStepT[12] = {15, 26, 47, 59, 66, 91, 105, 110, 128, 142, 244, 274};
-            const int d = m_kind == "gbc920" ? 0 : std::clamp(m_done, 0, 12);
+            const int d = m_kind != "uv2101pc" ? 0 : std::clamp(m_done, 0, 12);
             // scale by how fast the steps so far came (1 on the instrument; the simulator is faster)
             const double lastAt = m_initLastStepMs ? (m_initLastStepMs - m_initStartMs) / 1000.0 : 0;
             const double scale = d > 0 && lastAt > 0 ? lastAt / kStepT[d - 1] : 1;
             const double since = el - lastAt;
-            if (m_initRunning) in["left_s"] = std::max(0.0, (kStepT[11] - (d > 0 ? kStepT[d - 1] : 0)) * scale - since);
+            if (m_initRunning && m_kind == "uv2101pc") in["left_s"] = std::max(0.0, (kStepT[11] - (d > 0 ? kStepT[d - 1] : 0)) * scale - since);
             if (m_initRunning && m_kind == "gbc920") in["left_s"] = std::max(0, m_total - m_done);
         }
         if (m_needsInit && m_connected)
@@ -701,7 +701,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         if (sim) {
             auto s = makeSimulator(kind);
             // connecting runs fast (the setup's waits are not worth watching); measurements keep the chosen scale
-            s->setTimeScale(std::min(scale, 0.02));
+            // (but a Lambda that starts up shows its phases: they are asked for at most every 0.5 s)
+            s->setTimeScale(simCold && kind == "lambda750" ? scale : std::min(scale, 0.02));
             simulator = s.get();
             if (simCold) s->setOption("cold", true, e);   // simulate a photometer that is not initialised
             if (!simModule.isEmpty() && !s->setOption("module", simModule, e)) return false;

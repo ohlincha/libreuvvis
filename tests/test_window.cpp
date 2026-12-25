@@ -127,6 +127,25 @@ private slots:
         QCOMPARE(s->state()["last_job"].toString(), QString("blank"));
         QVERIFY(!dlg()->isVisible());   // and it does not come back
     }
+    void aLambdaThatStartsShowsItsSteps() {
+        std::unique_ptr<MainWindow> w(window());
+        Session* s = w->session();
+        s->setSimTimeScale(0.25);
+        QVERIFY(s->handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}, {"sim_cold", true}})["ok"].toBool());
+        const auto dlg = [&w] { return w->findChild<QDialog*>("initWindow"); };
+        const auto shows = [&](const QString& t) {
+            for (const QLabel* l : dlg()->findChildren<QLabel*>())
+                if (l->text().contains(t)) return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(dlg() && dlg()->isVisible() && shows("… Slit calibration"), 20000);
+        QVERIFY(shows("Step 2 of 3") && !shows("</span> Slit calibration"));
+        QVERIFY(dlg()->findChild<QPushButton*>("initClose")->isVisible());   // Cancel
+        QTRY_VERIFY_WITH_TIMEOUT(s->isConnected() && !s->isActive(), 60000);
+        QVERIFY(shows("</span> Slit calibration") && shows("is ready."));
+        dlg()->findChild<QPushButton*>("initClose")->click();
+        QVERIFY(!dlg()->isVisible() && s->isConnected());
+    }
     void disconnectDuringAMeasurement() {
         std::unique_ptr<MainWindow> w(window());
         menu(*w)->choose(InstrumentMenu::simulatorKey());

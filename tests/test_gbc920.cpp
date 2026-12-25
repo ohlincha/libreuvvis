@@ -740,6 +740,50 @@ private slots:
         QVERIFY(plan.contains("A5 20 02 09 01") && plan.contains("A5 20 02 04 01") && plan.contains("A5 20 02 04 00"));
     }
 
+    void stepsOfTheInitialisation() {   // as the instrument reports them, each once and in this order
+        Rig r;
+        r.sim->setTimeScale(0.04);
+        r.set("cold", true);
+        r.d.setAllowInitialise(true);
+        QStringList steps;
+        int last = -1;
+        bool back = false, total = true;
+        r.d.setInitProgress([&](int done, int of, const QString& t) {
+            if (!t.isEmpty()) steps << t;
+            back |= done < last;
+            total &= of == kInitSeconds && (done < of || t.startsWith("Zero"));   // at the end only when it is
+            last = done;
+        });
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QCOMPARE(steps, (QStringList{"Cell changer at the first position", "Deuterium lamp on",
+                                     "First run: wavelength drive and filter wheel at zero", "First run: slit at 0.2 nm",
+                                     "First run: deuterium lamp in the beam", "First run finished",
+                                     "Second run: wavelength drive and filter wheel at zero", "Second run: slit at 0.2 nm",
+                                     "Second run: deuterium lamp in the beam", "Second run finished", "Deuterium lamp off",
+                                     "Wavelength 800 nm, slit 0.2 nm", "Zero at 800 nm read"}));
+        QVERIFY(!back && total);
+        QCOMPARE(last, kInitSeconds);
+    }
+    void stepsOnlyWhenReported() {
+        InitSteps s;
+        Status st;
+        st.grating = 5;
+        QVERIFY(s.feed(st).isEmpty());   // no lamp yet
+        QCOMPARE(s.seconds(500), 0);
+        st.d2Lamp = st.uninitialised = true;
+        st.queued = 2;
+        st.filter = 5;
+        st.slit = 20;
+        st.pos = position(625);
+        QCOMPARE(s.feed(st), QStringList{"Deuterium lamp on"});
+        QVERIFY(s.feed(st).isEmpty());
+        QCOMPARE(s.seconds(10), 13);
+        QCOMPARE(s.seconds(500), 53);    // slower than usual: it waits below the next step, no step by the clock
+        st.queued = 1;                   // a program that joins in the second run
+        QCOMPARE(s.feed(st), QStringList{"First run finished"});
+        QCOMPARE(s.seconds(0), 98);
+    }
+
     void changerAwayAtTheStart() {   // it is brought home first, and that counts, not the answer from on the way
         Rig r;
         r.sim->inject(changerMove(210).mid(3));

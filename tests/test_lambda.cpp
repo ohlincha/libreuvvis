@@ -129,7 +129,7 @@ private slots:
     void connectWaitsForStartUp() {   // just switched on: silent, then Poweron ... Ready; connect waits and says so
         TrafficLog log;
         auto simu = std::make_unique<LambdaSimulator>();
-        simu->setTimeScale(0.1);
+        simu->setTimeScale(0.2);
         QString e;
         QVERIFY(simu->setOption("cold", true, &e));
         SimTransport io(std::move(simu), false);
@@ -139,9 +139,13 @@ private slots:
         d.setTransport(&io);
         QStringList steps;
         d.setConnectStep([&](const QString& t) { steps << t; });
+        QStringList phases;
+        d.setInitProgress([&](int done, int of, const QString& t) { phases << QStringLiteral("%1/%2 %3").arg(done).arg(of).arg(t); });
         QJsonObject id;
         QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
         QCOMPARE(id["phase"].toString(), QStringLiteral("Ready"));
+        QCOMPARE(phases.mid(phases.size() - 2), (QStringList{"2/3 Slit calibration", "3/3 0 %T calibration"}));
+        QVERIFY(phases.contains("1/3 Power-on") == phases.contains("0/3 "));   // ticked only if it was reported
         QVERIFY(steps.first().startsWith("Waiting for the instrument to answer"));
         QVERIFY(steps.join('|').contains("The instrument is starting up: Slit calibration"));
         QVERIFY(steps.join('|').contains("Sending the start-up settings · 1 of"));

@@ -98,7 +98,15 @@ QJsonValue Gbc920Simulator::option(const QString& key) const {
     return Simulator::option(key);
 }
 
+// Seconds into one of the two runs of the initialisation, on the time of the second; the first is 17 s longer.
+double Gbc920Simulator::runAt(double t) const { return t - m_actionStart - (m_firstRun ? 17 : 0); }
+
 int Gbc920Simulator::posAt(double t) const {
+    if (m_action == Init) {   // 625 nm (the lamp), down to zero, 20 nm (the slit), 256 nm (the deuterium lamp), back
+        const double u = runAt(t);
+        return position(u < 26 ? 625 : u < 35 ? std::max(0.0, 625 - 75 * (u - 26)) : u < 41 ? 30 - 4 * (u - 35)
+                        : u < 59.6 ? 20 : u < 75 ? 256 : 377);
+    }
     if (m_action == Scanning) {
         if (t < m_dataStart) return m_pos;
         const int j = int((t - m_dataStart) * kFramesPerSecond);   // runs ahead in steps of 256
@@ -119,7 +127,10 @@ QByteArray Gbc920Simulator::statusFrame(double t) const {
     f[0] = 25;
     f[1] = 'S';
     const bool preparing = m_action == Scanning && t < m_dataStart;
-    int queued = int(m_queue.size()) + (preparing || m_action == Init ? 1 : 0);
+    int queued = int(m_queue.size()) + (preparing ? 1 : 0);
+    const double run = m_action == Init ? runAt(t) : 0;
+    const bool lampStep = run > 59.6 && run < 75;   // the deuterium lamp in the beam
+    if (m_action == Init) queued = m_firstRun ? 2 : 1;
     int grating = t < m_slewEnd ? 1 : 0;
     if (m_action == Init) grating = 5;
     else if (m_action == Scanning) {
@@ -131,12 +142,12 @@ QByteArray Gbc920Simulator::statusFrame(double t) const {
     }
     f[2] = char(queued);
     f[3] = char(grating);
-    f[4] = t < m_slitEnd;
+    f[4] = m_action == Init ? (run > 41.4 && run < 56) || (run > 59.6 && run < 71.8) : t < m_slitEnd;
     f[5] = char(m_cold && m_door ? 2 : t < m_filterEnd ? 1 : 0);
     const bool lampPending = m_d2Pending && (m_lampFails || t < m_lampOn);
-    f[6] = (m_action == Init && std::fmod(t - m_actionStart, 45) > 40) || lampPending || t < m_mirrorEnd;
+    f[6] = (m_action == Init && std::fmod(t - m_actionStart, 1.8) > 0.9) || lampPending || t < m_mirrorEnd;
     f[7] = char(t < m_motorEnd ? (m_homing ? 2 : 1) : 0);
-    f[9] = m_action == Init ? std::fmod(t - m_actionStart, 90) < 75 : m_cold;
+    f[9] = m_action == Init ? (m_firstRun || run > 25.6) && run < 59.6 : m_cold;
     f[10] = m_door;
     f[11] = (m_action == Scanning || m_action == Reading) && t >= m_dataStart && m_sent < m_frames;
     f[12] = m_action == Init || m_d2 || (m_d2Pending && !lampPending);
@@ -146,12 +157,12 @@ QByteArray Gbc920Simulator::statusFrame(double t) const {
     const int pos = posAt(t);
     f[16] = char(pos & 0xFF);
     f[17] = char(pos >> 8);
-    f[18] = char(m_action == Init ? 20 : m_slit);
-    f[19] = char(m_filter);
+    f[18] = char(m_action == Init ? (run > 41.4 && run < 59.6 ? 2 : 20) : m_slit);
+    f[19] = char(m_action == Init ? (run < 25.6 ? 5 : run < 34.7 ? 1 : run < 59.6 ? 0 : 2) : m_filter);
     const int changer = changerAt(t);
     f[21] = char(changer & 0xFF);
     f[22] = char(changer >> 8);
-    f[20] = m_action == Init ? std::fmod(t - m_actionStart, 45) > 40 : m_mirror && t >= m_mirrorEnd;
+    f[20] = m_action == Init ? lampStep || (run > 25 && run < 25.6) : m_mirror && t >= m_mirrorEnd;
     f[25] = m_cold || m_action == Init ? 0 : m_double;
     return f;
 }
@@ -198,7 +209,8 @@ void Gbc920Simulator::start(const QByteArray& body, double t) {
         m_action = Init;
         m_d2 = true;
         m_actionStart = t;
-        m_actionEnd = t + 90;
+        m_firstRun = !m_queue.empty() && quint8(m_queue.front().body[0]) == 0x0C;
+        m_actionEnd = t + (m_firstRun ? 94 : 77);
     } else if (cmd == 0x09 && n == 2) {
         if (!body[1]) m_d2 = m_d2Pending = false;
         else if (!m_d2) {

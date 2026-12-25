@@ -2629,11 +2629,10 @@ void MainWindow::offerInitialise() {
     head->setWordWrap(true);
     head->setStyleSheet("font-size: 16px; font-weight: 600;");
     auto* text = new QLabel(m_kind == "gbc920"
-                                ? "The beam must be empty and the lid closed: take out all cuvettes and close the sample "
-                                  "compartment. The cell changer moves to its first position: it must be empty and free to move. "
-                                  "Don't open the compartment, disconnect or switch off while it initialises (about 3 minutes)."
-                                : "Keep the sample compartment shut, and don't disconnect or switch off while it initialises "
-                                  "(about 4.5 minutes).");
+                                ? "Take out all cuvettes. Close the sample compartment. Keep it closed, and the instrument on and "
+                                  "connected (about 3 min). The cell changer moves to its first position."
+                                : "Close the sample compartment. Keep it closed, and the instrument on and connected (about "
+                                  "4.5 min).");
     text->setWordWrap(true);
     v->addWidget(head);
     v->addWidget(text);
@@ -2677,7 +2676,7 @@ void MainWindow::refreshInit(const QJsonObject& st) {
         m_initSteps->setTextFormat(Qt::RichText);
         m_initSteps->setWordWrap(true);
         m_initSteps->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-        m_initSteps->setMinimumHeight(m_initSteps->fontMetrics().lineSpacing() * 14);   // all 12 steps, no jumping
+        m_initSteps->setMinimumHeight(m_initSteps->fontMetrics().lineSpacing() * 14);   // all steps, no jumping
         m_initClose = new QPushButton("Close");
         m_initClose->setObjectName("initClose");
         m_initClose->setProperty("primary", true);
@@ -2690,7 +2689,7 @@ void MainWindow::refreshInit(const QJsonObject& st) {
         v->addWidget(m_initHead);
         v->addWidget(m_initBar);
         v->addWidget(m_initLeft);
-        v->addWidget(m_initSteps);
+        v->addWidget(m_initSteps, 1);
         v->addWidget(m_initClose, 0, Qt::AlignRight);
         connect(m_initDlg, &QDialog::finished, this, [this] { m_initShown = false; });
     }
@@ -2702,71 +2701,81 @@ void MainWindow::refreshInit(const QJsonObject& st) {
         }
         m_initShown = true;
     };
-    const bool gbc = (st["instrument"].toString().isEmpty() ? m_kind : st["instrument"].toString()) == "gbc920";
-    m_initSteps->setVisible(!gbc);
-    if (gbc) {   // one run of about 3 min, without steps
-        const QString step = st["connect_step"].toString();
-        const int left = int(in["left_s"].toDouble()), total = st["progress"].toObject()["total"].toInt();
-        m_initDlg->setWindowTitle("Initialising " + name);
-        m_initBar->setVisible(running);
-        if (running) {
-            const bool lid = step.startsWith("Close the sample");
-            m_initBar->setRange(0, std::max(1, total));
-            m_initBar->setValue(total - left);
-            m_initHead->setText(lid ? "Close the sample compartment. The beam must be empty."
-                                    : "Initialising " + name + ". The beam must be empty and the lid closed. Don't disconnect or "
-                                      "switch off.");
-            m_initLeft->setText(lid && left == total ? QStringLiteral("The initialisation starts when it is closed.")
-                                : left > 0 ? QStringLiteral("About %1 left").arg(left >= 60
-                                                 ? QStringLiteral("%1 min %2 s").arg(left / 60).arg(left % 60, 2, 10, QChar('0'))
-                                                 : QStringLiteral("%1 s").arg(left))
-                                : step.startsWith("Initialising") ? QStringLiteral("Finishing") : step);
-            m_initClose->setText("Cancel");
-            m_initClose->setVisible(lid && left == total);
-        } else {
-            const bool ok = st["connected"].toBool(), zero = st["identity"].toObject().contains("a0");
-            m_initHead->setText(ok ? name + " is ready." : "Not initialised: " + st["last_error"].toString());
-            m_initLeft->setText(!ok ? QStringLiteral("Connect to try again.")
-                                : zero ? QStringLiteral("The zero at 800 nm was read with the empty beam.")
-                                       : QStringLiteral("The zero at 800 nm could not be read. Measure a blank before the samples."));
-            m_initClose->setText("Close");
-            m_initClose->setVisible(true);
-        }
-        return open();
-    }
-    m_initBar->setVisible(true);
-    m_initBar->setRange(0, 12);
-    m_initClose->setText("Close");
-    const QJsonArray steps = in["steps"].toArray();
-    const int done = steps.size();
+    const QString kind = st["instrument"].toString().isEmpty() ? m_kind : st["instrument"].toString();
+    const bool gbc = kind == "gbc920", lambda = kind == "lambda750";
+    const QString step = st["connect_step"].toString();   // what it does now
+    const QJsonArray steps = in["steps"].toArray();   // what it has reported
+    const int count = steps.size();
+    const auto timeLeft = [](int s) {
+        return s >= 60 ? QStringLiteral("about %1 min %2 s left").arg(s / 60).arg(s % 60, 2, 10, QChar('0'))
+               : s > 5 ? QStringLiteral("about %1 s left").arg(s) : QStringLiteral("a few seconds left");
+    };
     QStringList lines;
     bool failed = false;
     for (const QJsonValue& s : steps) {
         const QString t = s.toString();
-        const bool ok = t.endsWith("passed");
+        const bool ok = gbc || lambda || t.endsWith("passed");
         failed |= !ok;
         lines << QStringLiteral("<span style='color:%1'>%2</span> %3")
                      .arg(ok ? Theme::current().green.name() : "#e53935", ok ? "✓" : "✗", t.toHtmlEscaped());
     }
-    if (running) lines << QStringLiteral("<span style='color:%1'>… step %2/12</span>").arg(Theme::current().faint.name()).arg(done + 1);
-    m_initSteps->setText(lines.join("<br>"));
-    m_initBar->setValue(done);
-    m_initDlg->setWindowTitle("Initialising " + name);
-    if (running) {
-        m_initHead->setText("Initialising " + name + ". Don't disconnect, switch off or open the "
-                            "sample compartment.");
-        const int left = int(in["left_s"].toDouble());
-        m_initLeft->setText(QStringLiteral("Step %1 of 12 · about %2 left").arg(std::min(done + 1, 12))
-                                .arg(left >= 60 ? QStringLiteral("%1 min %2 s").arg(left / 60).arg(left % 60, 2, 10, QChar('0'))
-                                                : QStringLiteral("%1 s").arg(left)));
-        m_initClose->setVisible(false);
+    m_initDlg->setWindowTitle((lambda ? "Starting " : "Initialising ") + name);
+    m_initBar->setVisible(running || !gbc);
+    m_initClose->setText("Close");
+    m_initClose->setVisible(!running);
+    if (gbc) {
+        const int left = int(in["left_s"].toDouble()), total = st["progress"].toObject()["total"].toInt();
+        const bool lid = step.startsWith("Close the sample"), waiting = lid && left == total;
+        if (running) {
+            m_initBar->setRange(0, std::max(1, total));
+            m_initBar->setValue(total - left);
+            m_initHead->setText(lid ? "Lid open. Close the sample compartment. Keep the beam empty."
+                                    : "Initialising " + name + ". Keep the lid closed and the beam empty. Don't switch off or disconnect.");
+            m_initLeft->setText(waiting ? QStringLiteral("Starts when the lid is closed.")
+                                : left == total ? QStringLiteral("Takes about 3 min.")
+                                : "Takes about 3 min · " + timeLeft(left));
+            if (!lid) lines << QStringLiteral("<span style='color:%1'>…</span>").arg(Theme::current().faint.name());
+            m_initClose->setText("Cancel");
+            m_initClose->setVisible(waiting);
+        } else {
+            const bool ok = st["connected"].toBool(), zero = st["identity"].toObject().contains("a0");
+            m_initHead->setText(ok ? name + " is ready." : "Not initialised: " + st["last_error"].toString());
+            m_initLeft->setText(!ok ? QStringLiteral("Connect to try again.")
+                                : zero ? QString() : QStringLiteral("No zero at 800 nm. Measure a blank first."));
+        }
+    } else if (lambda) {
+        static const QStringList phases{"Power-on", "Slit calibration", "0 %T calibration"};
+        const int at = st["progress"].toObject()["done"].toInt();   // phases behind it
+        m_initBar->setRange(0, phases.size());
+        if (running) {
+            m_initBar->setValue(at);
+            m_initHead->setText(name + " is starting. Don't switch off, disconnect or open the sample compartment.");
+            m_initLeft->setText(at < phases.size() ? QStringLiteral("Step %1 of 3 · takes about 1 min").arg(at + 1) : step);
+            if (at < phases.size())
+                lines << QStringLiteral("<span style='color:%1'>… %2</span>").arg(Theme::current().faint.name(), phases[at]);
+            m_initClose->setText("Cancel");
+            m_initClose->setVisible(at < phases.size());
+        } else {
+            const bool ok = st["connected"].toBool();
+            if (ok) m_initBar->setValue(phases.size());
+            m_initHead->setText(ok ? name + " is ready." : "Not connected: " + st["last_error"].toString());
+            m_initLeft->setText(ok ? QString() : QStringLiteral("Connect to try again."));
+        }
     } else {
-        const bool ok = st["connected"].toBool() && done == 12 && !failed;
-        m_initHead->setText(ok ? "All 12 steps passed. " + name + " is ready."
-                               : "Initialisation failed: " + st["last_error"].toString());
-        m_initLeft->setText(ok ? QString() : QStringLiteral("Switch the instrument off and on, then initialise again."));
-        m_initClose->setVisible(true);
+        m_initBar->setRange(0, 12);
+        m_initBar->setValue(count);
+        if (running) {
+            lines << QStringLiteral("<span style='color:%1'>… step %2/12</span>").arg(Theme::current().faint.name()).arg(count + 1);
+            m_initHead->setText("Initialising " + name + ". Don't switch off, disconnect or open the sample compartment.");
+            m_initLeft->setText(QStringLiteral("Step %1 of 12 · %2").arg(std::min(count + 1, 12)).arg(timeLeft(int(in["left_s"].toDouble()))));
+        } else {
+            const bool ok = st["connected"].toBool() && count == 12 && !failed;
+            m_initHead->setText(ok ? "All 12 steps passed. " + name + " is ready."
+                                   : "Initialisation failed: " + st["last_error"].toString());
+            m_initLeft->setText(ok ? QString() : QStringLiteral("Switch the instrument off and on, then initialise again."));
+        }
     }
+    m_initSteps->setText(lines.join("<br>"));
     open();
 }
 
@@ -4132,6 +4141,7 @@ void MainWindow::runDemo(const QString& kind0, const QString& mode) {
     if (mode.startsWith("init")) {   // init-offer: the question; init: the self-test running
         m_simCold = true;
         m_demoInit = mode == "init";
+        if (kind != "uv2101pc") m_session.setSimTimeScale(kind == "gbc920" ? 0.05 : 0.2);   // slow enough to look at
         m_session.handle({{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}, {"sim_cold", true}});
         return;
     }

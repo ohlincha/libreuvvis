@@ -524,6 +524,21 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
         QString last = phase + ", " + activity;
         QElapsedTimer still;
         still.start();
+        // The start-up window: a phase is ticked off when the instrument reports a later one.
+        static const struct { const char* phase; const char* text; } kPhases[] = {
+            {"Poweron", "Power-on"}, {"Slit calibration", "Slit calibration"}, {"0T calibration", "0 %T calibration"}};
+        int at = -1;
+        const auto showPhase = [&] {
+            int now = -1;
+            for (int i = 0; i < 3; ++i)
+                if (phase == kPhases[i].phase) now = i;
+            if (phase == "Ready" && at >= 0) now = 3;
+            if (now <= at) return;
+            const QString ended = at >= 0 ? QString::fromLatin1(kPhases[at].text) : QString();
+            at = now;
+            if (m_initProgress) m_initProgress(at, 3, ended);
+        };
+        showPhase();
         while (phase != "Ready") {
             if (cancelled()) {
                 if (error) *error = QStringLiteral("stopped while the instrument was starting up (%1)").arg(last);
@@ -544,6 +559,7 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
             const int r = pollStatus(3000, &phase, &activity, error);
             if (r < 0) return false;
             if (r == 0) continue;   // a busy instrument may skip an answer
+            showPhase();
             const QString now = phase + ", " + activity;
             if (now != last) {
                 m_io->note(QStringLiteral("starting up: %1").arg(now));

@@ -227,6 +227,57 @@ QVector<QByteArray> RequestParser::feed(const QByteArray& bytes) {
     return out;
 }
 
+namespace {
+// step, its text, and the second at which the instrument reported it
+constexpr struct { const char* text; int at; } kStart[InitSteps::kSteps] = {
+    {"Cell changer at the first position", 2},
+    {"Deuterium lamp on", 3},
+    {"First run: wavelength drive and filter wheel at zero", 54},
+    {"First run: slit at 0.2 nm", 75},
+    {"First run: deuterium lamp in the beam", 79},
+    {"First run finished", 98},
+    {"Second run: wavelength drive and filter wheel at zero", 132},
+    {"Second run: slit at 0.2 nm", 154},
+    {"Second run: deuterium lamp in the beam", 157},
+    {"Second run finished", 174},
+    {"Deuterium lamp off", 176},
+    {"Wavelength 800 nm, slit 0.2 nm", 189},
+    {"Zero at 800 nm read", kInitSeconds}};
+}  // namespace
+
+QString InitSteps::tick(Step s) {
+    if (m_seen[s]) return {};
+    m_seen[s] = true;
+    m_last = std::max(m_last, int(s));
+    return QString::fromLatin1(kStart[s].text);
+}
+
+QStringList InitSteps::feed(const Status& st) {
+    QStringList l;
+    const auto add = [&](Step s) {
+        const QString t = tick(s);
+        if (!t.isEmpty()) l << t;
+    };
+    if (m_seen[Run2]) {
+        if (!st.d2Lamp) add(LampOff);
+        return l;
+    }
+    if (!st.initialising()) return l;
+    add(LampOn);
+    if (st.queued == 1) add(Run1);   // one of the two commands is left
+    const bool second = m_seen[Run1];
+    if (st.filter == 0 && !st.filterMoving && wavelength(st.pos) < 35) add(second ? Zero2 : Zero1);
+    if (st.slit == 2 && !st.slitMoving) add(second ? Slit2 : Slit1);
+    if (st.d2Mirror && st.filter == 2) add(second ? Lamp2 : Lamp1);
+    return l;
+}
+
+int InitSteps::seconds(double since) const {
+    if (m_last < 0) return 0;
+    if (m_last == kSteps - 1) return kInitSeconds;
+    return std::min(kStart[m_last].at + int(since), std::max(kStart[m_last].at, kStart[m_last + 1].at - 1));
+}
+
 bool parseStatus(const QByteArray& f, Status* st) {
     if (f.size() != 26 || f[0] != char(25) || f[1] != 'S') return false;
     // Bytes 2 to 13 are small numbers (up to 6 seen). Not checked more closely: a state that was never recorded must
@@ -822,6 +873,7 @@ bool Gbc920Driver::waitUntil(const std::function<bool()>& done, int timeoutMs, c
     const int limit = scaled(timeoutMs);
     for (;;) {
         if (!ask(error)) return false;
+        if (m_starting) initSeen();
         if (done()) return true;
         if (each) each();
         if (cancelled()) {
@@ -938,8 +990,32 @@ bool Gbc920Driver::connectInstrument(QJsonObject* id, QString* error) {
     return true;
 }
 
+void Gbc920Driver::initSeen() {
+    const auto show = [this](const QString& step) {
+        const int s = m_steps.seconds(m_stepTimer.elapsed() / 1000.0 / simScale(m_io));
+        if (step.isEmpty() && s == m_initShown) return;
+        m_initShown = s;
+        if (m_initProgress) m_initProgress(s, kInitSeconds, step);
+    };
+    for (const QString& t : m_steps.feed(m_st)) {
+        m_stepTimer.start();
+        show(t);
+    }
+    show(QString());
+}
+
 bool Gbc920Driver::initialise(QString* error) {
-    const double scale = simScale(m_io);
+    m_steps = {};
+    m_initShown = -1;
+    m_stepTimer.start();
+    m_starting = true;
+    struct Over { bool& on; ~Over() { on = false; } } over{m_starting};
+    const auto tick = [this](InitSteps::Step s) {
+        const QString t = m_steps.tick(s);
+        if (t.isEmpty()) return;
+        m_stepTimer.start();
+        if (m_initProgress) m_initProgress(m_steps.seconds(0), kInitSeconds, t);
+    };
     if (m_initProgress) m_initProgress(0, kInitSeconds, QString());
     if (!m_st.d2Lamp) {
         // The recorded instrument waited here for as long as the compartment was open.
@@ -979,6 +1055,7 @@ bool Gbc920Driver::initialise(QString* error) {
             if (error) *error = "The cell changer did not reach its first position. The initialisation was not started.";
             return false;
         }
+        tick(InitSteps::Changer);
         if (m_st.door) {
             if (error) *error = kDoor;
             return false;
@@ -987,16 +1064,7 @@ bool Gbc920Driver::initialise(QString* error) {
         if (!waitUntil([this] { return m_st.d2Lamp; }, 10000, "the initialisation did not start", error)) return false;
     }
     // Finished: nothing queued, the grating ready, byte 9 back to 0. (The deuterium lamp, byte 12, is still on.)
-    QElapsedTimer t;
-    t.start();
-    int shown = 0;
-    const auto progress = [&] {
-        const int s = int(t.elapsed() / 1000.0 / scale);
-        connectStep(m_st.door ? kDoor : QStringLiteral("Initialising · %1 s of about 180 s").arg(s));
-        if (s == shown) return;
-        shown = s;
-        if (m_initProgress) m_initProgress(std::min(s, kInitSeconds), kInitSeconds, QString());
-    };
+    const auto progress = [&] { connectStep(m_st.door ? kDoor : QStringLiteral("Initialising · about 3 min")); };
     const std::atomic_bool* cancel = m_cancel;   // it cannot be interrupted; Stop only ends the waiting
     int done = 0;   // byte 9 also goes to 0 for a while on the way: two replies in a row, and everything still
     if (!waitUntil([&] { return (done = m_st.idle() && !m_st.needsInit() ? done + 1 : 0) >= 2; }, 300000, "initialisation", error, progress)) {
@@ -1017,15 +1085,18 @@ bool Gbc920Driver::initialise(QString* error) {
         m_cancel = cancel;
         return false;
     }
+    tick(InitSteps::Run2);
     connectStep("Going to 800 nm");
     const int slit = 2;
     if (!sendGroup(Place::AfterInit, {frame(0x05, u16(position(kZeroNm))), frame(0x06, QByteArray(1, char(slit))),
                                       frame(0x09, QByteArray(1, 0)), frame(0x03, QByteArray(1, 6))}, error))
         return false;
     if (!waitSettled(position(kZeroNm), slit, 6, 90000, error)) return false;
+    tick(InitSteps::At800);
     connectStep("Reading the zero at 800 nm");
     QString e;
-    if (!readZero(&e)) m_io->note("no zero at 800 nm: " + e);   // initialised all the same; auto zero repeats it
+    if (readZero(&e)) tick(InitSteps::ZeroRead);
+    else m_io->note("no zero at 800 nm: " + e);   // initialised all the same; auto zero repeats it
     return true;
 }
 
