@@ -9,7 +9,7 @@ software over their RS-232 ports:
 | Shimadzu **UV-2101PC** | [protocols/shimadzu-uv-2101pc.md](protocols/shimadzu-uv-2101pc.md) | status, Photometer On if needed, scan (start, end, data interval, slit, speed), stop, the instrument's baseline, auto zero, go to wavelength, lamp state (read only); reads the vendor's `.SPC` files (Abs, %T, %R, Energy) |
 | GBC **UV/VIS 920** | [protocols/gbc-920.md](protocols/gbc-920.md) | status, initialise, go to, reading, scan and baseline from 190 to 900 nm (deuterium lamp switched as needed), slit, seven speeds from 9.6 to 1002 nm/min, immediate stop, cell changer (6 cells); opens the saved spectra `.UVD` (absorbance, transmittance) with date, slit and speed |
 
-**Latest release: [0.8.10](https://github.com/ohlincha/libreuvvis/releases/latest)**: the start-up window shows the steps the GBC UV/VIS 920 and the Lambda 750 report, and closing it stops nothing else.
+**Latest release: [0.8.10](https://github.com/ohlincha/libreuvvis/releases/latest)** (25 December 2026): the start-up window shows the steps the GBC UV/VIS 920 and the Lambda 750 report, and closing it stops nothing else.
 
 > **Shimadzu UV-2101PC: tested 2026-12-02: cold connect, self-test, one scan** (with 0.6.1). **Lambda 750: tested 2026-12-02: connect, 0 %T, scans** (0.6.5 left a finished scan open on the instrument; fixed in 0.6.7, untested). The protocols were worked out by listening to the vendor software (a passive
 > serial tap and [LibreTap](https://github.com/ohlincha/libretap)'s Tick recorder on the instrument PCs); the drivers
@@ -18,7 +18,7 @@ software over their RS-232 ports:
 >
 > **GBC UV/VIS 920: tested 2026-12-23: connect, initialise, readings and scans from 190 to 900 nm, stop, cell changer.** The same
 > dye solution scanned by the vendor program and by LibreUVVis agreed within 0.4 % in height (mean difference 0.001 A) with a shift of
-> 0.4 nm, corrected in 0.8.9 (the correction itself has run on the simulator only). Not tested: absorbance against a certified
+> 0.4 nm, corrected in 0.8.9: -0.02 nm on 2026-12-25, with the sample cell chosen in the window. Not tested: absorbance against a certified
 > standard, a series of samples over the cells. Above about 850 nm there is little light: use a wide slit.
 
 **0.7.7:** the Lambda 750 reports which detector module is fitted (the standard detector module or the 60 mm
