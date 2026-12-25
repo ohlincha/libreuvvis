@@ -400,7 +400,7 @@ QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int max
             last = last + rest - first < maxFrames / iv.frames ? total - 1 : last - std::min(8, (last - first) / 2);
         p.points = last - first + 1;
         // A last part of a few points (under 0.6 nm) beyond a change is sent as one of 8: no shorter one was ever recorded. The rest is not used
-        const int sent = !parts.isEmpty() && p.points < 8 && p.points * iv.nm < 0.6 ? 8 : p.points;
+        const int sent = last == total - 1 && !parts.isEmpty() && p.points < 8 && p.points * iv.nm < 0.6 ? 8 : p.points;
         p.frames = sent * iv.frames;
         p.pos = parts.isEmpty() ? position(startNm) : int(std::floor(exact(first) + 0.53));
         p.high = parts.isEmpty() ? edge(p.pos) : parts.last().low;
@@ -1146,7 +1146,7 @@ bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
             const std::atomic_bool* cancel = m_cancel;   // off only when it has finished lighting, and then waited for
             m_cancel = nullptr;
             QString later;
-            if (stopped) waitUntil([this] { return m_st.d2Lamp && m_st.idle(); }, 20000, "deuterium lamp", &later);
+            if (stopped) waitUntil([this] { return m_st.d2Lamp && m_st.idle(); }, 60000, "deuterium lamp", &later);
             const bool lit = m_st.d2Lamp;
             if (sendGroup(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, nullptr))
                 waitUntil([this] { return !m_st.d2Lamp && m_st.idle(); }, 10000, "deuterium lamp off", &later);
@@ -1552,7 +1552,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
     if (!sendGroup(Place::Prepare, {frame(0x0A, "\x01")}, error) || !waitSettled(-1, -1, -1, 10000, error)) return false;
 
     // one zero for the whole spectrum: the baseline if it covers the range, else A0
-    const bool withBase = !isBaseline && baselineHasSlit(p.slitNm) && std::isfinite(baselineAt(p.startNm))
+    const bool withBase = !isBaseline && baselineHasSlit(m_st.slit / 10.0) && std::isfinite(baselineAt(p.startNm))
                           && std::isfinite(baselineAt(p.startNm - (total - 1) * iv.nm));
     const double a0 = std::isfinite(m_a0) ? m_a0 : 0;
     const bool percent = !isBaseline && p.ordinate == kPercentT;

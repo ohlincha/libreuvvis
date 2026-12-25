@@ -800,6 +800,20 @@ private slots:
             QCOMPARE(points, scanPoints(from, to, *iv));
         }
     }
+    void noPartIsShifted() {   // every part begins where the one before ends, at its own first point: every start, fine and coarse steps
+        for (const Interval& iv : intervals())
+            for (double from = 780; from > 380; from -= 7.3)
+                for (double to : {200.0, 274.6, 349.8, 374.7, 549.6}) {
+                    if (to > from - 1) continue;
+                    const auto parts = planScan(from, to, iv);
+                    for (int i = 1; i < parts.size(); ++i) {
+                        const Part& p = parts[i];
+                        QCOMPARE(p.high, parts[i - 1].low);
+                        QVERIFY2(p.high >= p.pos && p.low < p.high && (i == parts.size() - 1 || p.frames == p.points * iv.frames),
+                                 qPrintable(QStringLiteral("%1 to %2, step %3, part %4: %5 to %6, first point %7").arg(from).arg(to).arg(iv.nm).arg(i + 1).arg(p.high).arg(p.low).arg(p.pos)));
+                    }
+                }
+    }
     void aReadingAfterReconnectingInTheUv() {   // disconnect puts the lamp out; the reading lights it again
         Rig r;
         r.d.setConfirmed(Confirmed::everything());
