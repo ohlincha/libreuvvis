@@ -393,9 +393,10 @@ QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int max
         int last = std::min(total - 1, first + maxFrames / iv.frames - 1);
         const double change = p.filter == 6 ? 700 : p.filter == 5 ? 550 : p.filter == 4 ? 375
                               : p.filter == 2 ? 0 : nm > kLampChangeNm ? kLampChangeNm : 275;
-        if (change > 0) last = std::min(last, int(std::ceil((startNm - change) / iv.nm)));
+        const int limit = change > 0 ? int(std::ceil((startNm - change) / iv.nm)) : total;
+        last = std::min(last, limit);
         const int rest = total - 1 - last;   // no part of only a few points (half a nm or less) at the end
-        if (rest > 0 && rest < 8 && rest * iv.nm < 0.6)
+        if (rest > 0 && rest < 8 && rest * iv.nm < 0.6 && last < limit)   // (beyond a change they need their own filter and lamp)
             last = last + rest - first < maxFrames / iv.frames ? total - 1 : last - std::min(8, (last - first) / 2);
         p.points = last - first + 1;
         p.frames = p.points * iv.frames;
@@ -403,7 +404,7 @@ QVector<Part> planScan(double startNm, double endNm, const Interval& iv, int max
         p.high = parts.isEmpty() ? edge(p.pos) : parts.last().low;
         p.low = edge(exact(last + 1));
         if (last == total - 1)   // as recorded; the grating is never sent below the range (it runs on by itself)
-            p.low = std::max({p.low, position(endNm) - int(std::ceil(units / 2 - 1e-3)) + 1, position(minNm) - 1});
+            p.low = std::max({p.low, p.points < 8 ? 0 : position(endNm) - int(std::ceil(units / 2 - 1e-3)) + 1, position(minNm) - 1});
         parts.append(p);
         first = last + 1;
     }
@@ -1139,8 +1140,16 @@ bool Gbc920Driver::setSource(double nm, double lowestNm, QString* error) {
         QString e;
         if (!sendGroup(Place::LampOn, {frame(0x09, "\x01")}, error)) return false;
         if (!waitUntil([this] { return m_st.d2Lamp && m_st.idle(); }, 60000, "deuterium lamp", &e)) {
-            sendGroup(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, nullptr);
-            if (error) *error = m_st.d2Lamp ? e : "The deuterium lamp did not light.";
+            const bool stopped = cancelled();
+            const std::atomic_bool* cancel = m_cancel;   // off only when it has finished lighting, and then waited for
+            m_cancel = nullptr;
+            QString later;
+            if (stopped) waitUntil([this] { return m_st.d2Lamp && m_st.idle(); }, 20000, "deuterium lamp", &later);
+            const bool lit = m_st.d2Lamp;
+            if (sendGroup(Place::LampOff, {frame(0x09, QByteArray(1, 0))}, nullptr))
+                waitUntil([this] { return !m_st.d2Lamp && m_st.idle(); }, 10000, "deuterium lamp off", &later);
+            m_cancel = cancel;
+            if (error) *error = stopped ? QStringLiteral("stopped") : lit ? e : QStringLiteral("The deuterium lamp did not light.");
             return false;
         }
     }
@@ -1483,14 +1492,25 @@ double Gbc920Driver::baselineAt(double nm) const {
     return y[lo] + t * (y[hi] - y[lo]);
 }
 
+bool Gbc920Driver::baselineHasSlit(double nm) const {
+    const QJsonValue v = m_baseline.meta["slit_nm"];
+    return !v.isDouble() || std::abs(v.toDouble() - nm) < 0.05;
+}
+
 bool Gbc920Driver::readValue(InstrumentStatus* st, QString* error) {
     m_readDue = false;
-    if (!ready(error) || !sendGroup(Place::Prepare, {frame(0x0A, "\x01")}, error) || !waitSettled(-1, -1, -1, 10000, error))
-        return false;
+    if (!ready(error)) return false;
+    // After a new connection the lamp of the UV is off: as a goto would light it.
+    const double at = wavelength(m_st.pos);
+    if (m_may.uv() && m_st.pos >= position(m_may.minNm()) && m_st.pos <= position(m_may.maxNm())) {
+        const bool deuterium = at <= kLampChangeNm;
+        if ((deuterium != m_st.d2Mirror || (deuterium && !m_st.d2Lamp)) && !setSource(at, m_st.d2Lamp ? 0 : at, error)) return false;
+    }
+    if (!sendGroup(Place::Prepare, {frame(0x0A, "\x01")}, error) || !waitSettled(-1, -1, -1, 10000, error)) return false;
     double t;
     if (!measure(m_readFrames, &t, error)) return false;
     fill(st);
-    const double nm = wavelength(m_st.pos), base = baselineAt(nm);
+    const double nm = wavelength(m_st.pos), base = baselineHasSlit(m_st.slit / 10.0) ? baselineAt(nm) : NAN;
     const double zero = std::isfinite(base) ? base : std::isfinite(m_a0) ? m_a0 : 0;
     st->extra["zero"] = std::isfinite(base) ? "baseline" : std::isfinite(m_a0) ? "800 nm" : "none";
     st->readingOrdinate = kAbs;
@@ -1530,7 +1550,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
     if (!sendGroup(Place::Prepare, {frame(0x0A, "\x01")}, error) || !waitSettled(-1, -1, -1, 10000, error)) return false;
 
     // one zero for the whole spectrum: the baseline if it covers the range, else A0
-    const bool withBase = !isBaseline && std::isfinite(baselineAt(p.startNm))
+    const bool withBase = !isBaseline && baselineHasSlit(p.slitNm) && std::isfinite(baselineAt(p.startNm))
                           && std::isfinite(baselineAt(p.startNm - (total - 1) * iv.nm));
     const double a0 = std::isfinite(m_a0) ? m_a0 : 0;
     const bool percent = !isBaseline && p.ordinate == kPercentT;
@@ -1609,7 +1629,7 @@ bool Gbc920Driver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, 
         s.meta["zero"] = withBase ? "baseline" : std::isfinite(m_a0) ? "800 nm" : "none";
         if (!withBase && std::isfinite(m_a0)) s.meta["a0"] = m_a0;
         if (withBase) s.meta["baseline_time"] = m_baseline.time.toString(Qt::ISODate);
-        else if (!m_baseline.isEmpty()) s.meta["note"] = "the baseline does not cover this range and was not used";
+        else if (!m_baseline.isEmpty()) s.meta["note"] = "the baseline has another range or slit and was not used";
         else if (!std::isfinite(m_a0)) s.meta["note"] = "neither a baseline nor a zero was taken: the absorbance has an offset";
     }
     if (m_cell) s.meta["cell"] = m_cell;

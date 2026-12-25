@@ -277,6 +277,7 @@ private:
     bool rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, const ProgressFn& progress,
                  const std::atomic_bool& stop, QString* error);
     double baselineAt(double nm) const;       // NaN outside its range
+    bool baselineHasSlit(double nm) const;    // taken with this slit (or not known)
     void fill(InstrumentStatus* st) const;
 
     gbc920::Parser m_parser;

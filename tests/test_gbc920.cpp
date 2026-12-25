@@ -311,7 +311,7 @@ private slots:
         QVERIFY(std::abs(s.y[500] - 100 * std::pow(10, -r.sim->absorbanceAt(s.x[500]))) < 0.5);
         // a baseline that does not cover the range is not used, and says so
         QVERIFY2(r.scan(params(570, 540), &s), qPrintable(r.e));
-        QVERIFY(s.meta["note"].toString().contains("does not cover"));
+        QVERIFY(s.meta["note"].toString().contains("another range or slit"));
     }
 
     void middleOfTheInterval() {   // 1 nm per point on the side of a band: no shift by half a point
@@ -782,6 +782,86 @@ private slots:
         st.queued = 1;                   // a program that joins in the second run
         QCOMPARE(s.feed(st), QStringList{"First run finished"});
         QCOMPARE(s.seconds(0), 98);
+    }
+
+    void aScanEndsJustBeyondAChange() {   // its last points are measured with the lamp and filter of their own range
+        for (const auto& [from, to] : {qMakePair(400.0, 349.7), qMakePair(600.0, 549.7), qMakePair(300.0, 274.7)}) {
+            const Interval* iv = findInterval(findSpeed("48 nm/min")->code, 0.06);
+            QVERIFY(iv);
+            const auto parts = planScan(from, to, *iv);
+            int points = 0;
+            for (const Part& p : parts) {
+                points += p.points;
+                const double last = from - (p.first + p.points - 1) * iv->nm;
+                QVERIFY(from - p.first * iv->nm <= kLampChangeNm || last + iv->nm > kLampChangeNm);
+                QVERIFY2(p.filter == filterFor(last + iv->nm), qPrintable(QStringLiteral("%1 to %2: %3").arg(from).arg(to).arg(last)));
+            }
+            QCOMPARE(points, scanPoints(from, to, *iv));
+        }
+    }
+    void aReadingAfterReconnectingInTheUv() {   // disconnect puts the lamp out; the reading lights it again
+        Rig r;
+        r.d.setConfirmed(Confirmed::everything());
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QVERIFY2(r.d.gotoWavelength(300, &r.e), qPrintable(r.e));
+        InstrumentStatus a, b;
+        QVERIFY2(r.d.readValue(&a, &r.e), qPrintable(r.e));
+        r.d.disconnect();
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QVERIFY2(r.d.readValue(&b, &r.e), qPrintable(r.e));
+        QCOMPARE(b.wavelengthNm, 300.0);
+        QCOMPARE(r.sent().count(frame(0x09, "\x01")), 2);
+        QCOMPARE(r.sent().count(frame(0x04, "\x01")), 2);
+    }
+    void aBaselineWithAnotherSlit() {   // not used for a reading or a scan
+        Rig r;
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        ScanParams p = params(600, 560);
+        p.slitNm = 2;
+        QVERIFY2(r.d.baseline(p, {}, r.stop, &r.e), qPrintable(r.e));
+        p.slitNm = 1;
+        QVERIFY2(r.d.prepareReading(p, &r.e) && r.d.gotoWavelength(580, &r.e), qPrintable(r.e));
+        InstrumentStatus st;
+        QVERIFY2(r.d.readValue(&st, &r.e), qPrintable(r.e));
+        QVERIFY(st.extra["zero"].toString() != "baseline");
+        Spectrum s;
+        QVERIFY2(r.d.scan(p, &s, {}, r.stop, &r.e), qPrintable(r.e));
+        QVERIFY(s.meta["zero"].toString() != "baseline");
+    }
+    void aNewZeroDoesNotShiftAScansBlank() {   // the blank is kept without any zero
+        Rig r;
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        const ScanParams p = params(600, 560);
+        QVERIFY2(r.d.baseline(p, {}, r.stop, &r.e), qPrintable(r.e));
+        const Spectrum blank = r.d.baselineData();
+        Spectrum a, b;
+        QVERIFY2(r.d.scan(p, &a, {}, r.stop, &r.e), qPrintable(r.e));
+        r.set("concentration", 2.0);   // something else is in the beam for the new zero
+        r.d.disconnect();
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QVERIFY2(r.d.autoZero(&r.e), qPrintable(r.e));
+        r.set("concentration", 1.0);
+        r.d.setBaselineData(blank);
+        QVERIFY2(r.d.scan(p, &b, {}, r.stop, &r.e), qPrintable(r.e));
+        QCOMPARE(b.meta["zero"].toString(), QString("baseline"));
+        QVERIFY(std::abs(a.y[a.y.size() / 2] - b.y[b.y.size() / 2]) < 0.003);
+    }
+    void stopWhileTheLampLights() {   // the lamp goes off when it has finished lighting, not in between
+        Rig r;
+        r.d.setConfirmed(Confirmed::everything());
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        r.sim->setTimeScale(1);
+        r.d.setConnectStep([&](const QString& t) { if (t.startsWith("lighting")) r.cancel = true; });
+        QElapsedTimer t;
+        t.start();
+        QVERIFY(!r.d.gotoWavelength(300, &r.e));
+        QCOMPARE(r.e, QString("stopped"));
+        QVERIFY2(t.elapsed() >= 500, qPrintable(QString::number(t.elapsed())));   // it lights for 0.5 s
+        QCOMPARE(r.sent().last(), frame(0x09, QByteArray(1, 0)));
+        InstrumentStatus st;
+        r.cancel = false;
+        QVERIFY2(r.d.status(&st, &r.e), qPrintable(r.e));
+        QVERIFY(!r.d.lampMayBeOn());
     }
 
     void changerAwayAtTheStart() {   // it is brought home first, and that counts, not the answer from on the way
