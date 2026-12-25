@@ -101,6 +101,32 @@ private slots:
         QVERIFY(!w->session()->isConnected());
         QVERIFY(menu(*w)->filesOnly());
     }
+    void closingTheStartWindowStopsNothingElse_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("gbc920") << "gbc920";
+        QTest::newRow("uv2101pc") << "uv2101pc";
+    }
+    void closingTheStartWindowStopsNothingElse() {   // seen on the instrument: Close stopped the blank that was running
+        QFETCH(QString, kind);
+        std::unique_ptr<MainWindow> w(window());
+        Session* s = w->session();
+        s->setSimTimeScale(0.01);
+        QVERIFY(s->handle({{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}, {"sim_cold", true}, {"initialise", true}})["ok"].toBool());
+        const auto dlg = [&w] { return w->findChild<QDialog*>("initWindow"); };
+        QTRY_VERIFY_WITH_TIMEOUT(dlg() && dlg()->isVisible(), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(s->isConnected() && !s->isActive(), 60000);
+        QVERIFY(dlg()->isVisible());
+        s->setSimTimeScale(0.05);
+        QVERIFY(s->handle({{"cmd", "blank"}, {"name", "water"}})["ok"].toBool());
+        QVERIFY(s->isActive());
+        dlg()->findChild<QPushButton*>("initClose")->click();
+        QTRY_VERIFY(!dlg()->isVisible());
+        QVERIFY(s->isActive());
+        s->waitIdle(100000);
+        QVERIFY2(s->state()["last_ok"].toBool(), qPrintable(s->state()["last_error"].toString()));
+        QCOMPARE(s->state()["last_job"].toString(), QString("blank"));
+        QVERIFY(!dlg()->isVisible());   // and it does not come back
+    }
     void disconnectDuringAMeasurement() {
         std::unique_ptr<MainWindow> w(window());
         menu(*w)->choose(InstrumentMenu::simulatorKey());

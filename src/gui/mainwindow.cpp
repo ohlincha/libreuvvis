@@ -2655,8 +2655,13 @@ void MainWindow::refreshInit(const QJsonObject& st) {
     const QJsonObject in = st["initialise"].toObject();
     const bool running = in["running"].toBool();
     if (!running && !m_initShown) return;
+    if (!running && st["busy"].toBool() && st["job"].toString() != "connect") {   // the next job has started
+        m_initDlg->accept();
+        return;
+    }
     if (!m_initDlg) {
         m_initDlg = new QDialog(this);
+        m_initDlg->setObjectName("initWindow");
         m_initDlg->setModal(true);   // nothing else while the self-test runs
         m_initDlg->setMinimumWidth(520);
         auto* v = new QVBoxLayout(m_initDlg);
@@ -2674,9 +2679,12 @@ void MainWindow::refreshInit(const QJsonObject& st) {
         m_initSteps->setAlignment(Qt::AlignTop | Qt::AlignLeft);
         m_initSteps->setMinimumHeight(m_initSteps->fontMetrics().lineSpacing() * 14);   // all 12 steps, no jumping
         m_initClose = new QPushButton("Close");
+        m_initClose->setObjectName("initClose");
         m_initClose->setProperty("primary", true);
         connect(m_initClose, &QPushButton::clicked, this, [this] {
-            if (m_session.isBusy()) m_session.handle({{"cmd", "stop"}});   // Cancel, while it waits for the lid
+            const QJsonObject now = m_session.state();   // Cancel stops the start itself, never another job
+            if (now["initialise"].toObject()["running"].toBool() || now["job"].toString() == "connect")
+                m_session.handle({{"cmd", "stop"}});
             else m_initDlg->accept();
         });
         v->addWidget(m_initHead);
