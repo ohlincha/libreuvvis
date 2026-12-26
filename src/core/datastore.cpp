@@ -86,6 +86,8 @@ bool lambdaMax(const Spectrum& s, double* nm, double* value) {
 }
 
 double valueAt(const Spectrum& s, double nm) {
+    for (int i = 0; i < s.size(); ++i)   // a measured point, whatever its neighbours are
+        if (std::abs(s.x[i] - nm) < 1e-9) return s.y[i];
     for (int i = 0; i + 1 < s.size(); ++i) {
         const double a = s.x[i], b = s.x[i + 1];
         if ((nm - a) * (nm - b) <= 0) {
@@ -94,7 +96,6 @@ double valueAt(const Spectrum& s, double nm) {
             return s.y[i] + t * (s.y[i + 1] - s.y[i]);
         }
     }
-    if (s.size() == 1 && std::abs(s.x[0] - nm) < 1e-9) return s.y[0];
     return NAN;
 }
 

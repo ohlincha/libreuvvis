@@ -121,6 +121,41 @@ private slots:
         QCOMPARE(s.meta["scale_top"].toDouble(), 2.5);
     }
 
+    void foreignUnits() {   // the same spectrum (T 0.10 at 500 nm) as other programs may write it
+        QTemporaryDir d;
+        auto open = [&d](const char* name, const QByteArray& text) {
+            QFile f(d.filePath(name));
+            if (f.open(QIODevice::WriteOnly)) f.write(text);
+            f.close();
+            Spectrum s;
+            readSpectrumFile(f.fileName(), &s, nullptr);
+            return s;
+        };
+        auto jdx = [](const QByteArray& xu, const QByteArray& yu, const QByteArray& xy) {
+            return "##TITLE=t\n##JCAMP-DX=4.24\n##XUNITS=" + xu + "\n##YUNITS=" + yu + "\n##XYPOINTS=(XY..XY)\n" + xy + "\n##END=\n";
+        };
+        const struct { const char* xu; const char* yu; const char* xy; } files[] = {
+            {"NANOMETERS", "TRANSMITTANCE", "400, 0.9\n500, 0.1"}, {"NANOMETERS", "TRANSMITTANCE", "400, 90\n500, 10"},
+            {"NANOMETERS", "PERCENT TRANSMITTANCE", "400, 90\n500, 10"}, {"NANOMETERS", "%T", "400, 90\n500, 10"},
+            {"MICROMETERS", "TRANSMITTANCE", "0.4, 0.9\n0.5, 0.1"}};
+        for (const auto& k : files) {
+            const Spectrum s = open("a.jdx", jdx(k.xu, k.yu, k.xy));
+            Spectrum a;
+            QVERIFY2(s.convertedTo(kAbs, &a), k.yu);
+            QVERIFY2(std::abs(valueAt(a, 500) - 1.0) < 1e-9, k.yu);
+        }
+        QCOMPARE(open("r.csv", "nm,Reflectance %\n400,50\n500,60\n").ordinate, QStringLiteral("%R"));   // was taken as A
+    }
+    void measuredPointBesideGap() {   // a measured point is read although its neighbour has no value (no light)
+        Spectrum s;
+        s.x = {500, 501, 502, 503};
+        s.y = {0.4, NAN, 0.6, 0.8};
+        QCOMPARE(valueAt(s, 502), 0.6);
+        QCOMPARE(valueAt(s, 500), 0.4);
+        QCOMPARE(valueAt(s, 502.5), 0.7);
+        QVERIFY(std::isnan(valueAt(s, 501)));
+        QVERIFY(std::isnan(valueAt(s, 501.5)));
+    }
     void spcRejects() {
         QFile f(TEST_DATA "/synthetic.SPC");
         QVERIFY(f.open(QIODevice::ReadOnly));

@@ -203,6 +203,7 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
         if (!okx) {   // header
             const QByteArray h = ys.toLower();
             if (h.contains("transm") || h.contains("%t")) s.ordinate = kPercentT;
+            else if (h.contains("reflect") || h.contains("%r")) s.ordinate = QStringLiteral("%R");
             else if (h.contains("raw")) s.ordinate = kRaw;
             else s.ordinate = kAbs;
             continue;

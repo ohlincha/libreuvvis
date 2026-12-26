@@ -100,6 +100,30 @@ private slots:
         QVERIFY(std::abs(concentrationSd(f, 13.5, 1) - 0.24) < 0.005);
         QVERIFY(concentrationSd(f, 13.5, 3) < concentrationSd(f, 13.5, 1));   // replicates narrow it
         QVERIFY(std::isnan(fitLine({1, 2}, {2, 4}, false).syx));             // no degrees of freedom
+        // tabulated quantiles: t (95 %, two-sided) and F (5 %, one-sided)
+        for (const auto& [dof, t] : {std::pair{1.0, 12.706}, {2.0, 4.303}, {3.0, 3.182}, {5.0, 2.571}, {10.0, 2.228}, {30.0, 2.042}, {120.0, 1.980}})
+            QVERIFY(std::abs(studentT95(dof) - t) < 0.001);
+        QVERIFY(std::abs(fTestP(4.26, 2, 9) - 0.05) < 2e-4);
+        QVERIFY(std::abs(fTestP(5.41, 3, 5) - 0.05) < 2e-4);
+        QVERIFY(std::isnan(studentT95(0)));
+        // three replicates that agree as the standards do: as before; their 95 % range is t(5) wide
+        const ConcError same = concentrationError(f, 13.5, 3, 0.3);
+        QCOMPARE(same.se, concentrationSd(f, 13.5, 3));
+        QVERIFY(std::abs(same.ci95() - 2.571 * same.se) < 1e-3 * same.se);
+        // replicates that scatter ten times as much (SD 4.3): their own scatter counts
+        const ConcError own = concentrationError(f, 13.5, 3, 4.3);
+        QVERIFY(own.se > 4.3 / std::sqrt(3.0) / f.slope && own.se < 1.02 * 4.3 / std::sqrt(3.0) / f.slope);
+        QVERIFY(own.dof > 2 && own.dof < 2.1);
+        // one sample, the mean of 16 readings: SD 4 gives 1 for the mean, more than s(y/x) = 0.43
+        const ConcError mean = concentrationErrorOfMean(f, 13.5, 4, 16);
+        QVERIFY(mean.se > 1 / f.slope && mean.se < 1.05 / f.slope);
+        QCOMPARE(concentrationErrorOfMean(f, 13.5, 0.4, 16).se, concentrationSd(f, 13.5, 1));
+        const LineFit g = fitLine({2, 4, 6}, {0.4, 0.8, 1.2}, false);
+        QVERIFY(concentrationNote(g, 1.0, 2, 6).isEmpty() && concentrationNote(g, 1.21, 2, 6).isEmpty());
+        QVERIFY(concentrationNote(g, 1.5, 2, 6).startsWith("Above the highest"));
+        QVERIFY(concentrationNote(g, 0.2, 2, 6).startsWith("Below the lowest"));
+        QVERIFY(concentrationNote(g, 2.3, 2, 6).startsWith("A is above 2"));
+        QVERIFY(concentrationNote(fitLine({2, 4, 6}, {0.4, 0.8, 1.2}, true), 0.2, 2, 6).isEmpty());
     }
     // ---------------------------------------------------------------- naming, counter, log, export
     void names() {
@@ -434,6 +458,41 @@ private slots:
         }
         // the wavelength can't change under existing standards
         QVERIFY(!rig.h({{"cmd", "calib_set"}, {"nm", 450}})["ok"].toBool());
+    }
+    void calibrationTypedNumbers() {   // a decimal comma is read; text that is no number changes nothing
+        Rig rig("lambda750");
+        QVERIFY(rig.h({{"cmd", "calib_set"}, {"nm", 520}, {"unit", "mM"}, {"path_cm", "0,5"}})["ok"].toBool());
+        QCOMPARE(rig.wf->calibration().pathCm, 0.5);   // was 1
+        for (const QJsonValue& v : {QJsonValue(0), QJsonValue(-1), QJsonValue("ten")})
+            QVERIFY(!rig.h({{"cmd", "calib_set"}, {"path_cm", v}})["ok"].toBool());
+        QCOMPARE(rig.wf->calibration().pathCm, 0.5);
+        QVERIFY(!rig.h({{"cmd", "calib_standard"}, {"conc", "abc"}, {"prompt", false}})["ok"].toBool());   // was a standard of 0
+    }
+    void calibrationOwnScatter() {   // from a file: replicates that scatter, a value outside, two standards only
+        Rig rig("lambda750");
+        auto open = [&rig](const QByteArray& rows) {
+            const QString path = rig.dir.filePath("c_calibration.csv");
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly)) return QJsonObject();
+            f.write("# wavelength_nm: 525, path_cm: 0.5, unit: mM, through_zero: no, by: reading\nkind,name,conc_mM,A,used_in_fit\n" + rows);
+            f.close();
+            QString e;
+            if (!rig.wf->openCalibration(path, &e)) qWarning() << e;
+            return rig.h({{"cmd", "calib_status"}})["calibration"].toObject();
+        };
+        QJsonObject c = open("standard,s,0.1,0.121,yes\nstandard,s,0.2,0.239,yes\nstandard,s,0.3,0.361,yes\nstandard,s,0.4,0.479,yes\n"
+                             "unknown,x_001,,0.25,\nunknown,x_002,,0.30,\nunknown,x_003,,0.35,\nunknown,y_001,,0.9,\n");
+        const QJsonObject fit = c["fit"].toObject();
+        QVERIFY(std::abs(fit["absorptivity"].toDouble() - 2392) < 1);    // A = 1.196 c, 0.5 cm, mM
+        QVERIFY(std::abs(fit["absorptivity_sd"].toDouble() - fit["s_slope"].toDouble() * 2000) < 1e-6);
+        QVERIFY(std::abs(fit["absorptivity_ci95"].toDouble() / fit["absorptivity_sd"].toDouble() - 4.303) < 1e-3);
+        const QJsonObject x = c["unknowns"].toArray()[0].toObject(), y = c["unknowns"].toArray()[3].toObject();
+        QVERIFY(std::abs(x["mean_conc_sd"].toDouble() - 0.05 / std::sqrt(3.0) / 1.196) < 2e-4);   // was 0.0006
+        QVERIFY(!x.contains("note"));
+        QVERIFY(y["note"].toString().startsWith("Above the highest standard"));
+        c = open("standard,s,0.1,0.121,yes\nstandard,s,0.2,0.239,yes\nunknown,x_001,,0.2,\n");
+        QVERIFY(c["unknowns"].toArray()[0].toObject()["conc_sd"].isNull());
+        QVERIFY(c["fit"].toObject()["absorptivity_sd"].isNull());
     }
     void calibrationBySpectrumChangesWavelength() {   // spectra are read again at the new wavelength
         Rig rig("uv2101pc");

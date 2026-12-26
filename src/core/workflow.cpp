@@ -175,6 +175,82 @@ double concentrationSd(const LineFit& f, double y0, int m) {
     return std::abs(f.syx / b) * std::sqrt(q);
 }
 
+namespace {
+// Regularised incomplete beta function I_x(a, b), by its continued fraction (Lentz's method).
+double betaI(double a, double b, double x) {
+    if (!(x > 0)) return 0;
+    if (x >= 1) return 1;
+    if (x > (a + 1) / (a + b + 2)) return 1 - betaI(b, a, 1 - x);
+    const double tiny = 1e-300;
+    auto safe = [tiny](double v) { return std::abs(v) < tiny ? tiny : v; };
+    double c = 1, d = 1 / safe(1 - (a + b) * x / (a + 1)), h = d;
+    for (int k = 1; k <= 500; ++k) {
+        const double even = k * (b - k) * x / ((a + 2 * k - 1) * (a + 2 * k));
+        d = 1 / safe(1 + even * d);
+        c = safe(1 + even / c);
+        h *= d * c;
+        const double odd = -(a + k) * (a + b + k) * x / ((a + 2 * k) * (a + 2 * k + 1));
+        d = 1 / safe(1 + odd * d);
+        c = safe(1 + odd / c);
+        h *= d * c;
+        if (std::abs(d * c - 1) < 1e-14) break;
+    }
+    return h * std::exp(std::lgamma(a + b) - std::lgamma(a) - std::lgamma(b) + a * std::log(x) + b * std::log1p(-x)) / a;
+}
+
+ConcError withReadingVariance(const LineFit& f, double y0, double readVar, double readDof) {
+    const double lineVar = f.syx * f.syx * (f.throughZero ? 0.0 : 1.0 / f.n) +
+                           std::pow(f.syx * (f.throughZero ? y0 : y0 - f.meanY) / f.slope, 2) / f.sxx;
+    const double var = readVar + lineVar;
+    const int fitDof = f.n - (f.throughZero ? 1 : 2);
+    return {std::sqrt(var) / std::abs(f.slope),
+            var > 0 ? var * var / (readVar * readVar / readDof + lineVar * lineVar / fitDof) : double(fitDof)};
+}
+}   // namespace
+
+double fTestP(double ratio, double dof1, double dof2) {
+    if (!(dof1 > 0) || !(dof2 > 0) || !(ratio >= 0)) return NAN;
+    return betaI(dof2 / 2, dof1 / 2, dof2 / (dof2 + dof1 * ratio));
+}
+
+double studentT95(double dof) {
+    if (!(dof >= 1)) return NAN;
+    double lo = 1.9, hi = 13;
+    for (int i = 0; i < 60; ++i) {
+        const double t = (lo + hi) / 2;
+        (betaI(dof / 2, 0.5, dof / (dof + t * t)) > 0.05 ? lo : hi) = t;
+    }
+    return (lo + hi) / 2;
+}
+
+double ConcError::ci95() const { return studentT95(dof) * se; }
+
+ConcError concentrationError(const LineFit& f, double y0, int m, double ownSd) {
+    const double se = concentrationSd(f, y0, m);
+    if (!std::isfinite(se)) return {};
+    const int dof = f.n - (f.throughZero ? 1 : 2);
+    if (m < 2 || !std::isfinite(ownSd) || ownSd <= f.syx || fTestP(ownSd * ownSd / (f.syx * f.syx), m - 1, dof) > kOwnScatterP)
+        return {se, double(dof)};
+    return withReadingVariance(f, y0, ownSd * ownSd / m, m - 1);
+}
+
+ConcError concentrationErrorOfMean(const LineFit& f, double y0, double sd, int n) {
+    const double se = concentrationSd(f, y0, 1);
+    if (!std::isfinite(se)) return {};
+    if (n < 2 || !std::isfinite(sd) || sd * sd / n <= f.syx * f.syx) return {se, double(f.n - (f.throughZero ? 1 : 2))};
+    return withReadingVariance(f, y0, sd * sd / n, n - 1);
+}
+
+QString concentrationNote(const LineFit& f, double a, double lo, double hi) {
+    if (!f.ok || f.slope == 0 || !std::isfinite(a)) return {};
+    if (a > kMaxSureA) return QStringLiteral("A is above 2: too little light. Dilute it or use a shorter cuvette.");
+    if (f.throughZero) lo = std::min(lo, 0.0);
+    const double c = (a - f.intercept) / f.slope, slack = 0.05 * (hi - lo);   // the end standard measured again is not outside
+    if (c > hi + slack) return QStringLiteral("Above the highest standard. Dilute it or measure a higher standard.");
+    if (c < lo - slack) return QStringLiteral("Below the lowest standard. Measure a lower standard.");
+    return {};
+}
+
 double absorptivity(double slope, double pathCm, const QString& unit) {
     if (!std::isfinite(slope) || pathCm <= 0) return NAN;
     const QString u = unit.trimmed();
@@ -996,7 +1072,7 @@ QJsonObject Workflow::cmdCancel(bool all) {
 namespace {
 // Each unknown's concentration and standard error (one reading), and those of the mean of its replicates (the
 // unknowns with the same name apart from the _NNN counter).
-struct UnknownStat { double conc = NAN, sd = NAN, meanConc = NAN, meanSd = NAN; int replicates = 1; };
+struct UnknownStat { double conc = NAN, meanConc = NAN; ConcError one, mean; int replicates = 1; QString note; };
 QVector<UnknownStat> unknownStats(const Workflow::Calibration& c) {
     static const QRegularExpression counter(QStringLiteral("_\\d+$"));
     QVector<UnknownStat> out(c.unknowns.size());
@@ -1009,20 +1085,32 @@ QVector<UnknownStat> unknownStats(const Workflow::Calibration& c) {
         for (int i : g)
             if (std::isfinite(c.unknowns[i].a)) { sum += c.unknowns[i].a; ++m; }
         const double y0 = m ? sum / m : NAN;
+        double ss = 0;
+        for (int i : g)
+            if (std::isfinite(c.unknowns[i].a)) ss += std::pow(c.unknowns[i].a - y0, 2);
+        const double ownSd = m > 1 ? std::sqrt(ss / (m - 1)) : NAN;
         for (int i : g) {
             UnknownStat& u = out[i];
             const double a = c.unknowns[i].a;
             u.replicates = std::max(1, m);
             if (!ok) continue;
             u.conc = (a - c.fit.intercept) / c.fit.slope;
-            u.sd = concentrationSd(c.fit, a, 1);
+            u.one = concentrationError(c.fit, a, 1, NAN);
+            u.note = c.note(a);
             u.meanConc = (y0 - c.fit.intercept) / c.fit.slope;
-            u.meanSd = concentrationSd(c.fit, y0, std::max(1, m));
+            u.mean = concentrationError(c.fit, y0, std::max(1, m), ownSd);
         }
     }
     return out;
 }
 }   // namespace
+
+QString Workflow::Calibration::note(double a) const {
+    double lo = INFINITY, hi = -INFINITY;
+    for (const CalPoint& p : standards)
+        if (p.use && std::isfinite(p.a) && std::isfinite(p.conc)) lo = std::min(lo, p.conc), hi = std::max(hi, p.conc);
+    return concentrationNote(fit, a, lo, hi);
+}
 
 QJsonObject Workflow::calibJson() const {
     const Calibration& c = m_cal;
@@ -1041,19 +1129,31 @@ QJsonObject Workflow::calibJson() const {
     for (int i = 0; i < c.unknowns.size(); ++i) {
         QJsonObject o = pt(c.unknowns[i], false);
         o["conc"] = num(us[i].conc);
-        o["conc_sd"] = num(us[i].sd);
+        o["conc_sd"] = num(us[i].one.se);
+        o["conc_ci95"] = num(us[i].one.ci95());
         o["replicates"] = us[i].replicates;
         o["mean_conc"] = num(us[i].meanConc);
-        o["mean_conc_sd"] = num(us[i].meanSd);
+        o["mean_conc_sd"] = num(us[i].mean.se);
+        o["mean_conc_ci95"] = num(us[i].mean.ci95());
+        if (!us[i].note.isEmpty()) o["note"] = us[i].note;
         un.append(o);
     }
+    const double sEps = absorptivity(c.fit.sSlope, c.pathCm, c.unit);
     QJsonObject fit{{"ok", c.fit.ok}, {"n", c.fit.n}, {"slope", num(c.fit.slope)}, {"intercept", num(c.fit.intercept)},
                     {"s_yx", num(c.fit.syx)}, {"s_slope", num(c.fit.sSlope)}, {"s_intercept", num(c.fit.sIntercept)},
                     {"r2", num(c.fit.r2)}, {"absorptivity", num(absorptivity(c.fit.slope, c.pathCm, c.unit))},
+                    {"absorptivity_sd", num(sEps)}, {"absorptivity_ci95", num(studentT95(c.fit.n - (c.fit.throughZero ? 1 : 2)) * sEps)},
                     {"absorptivity_unit", c.unit == "mg/L" ? "L mg-1 cm-1" : "L mol-1 cm-1"}};
     return {{"nm", num(c.nm)}, {"path_cm", c.pathCm}, {"unit", c.unit}, {"through_zero", c.throughZero},
             {"by", c.scan ? "scan" : "reading"}, {"name", c.number}, {"file", c.file},
             {"standards", st}, {"unknowns", un}, {"fit", fit}};
+}
+
+static double numberIn(const QJsonValue& v) {   // a number, or text with a point or a comma; NaN for anything else
+    if (!v.isString()) return v.toDouble(NAN);
+    bool ok = false;
+    const double d = v.toString().trimmed().replace(',', '.').toDouble(&ok);
+    return ok ? d : NAN;
 }
 
 QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
@@ -1068,6 +1168,8 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
             return err(QStringLiteral("this calibration was measured by %1: start a new calibration first")
                            .arg(c.scan ? "whole spectra" : "readings"));
         const Calibration before = c;
+        const double path = numberIn(r["path_cm"]);
+        if (r.contains("path_cm") && !(path > 0)) return err("path_cm=<path length in cm, more than 0>");
         if (r.contains("nm")) {
             const double nm = r["nm"].isString() ? r["nm"].toString().toDouble() : r["nm"].toDouble(NAN);
             if (!std::isfinite(nm) || nm < 150 || nm > 3500) return err("nm=<wavelength in nm>");
@@ -1088,7 +1190,7 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
                     for (CalPoint& q : *v)
                         if (!q.spectrum.isEmpty()) q.a = valueAt(q.spectrum, nm);
         }
-        if (r.contains("path_cm")) c.pathCm = r["path_cm"].toDouble(1);
+        if (r.contains("path_cm")) c.pathCm = path;
         if (r.contains("unit")) c.unit = r["unit"].toString();
         if (r.contains("through_zero")) c.throughZero = r["through_zero"].toBool();
         if (r.contains("by")) c.scan = r["by"].toString() == "scan";
@@ -1132,8 +1234,7 @@ QJsonObject Workflow::cmdCalib(const QString& cmd, const QJsonObject& r) {
         const QString why = checkReady();
         if (!why.isEmpty()) return err(why);
         const bool standard = cmd == "calib_standard";
-        const double conc = r["conc"].isString() ? QString(r["conc"].toString()).replace(',', '.').toDouble()
-                                                  : r["conc"].toDouble(NAN);
+        const double conc = numberIn(r["conc"]);
         if (standard && (!std::isfinite(conc) || conc < 0)) return err("conc=<concentration in " + c.unit + ">");
         if (!standard && r.contains("name")) setSampleName(r["name"].toString());
         QString name = standard ? r["name"].toString() : m_sampleName;
@@ -1182,6 +1283,11 @@ void Workflow::calPointDone(bool good, const QString& error, const QString& name
     p.name = name;
     p.conc = conc;
     p.time = now();
+    if (m_cal.scan && m_lastSpectrum.ordinate != kAbs) {   // E1, E2: energy is not absorbance
+        m_lastResultError = QStringLiteral("this scan is not absorbance: set the ordinate to A and measure again");
+        emit changed();
+        return;
+    }
     if (m_cal.scan) {   // the saved name (name_NNN), as in the day log
         p.a = valueAt(m_lastSpectrum, m_cal.nm);
         p.spectrum = m_lastSpectrum;   // read again if the wavelength changes
@@ -1231,23 +1337,25 @@ void Workflow::refitAndSaveCal() {
     t += QStringLiteral("# fit: slope %1 per %2, intercept %3, R2 %4, n %5, absorptivity %6 %7\n")
              .arg(c.fit.slope, 0, 'g', 6).arg(c.unit).arg(c.fit.intercept, 0, 'g', 6).arg(c.fit.r2, 0, 'f', 5)
              .arg(c.fit.n).arg(eps, 0, 'g', 6).arg(c.unit == "mg/L" ? "L mg-1 cm-1" : "L mol-1 cm-1");
-    t += QStringLiteral("# s(y/x) %1, s(slope) %2, s(intercept) %3\n")
-             .arg(c.fit.syx, 0, 'g', 4).arg(c.fit.sSlope, 0, 'g', 4).arg(c.fit.sIntercept, 0, 'g', 4);
+    t += QStringLiteral("# s(y/x) %1, s(slope) %2, s(intercept) %3, s(absorptivity) %4\n")
+             .arg(c.fit.syx, 0, 'g', 4).arg(c.fit.sSlope, 0, 'g', 4).arg(c.fit.sIntercept, 0, 'g', 4)
+             .arg(absorptivity(c.fit.sSlope, c.pathCm, c.unit), 0, 'g', 4);
     auto g = [](double v, int p) { return std::isfinite(v) ? QString::number(v, 'g', p) : QString(); };
     const QString cu = QString(c.unit).remove('/');
     t += "kind,name,conc_" + cu + ",A,used_in_fit,residual_A,conc_sd_" + cu + ",replicates,mean_conc_" + cu +
-         ",mean_conc_sd_" + cu + ",time,file\n";
+         ",mean_conc_sd_" + cu + ",time,file,ci95_conc_" + cu + ",ci95_mean_conc_" + cu + ",note\n";
     for (const CalPoint& p : c.standards)
-        t += QStringLiteral("standard,%1,%2,%3,%4,%5,,,,,%6,%7\n")
+        t += QStringLiteral("standard,%1,%2,%3,%4,%5,,,,,%6,%7,,,\n")
                  .arg(csvField(p.name), g(p.conc, 7), g(p.a, 7), p.use ? "yes" : "no",
                       g(c.fit.ok ? p.a - (c.fit.slope * p.conc + c.fit.intercept) : NAN, 4),
                       p.time.toString(Qt::ISODate), csvField(p.file));
     const QVector<UnknownStat> us = unknownStats(c);
     for (int i = 0; i < c.unknowns.size(); ++i) {
         const CalPoint& p = c.unknowns[i];
-        t += QStringLiteral("unknown,%1,%2,%3,,,%4,%5,%6,%7,%8,%9\n")
-                 .arg(csvField(p.name), g(us[i].conc, 7), g(p.a, 7), g(us[i].sd, 3), QString::number(us[i].replicates),
-                      g(us[i].meanConc, 7), g(us[i].meanSd, 3), p.time.toString(Qt::ISODate), csvField(p.file));
+        t += QStringLiteral("unknown,%1,%2,%3,,,%4,%5,%6,%7,%8,%9")
+                 .arg(csvField(p.name), g(us[i].conc, 7), g(p.a, 7), g(us[i].one.se, 3), QString::number(us[i].replicates),
+                      g(us[i].meanConc, 7), g(us[i].mean.se, 3), p.time.toString(Qt::ISODate), csvField(p.file)) +
+             QStringLiteral(",%1,%2,%3\n").arg(g(us[i].one.ci95(), 3), g(us[i].mean.ci95(), 3), csvField(us[i].note));
     }
     f.write(t.toUtf8());
 }
@@ -1715,6 +1823,8 @@ QJsonObject Workflow::samplesJson() const {
         if (std::isfinite(q.conc)) {
             o["conc"] = q.conc;
             o["conc_se"] = num(q.concSe);
+            o["conc_ci95"] = num(q.concCi95);
+            if (!q.concNote.isEmpty()) o["conc_note"] = q.concNote;
             o["unit"] = m_cal.unit;
         }
         rows.append(o);
@@ -1723,11 +1833,15 @@ QJsonObject Workflow::samplesJson() const {
 }
 
 void Workflow::concentrationFor(SampleRow* q) const {
-    q->conc = q->concSe = NAN;
+    q->conc = q->concSe = q->concCi95 = NAN;
+    q->concNote.clear();
     const LineFit& f = m_cal.fit;
     if (!f.ok || !std::isfinite(q->a) || !std::isfinite(m_cal.nm) || std::abs(m_cal.nm - q->nm) > 0.05 || f.slope == 0) return;
     q->conc = (q->a - (f.throughZero ? 0.0 : f.intercept)) / f.slope;
-    q->concSe = concentrationSd(f, q->a, 1);
+    const ConcError e = concentrationErrorOfMean(f, q->a, q->sd, q->n);
+    q->concSe = e.se;
+    q->concCi95 = e.ci95();
+    q->concNote = m_cal.note(q->a);
 }
 
 bool Workflow::writeSamplesCsv(const QString& path, QString* error) const {
@@ -1742,14 +1856,15 @@ bool Workflow::writeSamplesCsv(const QString& path, QString* error) const {
     t += "# instrument: " + m_session->kind() + "\n# operator: " + m_settings.currentOperator() + "\n";
     if (m_session->isSimulated()) t += "# SIMULATED: not a measurement\n";
     QStringList cols{"sample", "A", "SD", "n", "time", "wavelength_nm", "blank", "read_s"};
-    if (conc) cols << "conc_" + m_cal.unit << "conc_SE_" + m_cal.unit;
+    if (conc) cols << "conc_" + m_cal.unit << "conc_SE_" + m_cal.unit << "CI95_conc_" + m_cal.unit << "note";
     t += cols.join(',') + "\n";
     auto n = [](double v, int d) { return std::isfinite(v) ? QString::number(v, 'f', d) : QString(); };
     for (const SampleRow& q : m_samples) {
         QStringList c{csvField(q.name), n(q.a, 5), n(q.sd, 5), QString::number(q.n), q.time.toString(Qt::ISODate), nmText(q.nm),
                       csvField(q.blank), n(q.seconds, 1)};
         if (conc) c << (std::isfinite(q.conc) ? QString::number(q.conc, 'g', 6) : QString())
-                    << (std::isfinite(q.concSe) ? QString::number(q.concSe, 'g', 3) : QString());
+                    << (std::isfinite(q.concSe) ? QString::number(q.concSe, 'g', 3) : QString())
+                    << (std::isfinite(q.concCi95) ? QString::number(q.concCi95, 'g', 3) : QString()) << csvField(q.concNote);
         t += c.join(',') + "\n";
     }
     f.write(t.toUtf8());
@@ -2288,6 +2403,9 @@ bool Workflow::openSamples(const QString& path, QString* error) {
         q.seconds = num(r.value(col("read_s")));
         if (cConc >= 0) q.conc = num(r.value(cConc));
         if (cSe >= 0) q.concSe = num(r.value(cSe));
+        for (int k = 0; k < t.columns.size(); ++k)
+            if (t.columns[k].startsWith("CI95_conc_")) q.concCi95 = num(r.value(k));
+        q.concNote = r.value(col("note"));
         if (!q.name.isEmpty()) rows << q;
     }
     if (rows.isEmpty()) {

@@ -1483,7 +1483,9 @@ void MainWindow::refreshSamples(bool force) {
             auto* it = new QTableWidgetItem(c[k]);
             if (k != 1) it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             if (k == 2 || k == 3 || k >= 6) it->setFont(Theme::mono(13));
-            it->setToolTip(q.file);
+            it->setToolTip(k < 6 || !std::isfinite(q.concCi95) ? q.file
+                           : QStringLiteral("SE: standard error. 95 % confidence: ± %1").arg(q.concCi95, 0, 'g', 2) +
+                                 (q.concNote.isEmpty() ? QString() : '\n' + q.concNote));
             m_samplesTable->setItem(i, k, it);
         }
         names << q.name;
@@ -1497,7 +1499,8 @@ void MainWindow::refreshSamples(bool force) {
     m_samplesPlot->setSamples(names, a, sd);
     const bool has = !rows.isEmpty();
     m_swValue->setText(has && std::isfinite(rows.last().a) ? QStringLiteral("A %1").arg(rows.last().a, 0, 'f', 4) : QStringLiteral("–"));
-    m_swInfo->setText(has ? QStringLiteral("%1 · SD %2 · n %3").arg(rows.last().name, fx(rows.last().sd, 4)).arg(rows.last().n)
+    m_swInfo->setText(has ? QStringLiteral("%1 · SD %2 · n %3").arg(rows.last().name, fx(rows.last().sd, 4)).arg(rows.last().n) +
+                                (rows.last().concNote.isEmpty() ? QString() : "<br>" + rows.last().concNote)
                           : QString());
 }
 
@@ -1932,6 +1935,7 @@ void MainWindow::refreshCalib() {
         for (int k = 0; k < 2; ++k) m_calStd->item(i, k)->setToolTip(o["name"].toString());
         sp << CalibrationPlot::Point{o["name"].toString(), o["conc"].toDouble(NAN), o["A"].toDouble(NAN), o["use"].toBool(true)};
     }
+    QString unsure;   // the last unknown whose concentration is uncertain, and what to do
     const QJsonArray un = c["unknowns"].toArray();
     m_calUnk->setRowCount(un.size());
     for (int i = 0; i < un.size(); ++i) {
@@ -1939,11 +1943,19 @@ void MainWindow::refreshCalib() {
         m_calUnk->setItem(i, 0, new QTableWidgetItem(o["name"].toString()));
         m_calUnk->setItem(i, 1, new QTableWidgetItem(num(o["A"].toDouble(NAN), 4)));
         const double sd = o["conc_sd"].toDouble(NAN);
-        auto* ci = new QTableWidgetItem(num(o["conc"].toDouble(NAN), 4) + (std::isfinite(sd) ? " ± " + num(sd, 1) : QString()));
+        auto* ci = new QTableWidgetItem(num(o["conc"].toDouble(NAN), 4) + (std::isfinite(sd) ? " ± " + num(sd, 2) : QString()));
+        QStringList tip{unit};
+        const auto range = [&num](const QJsonValue& v) { return num(v.toDouble(NAN), 2); };
+        if (std::isfinite(sd)) tip << QStringLiteral("± %1: standard error. 95 % confidence: ± %2").arg(num(sd, 2), range(o["conc_ci95"]));
         if (o["replicates"].toInt(1) > 1)
-            ci->setToolTip(QStringLiteral("Mean of %1: %2 ± %3 %4").arg(o["replicates"].toInt())
-                               .arg(num(o["mean_conc"].toDouble(NAN), 4), num(o["mean_conc_sd"].toDouble(NAN), 2), unit));
-        else ci->setToolTip(unit);
+            tip << QStringLiteral("Mean of %1: %2 ± %3 %4").arg(o["replicates"].toInt())
+                       .arg(num(o["mean_conc"].toDouble(NAN), 4), range(o["mean_conc_sd"]), unit) +
+                       (std::isfinite(sd) ? QStringLiteral(" (95 %: ± %1)").arg(range(o["mean_conc_ci95"])) : QString());
+        if (o.contains("note")) {
+            tip << o["note"].toString();
+            unsure = QStringLiteral("%1: %2").arg(o["name"].toString(), o["note"].toString());
+        }
+        ci->setToolTip(tip.join('\n'));
         m_calUnk->setItem(i, 2, ci);
         up << CalibrationPlot::Point{o["name"].toString(), o["conc"].toDouble(NAN), o["A"].toDouble(NAN), true};
     }
@@ -1954,7 +1966,7 @@ void MainWindow::refreshCalib() {
     const Theme& th = Theme::current();
     if (fit["ok"].toBool()) {
         const double k = fit["slope"].toDouble(), b = fit["intercept"].toDouble(), r2 = fit["r2"].toDouble(NAN),
-                     eps = fit["absorptivity"].toDouble(NAN);
+                     eps = fit["absorptivity"].toDouble(NAN), sEps = fit["absorptivity_sd"].toDouble(NAN);
         const double syx = fit["s_yx"].toDouble(NAN);
         // line 1: the line and ε; line 2 (small): the standard errors; line 3: a warning
         QString t = QStringLiteral("A = %1·c%2  ·  R² %3  ·  n %4")
@@ -1964,18 +1976,25 @@ void MainWindow::refreshCalib() {
                         .arg(std::isfinite(r2) ? QString::number(r2, 'f', 4) : QStringLiteral("–"))
                         .arg(fit["n"].toInt());
         if (std::isfinite(eps))
-            t += QStringLiteral("<br><b style='color:%1'>%2 = %3 %4</b> at %5 nm, path %6 cm")
+            t += QStringLiteral("<br><b style='color:%1'>%2 = %3%7 %4</b> at %5 nm, path %6 cm")
                      .arg(th.accent.name(), unitRaw == "mg/L" ? QStringLiteral("a") : QStringLiteral("ε"))
                      .arg(eps, 0, 'g', 4)
                      .arg(unitRaw == "mg/L" ? QStringLiteral("L mg⁻¹ cm⁻¹") : QStringLiteral("L mol⁻¹ cm⁻¹"))
-                     .arg(m_wf->calibration().nm, 0, 'g', 6).arg(m_wf->calibration().pathCm, 0, 'g', 4);
+                     .arg(m_wf->calibration().nm, 0, 'g', 6).arg(m_wf->calibration().pathCm, 0, 'g', 4)
+                     .arg(std::isfinite(sEps) ? QStringLiteral(" ± %1").arg(sEps, 0, 'g', 2) : QString());
         m_calFit->setToolTip(std::isfinite(syx)
                                  ? QStringLiteral("s(y/x) %1 · s(slope) %2%3").arg(syx, 0, 'g', 2).arg(fit["s_slope"].toDouble(NAN), 0, 'g', 2)
                                        .arg(fit["through_zero"].toBool() ? QString()
-                                                                         : QStringLiteral(" · s(intercept) %1").arg(fit["s_intercept"].toDouble(NAN), 0, 'g', 2))
+                                                                         : QStringLiteral(" · s(intercept) %1").arg(fit["s_intercept"].toDouble(NAN), 0, 'g', 2)) +
+                                       QStringLiteral("\n± %1: standard error. 95 % confidence: ± %2").arg(sEps, 0, 'g', 2)
+                                           .arg(fit["absorptivity_ci95"].toDouble(NAN), 0, 'g', 2)
                                  : QString());
         if (std::isfinite(r2) && r2 < 0.99)
             t += QStringLiteral("<br><span style='color:%1'>R² below 0.99: check the standards</span>").arg(th.accentHover.name());
+        else if (!unsure.isEmpty())
+            t += QStringLiteral("<br><span style='color:%1'>%2</span>").arg(th.accentHover.name(), esc(unsure));
+        else if (!std::isfinite(syx))
+            t += QStringLiteral("<br><span style='color:%1'>No ± yet: measure one more standard</span>").arg(th.accentHover.name());
         m_calFit->setText(t);
     } else {
         m_calFit->setText(hasStd ? QStringLiteral("Measure one more standard for a line.") : QString());
@@ -3879,10 +3898,13 @@ void MainWindow::updateRatio() {
     if (!parseWavelengths(m_ratioNm->text(), &nms)) return;
     QStringList parts;
     QVector<double> vals;
+    Spectrum a = m_current;
+    if (a.ordinate == kPercentT) m_current.convertedTo(kAbs, &a);   // a file in %T: A is calculated from it
+    const bool isA = a.ordinate == kAbs;                            // energy keeps its own values, without "A"
     for (double nm : nms) {
-        const double v = valueAt(m_current, nm);
+        const double v = valueAt(a, nm);
         vals << v;
-        parts << QStringLiteral("A%1 %2").arg(nm, 0, 'g', 6).arg(std::isfinite(v) ? QString::number(v, 'f', 3) : "–");
+        parts << (isA ? QStringLiteral("A%1 %2") : QStringLiteral("%1 nm: %2")).arg(nm, 0, 'g', 6).arg(std::isfinite(v) ? QString::number(v, 'f', isA ? 3 : 4) : "–");
     }
     bool any = false;
     for (double v : vals) any = any || std::isfinite(v);

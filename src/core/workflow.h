@@ -75,6 +75,24 @@ LineFit fitLine(const QVector<double>& c, const QVector<double>& a, bool through
 // The standard error of a concentration read from the line for the mean y0 of m replicate readings:
 // s = syx / b * sqrt(1/m + 1/n + (y0 - mean y)^2 / (b^2 sxx)); through zero: sqrt(1/m + y0^2 / (b^2 sum x^2)).
 double concentrationSd(const LineFit& f, double y0, int m);
+// The same with the unknown's own scatter: ownSd is the standard deviation of the m replicates (NaN: not known).
+// Where they scatter significantly more than the standards do about the line (F test, 5 %), their own scatter takes
+// the place of s(y/x) in the 1/m term; otherwise it is concentrationSd(). dof: of the result (Welch-Satterthwaite).
+struct ConcError {
+    double se = NAN, dof = NAN;
+    double ci95() const;   // half-width of the 95 % confidence interval, t * se
+};
+ConcError concentrationError(const LineFit& f, double y0, int m, double ownSd);
+// For one sample whose A is the mean of n readings with this SD: s(y/x) or SD/sqrt(n), the larger, in the 1/m term.
+ConcError concentrationErrorOfMean(const LineFit& f, double y0, double sd, int n);
+double studentT95(double dof);                              // two-sided 95 %; NaN below 1
+double fTestP(double ratio, double dof1, double dof2);      // P(F > ratio)
+constexpr double kOwnScatterP = 0.05;
+// Above this A too little light is left for a sure value: 1 % of it reaches the detector (Help > Methods).
+constexpr double kMaxSureA = 2.0;
+// "" or one sentence: why a concentration read from the line at this A is uncertain, and what to do.
+// lo, hi: the lowest and the highest standard in use.
+QString concentrationNote(const LineFit& f, double a, double lo, double hi);
 // epsilon in L mol-1 cm-1 for a molar unit (M, mM, uM/µM); for mg/L the absorptivity in L mg-1 cm-1. NaN if unknown.
 double absorptivity(double slope, double pathCm, const QString& unit);
 // "now", "", "15:30" (today, or tomorrow if past), ISO date-time -> a time
@@ -200,13 +218,15 @@ public:
         QVector<CalPoint> standards, unknowns;
         QString number, file;                     // calibration_NNN and its CSV (made with the first point)
         LineFit fit;
+        QString note(double a) const;             // concentrationNote() with the standards in use
     };
     const Calibration& calibration() const { return m_cal; }
 
     // Single wavelength: one row per sample, the mean of the readings over a set time
     struct SampleRow {
         QString name, file, blank;
-        double nm = NAN, a = NAN, sd = NAN, seconds = NAN, conc = NAN, concSe = NAN;
+        double nm = NAN, a = NAN, sd = NAN, seconds = NAN, conc = NAN, concSe = NAN, concCi95 = NAN;
+        QString concNote;   // concentrationNote()
         int n = 0;
         QDateTime time;
     };

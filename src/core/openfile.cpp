@@ -68,7 +68,7 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
     Spectrum s;
     s.title = QFileInfo(path).completeBaseName();
     double xf = 1, yf = 1;
-    bool wavenumbers = false, fractionT = false, oldOwn = false;
+    bool wavenumbers = false, micrometres = false, fractionT = false, oldOwn = false;
     enum { None, XyPoints, XyData } mode = None;
     double firstX = NAN, lastX = NAN;
     int npoints = 0;
@@ -90,9 +90,13 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             else if (key == "FIRSTX") firstX = val.toDouble();
             else if (key == "LASTX") lastX = val.toDouble();
             else if (key == "NPOINTS") npoints = val.toInt();
-            else if (key == "XUNITS") wavenumbers = val.toUpper().startsWith("1/CM");
+            else if (key == "XUNITS") {
+                wavenumbers = val.toUpper().startsWith("1/CM");
+                micrometres = val.toUpper().startsWith("MICROM");
+            }
             else if (key == "YUNITS") {
-                s.ordinate = val.toUpper().startsWith("TRANSM") ? kPercentT : val.toUpper().startsWith("ABS") ? kAbs : kRaw;
+                const QString u = val.toUpper();
+                s.ordinate = u.startsWith("TRANSM") || u.startsWith("PERCENT TRANSM") || u.startsWith("%T") ? kPercentT : val.toUpper().startsWith("ABS") ? kAbs : kRaw;
                 fractionT = val.toUpper().startsWith("TRANSM");   // JCAMP-DX transmittance is a fraction (checked below)
             }
             else if (key == "XYPOINTS") mode = XyPoints;
@@ -134,8 +138,13 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             }
     }
     if (s.isEmpty()) return setErr(error, "no data in " + QFileInfo(path).fileName()), false;
-    if (fractionT && !oldOwn)   // a fraction (0-1) as the standard has it; LibreUVVis before 0.8.0 wrote percent
+    double top = 0;   // some programs write percent under this name: a fraction never comes near 10
+    for (double v : s.y)
+        if (std::isfinite(v)) top = std::max(top, v);
+    if (fractionT && !oldOwn && top < 10)   // a fraction (0-1) as the standard has it; LibreUVVis before 0.8.0 wrote percent
         for (double& v : s.y) v *= 100;
+    if (micrometres)
+        for (double& x : s.x) x *= 1000;
     if (wavenumbers)
         for (double& x : s.x) x = x > 0 ? 1e7 / x : NAN;
     if (s.x.size() > 1 && s.x.first() > s.x.last()) {   // ascending wavelength
