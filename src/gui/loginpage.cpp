@@ -92,6 +92,7 @@ LoginPage::LoginPage(QWidget* parent) : QWidget(parent) {
     v->addWidget(m_search);
     m_list = new QListWidget;
     m_list->setObjectName("userList");
+    m_list->setAccessibleName("Users");
     m_list->setItemDelegate(new UserDelegate(m_list));
     m_list->setMouseTracking(true);
     m_list->setFixedHeight(5 * 44 + 4);
@@ -245,6 +246,7 @@ void LoginPage::newUser() {
             t->setWordWrap(true);
             qv->addWidget(t);
             auto* list = new QListWidget;
+            list->setAccessibleName("Users");
             list->setItemDelegate(new UserDelegate(list));
             for (const User& u : like) {
                 auto* it = new QListWidgetItem(u.name, list);

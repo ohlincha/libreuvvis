@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QTimer>
 
@@ -108,6 +109,7 @@ void ApiServer::onReadyRead(QLocalSocket* s) {
         const QJsonObject req = d.object();
         const QString cmd = req["cmd"].toString().toLower();
         const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + qint64(req["timeout"].toDouble(600) * 1000);
+        if (m_window && m_window(req, [this, there = QPointer<QLocalSocket>(s)](const QJsonObject& o) { if (there) reply(there, o); })) continue;
         if (cmd == "wait") {
             if (!m_session->isActive()) reply(s, waitResult());
             else m_waiters.append({s, deadline});

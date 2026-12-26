@@ -94,8 +94,8 @@ QPlainTextEdit { background: {{panel}}; border: 1px solid {{border}}; border-rad
 QPlainTextEdit#trafficLog { font-family: "{{mono}}"; font-size: 12px; border: 0; border-radius: 0; }
 
 QCheckBox { spacing: 8px; font-size: 14px; }
-QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid {{border2}}; background: {{panel2}}; }
-QCheckBox::indicator:checked { background: {{accent}}; border-color: {{accent}}; image: url(:/check.png); }
+QCheckBox::indicator, QAbstractItemView::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid {{border2}}; background: {{panel2}}; }
+QCheckBox::indicator:checked, QAbstractItemView::indicator:checked { background: {{accent}}; border-color: {{accent}}; image: url(:/check.png); }
 QRadioButton { spacing: 8px; font-size: 14px; }
 QRadioButton::indicator { width: 16px; height: 16px; border-radius: 9px; border: 1px solid {{border2}}; background: {{panel2}}; }
 QRadioButton::indicator:checked { width: 8px; height: 8px; background: {{accent}}; border: 5px solid {{panel2}}; }

@@ -67,7 +67,17 @@ public:
     bool signInBySlug(const QString& slug);   // screenshots and tests (LIBREUVVIS_SHOT_USER)
     void signOut(const QString& how);         // "signed out", "auto sign-out", "program closed"
     void openUsageLog();
+    class WindowCommands* commands() const { return m_commands; }
     bool eventFilter(QObject* o, QEvent* e) override;
+
+    void setPractice(bool on);   // Help > Practice run: the simulator, with the same start steps
+
+private:
+    friend class WindowCommands;
+    class WindowCommands* m_commands = nullptr;   // the window driven from outside
+    void nameControls();
+    int m_errorCount = 0;                         // messages that refused something
+    class QAction* m_practiceAct = nullptr;
 
 protected:
     void closeEvent(QCloseEvent* e) override;

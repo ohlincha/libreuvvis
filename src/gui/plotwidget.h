@@ -39,6 +39,12 @@ public:
     double autoStackOffset() const;               // 40 % of the largest spectrum's range
     QVector<uvvis::Spectrum> shownSpectra() const;   // the overlay, then the main spectrum (non-empty ones)
 
+    // the part shown (also from outside: WindowCommands)
+    QRectF view() const { return {QPointF(m_x0, m_y0), QPointF(m_x1, m_y1)}; }
+    void showX(double a, double b) { m_zoomX = true; setX(a, b); }
+    void showY(double a, double b) { m_zoomY = true; m_y0 = a, m_y1 = b; update(); }
+    void showAll();
+
     QSize sizeHint() const override { return {900, 400}; }
     static QColor wavelengthColor(double nm);   // the colour of light at nm (black outside 380–750)
 
@@ -79,7 +85,6 @@ private:
     double fromPy(double py) const;
     void zoomX(double centre, double factor);   // factor < 1 zooms in
     void setX(double a, double b);
-    void showAll();
     QVector<uvvis::Spectrum> m_overlay;
     QVector<QColor> m_overlayColours, m_markerColours;
     QVector<double> m_markers;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreUVVis VERSION 0.8.10 LANGUAGES CXX)
+project(LibreUVVis VERSION 0.8.11 LANGUAGES CXX)
 
 # LibreUVVis: one program for the lab's UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC).
 # Layout:  src/core  library: drivers, simulators, traffic log, session, local API (Qt Core, SerialPort, Network)
@@ -84,6 +84,7 @@ if(LIBREUVVIS_TESTS)
       target_link_libraries(${name} PRIVATE Qt6::Widgets)
     endif()
     if(name STREQUAL "test_window")   # the whole window, without a screen
+      qt_add_resources(${name} help PREFIX "/" BASE resources FILES resources/help/instructions.html resources/help/methods.html)
       set(WINDOW_SOURCES ${GUI_SOURCES})
       list(FILTER WINDOW_SOURCES EXCLUDE REGEX "/main\\.cpp$")
       target_sources(${name} PRIVATE ${WINDOW_SOURCES})

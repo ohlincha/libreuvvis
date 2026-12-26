@@ -18,7 +18,7 @@ everything by itself.
 
 The instruments need no driver. A USB-to-serial adapter may need its own: see [docs/install.md](docs/install.md).
 
-To try the program without an instrument, choose *Simulator* at the top left.
+To try the program without an instrument, choose *Help > Practice run*.
 
 ## Instruments
 

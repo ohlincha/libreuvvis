@@ -28,6 +28,10 @@ public:
     // The command quit (serve only; in the window it is refused): disconnects, answers, then calls this.
     void setQuit(std::function<void()> f) { m_quit = std::move(f); }
 
+    // commands of the program's window: false when it is none of them; else it answers once, perhaps later
+    using Window = std::function<bool(const QJsonObject&, const std::function<void(const QJsonObject&)>&)>;
+    void setWindow(Window f) { m_window = std::move(f); }
+
 private:
     void onConnection();
     void onReadyRead(QLocalSocket* s);
@@ -36,6 +40,7 @@ private:
     QJsonObject waitResult() const;
 
     std::function<void()> m_quit;
+    Window m_window;
     Session* m_session;
     QLocalServer* m_server;
     struct Waiter { QLocalSocket* socket; qint64 deadlineMs; };

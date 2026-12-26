@@ -133,6 +133,7 @@ UsageWindow::UsageWindow(const QString& dataRoot, const QString& trafficDir, con
 
 QWidget* UsageWindow::buildUsage() {
     m_usage = table({"Start", "End", "Duration", "User", "Group", "Instrument", "Spectra", "Ended", "Notes / errors"});
+    m_usage->setAccessibleName("Sessions");
     m_usage->setCursor(Qt::PointingHandCursor);
     m_usage->setToolTip("Click a session to see its log. Green: normal; orange: warnings; red: errors.");
     m_usage->setSortingEnabled(true);
@@ -147,6 +148,7 @@ QWidget* UsageWindow::buildUsage() {
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(8);
     m_usageFilter = new QLineEdit;
+    m_usageFilter->setAccessibleName("Filter");
     m_usageFilter->setPlaceholderText("Filter by user or group");
     m_usageFilter->setClearButtonEnabled(true);
     m_usageFilter->setMaximumWidth(360);

@@ -1,4 +1,5 @@
 #include "gui/mainwindow.h"
+#include "gui/windowcommands.h"
 #include "core/gbc920.h"
 #include "core/openfile.h"
 
@@ -184,7 +185,7 @@ static QString ago(const QDateTime& t, const QDateTime& now) {
     const qint64 s = t.secsTo(now);
     if (s < 60) return QStringLiteral("just now");
     if (s < 3600) return QStringLiteral("%1 min ago").arg(s / 60);
-    return QStringLiteral("%1 h %2 min ago").arg(s / 3600).arg((s % 3600) / 60);
+    return QStringLiteral("%1 h %2 min ago").arg(s / 3600).arg((s % 3600) / 60, 2, 10, QChar('0'));
 }
 
 // The queue's status column: a rounded badge
@@ -247,14 +248,15 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     auto* v = new QVBoxLayout(root);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(0);
-    v->addWidget(buildHeader());
+    const auto part = [](QWidget* w, const char* name) { w->setProperty("commandPage", name); return w; };   // for WindowCommands
+    v->addWidget(part(buildHeader(), "top"));
     auto* body = new QHBoxLayout;
     body->setContentsMargins(0, 0, 0, 0);
     body->setSpacing(0);
     m_modeBox = buildModes();   // shown in the mode panel on the left (buildModePanel)
-    body->addWidget(buildModePanel());
-    body->addWidget(buildMain(), 1);
-    body->addWidget(buildPanel());
+    body->addWidget(part(buildModePanel(), "left"));
+    body->addWidget(part(buildMain(), "main"), 1);
+    body->addWidget(part(buildPanel(), "panel"));
     v->addLayout(body, 1);
     // what the program is doing, in words (as LibreRaman): the instrument can be slow to start a scan
     m_activity = new QPlainTextEdit;
@@ -273,6 +275,7 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     v->addWidget(m_activity);
     m_main = root;
     m_login = new LoginPage;
+    part(m_login, "signin");
     m_stack = new QStackedWidget;
     m_stack->addWidget(m_login);
     m_stack->addWidget(m_main);
@@ -359,6 +362,13 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     applySignInSetting();
     refreshMethods();
     selectInstrument(m_kind);
+    nameControls();
+    m_commands = new WindowCommands(this);
+    m_api.setWindow([this](const QJsonObject& q, const std::function<void(const QJsonObject&)>& reply) {
+        if (!WindowCommands::isGeneral(q["cmd"].toString().toLower())) return false;
+        m_commands->run(q, reply);
+        return true;
+    });
 }
 
 MainWindow::~MainWindow() {
@@ -392,6 +402,7 @@ QWidget* MainWindow::buildHeader() {
     fillInstSelect();
     m_instSelect->chosen = [this](const QString& to, const QString&) { return onInstrumentChosen(to); };
     m_instSelect->remember = [this](const QString& key) { m_wf->settings().setValue(QStringLiteral("gui/instrument_menu"), key); };
+    m_instSelect->setPracticeKind(simKind());
     m_instSelect->restore(m_wf->settings().value(QStringLiteral("gui/instrument_menu")).toString());
     if (!m_instSelect->none()) m_kind = m_instSelect->key();
     row->addWidget(m_instSelect);
@@ -1938,7 +1949,7 @@ void MainWindow::refreshCalib() {
     }
     m_calSync = false;
     for (QTableWidget* t : {m_calStd, m_calUnk})   // as tall as their rows (up to six; three in a low window), so the page stays short
-        t->setFixedHeight(t->horizontalHeader()->sizeHint().height() + 26 * std::clamp(t->rowCount(), 1, height() < 760 ? 2 : 6) + 4);
+        t->setFixedHeight(t->horizontalHeader()->sizeHint().height() + 26 * std::clamp(t->rowCount(), 1, height() < 790 ? 2 : 6) + 4);
     const QJsonObject fit = c["fit"].toObject();
     const Theme& th = Theme::current();
     if (fit["ok"].toBool()) {
@@ -1953,10 +1964,11 @@ void MainWindow::refreshCalib() {
                         .arg(std::isfinite(r2) ? QString::number(r2, 'f', 4) : QStringLiteral("–"))
                         .arg(fit["n"].toInt());
         if (std::isfinite(eps))
-            t += QStringLiteral("<br><b style='color:%1'>%2 = %3 %4</b>")
+            t += QStringLiteral("<br><b style='color:%1'>%2 = %3 %4</b> at %5 nm, path %6 cm")
                      .arg(th.accent.name(), unitRaw == "mg/L" ? QStringLiteral("a") : QStringLiteral("ε"))
                      .arg(eps, 0, 'g', 4)
-                     .arg(unitRaw == "mg/L" ? QStringLiteral("L mg⁻¹ cm⁻¹") : QStringLiteral("L mol⁻¹ cm⁻¹"));
+                     .arg(unitRaw == "mg/L" ? QStringLiteral("L mg⁻¹ cm⁻¹") : QStringLiteral("L mol⁻¹ cm⁻¹"))
+                     .arg(m_wf->calibration().nm, 0, 'g', 6).arg(m_wf->calibration().pathCm, 0, 'g', 4);
         m_calFit->setToolTip(std::isfinite(syx)
                                  ? QStringLiteral("s(y/x) %1 · s(slope) %2%3").arg(syx, 0, 'g', 2).arg(fit["s_slope"].toDouble(NAN), 0, 'g', 2)
                                        .arg(fit["through_zero"].toBool() ? QString()
@@ -2073,6 +2085,7 @@ void MainWindow::buildMenus() {
     file->addAction("Save the settings as a me&thod…", this, &MainWindow::saveMethodDialog);
     auto* recent = file->addMenu("&Recent measurements");
     connect(recent, &QMenu::aboutToShow, this, [this, recent] { fillRecentMenu(recent); });
+    recent->setProperty("filledWhenOpened", true);
     file->addSeparator();
     file->addAction("&Export today as one sheet", this, [this] {
         const QJsonObject r = run({{"cmd", "export_day"}});
@@ -2116,6 +2129,7 @@ void MainWindow::buildMenus() {
     auto* lamps = inst->addMenu("&Lamps");
     m_lampsAct = lamps->menuAction();
     connect(lamps, &QMenu::aboutToShow, this, [this, lamps] { fillLampMenu(lamps); });
+    lamps->setProperty("filledWhenOpened", true);
     inst->addAction("Ad&vanced settings…", this, &MainWindow::instrumentSettings);
     inst->addAction("&Reset (clear a stuck scan)", this, [this] { run({{"cmd", "reset"}}); })
         ->setToolTip("Clear a scan left on the instrument.");
@@ -2155,7 +2169,7 @@ void MainWindow::buildMenus() {
     raw->setToolTip("The light reaching the detector, not the sample's spectrum");
     connect(raw, &QAction::toggled, this, [this](bool on) { m_plot->setShowRaw(on); });
     // the simulated Lambda's detector module (read at the next connect to the simulator)
-    auto* sphere = inst->addAction("Simulator: integrating sphere fitted");
+    auto* sphere = inst->addAction("Practice run: integrating sphere fitted");
     m_simSphere = sphere;
     sphere->setCheckable(true);
     sphere->setChecked(simModule() == "sphere");
@@ -2165,10 +2179,10 @@ void MainWindow::buildMenus() {
         m_wf->settings().setValue("gui/sim_module", on ? "sphere" : "2d");
     });
     // the simulated GBC 920: its compartment, and a start from switched off
-    m_simDoor = inst->addAction("Simulator: sample compartment open");
+    m_simDoor = inst->addAction("Practice run: sample compartment open");
     m_simDoor->setCheckable(true);
     connect(m_simDoor, &QAction::triggered, this, [this](bool on) { run({{"cmd", "sim"}, {"key", "door_open"}, {"value", on}}); });
-    m_simColdAct = inst->addAction("Simulator: switch the instrument off and on",
+    m_simColdAct = inst->addAction("Practice run: switch the instrument off and on",
                                    this, [this] { run({{"cmd", "reconnect"}, {"sim_cold", true}}); });
     auto* hide = inst->addAction("Hide idle polling in the log");
     hide->setCheckable(true);
@@ -2207,6 +2221,10 @@ void MainWindow::buildMenus() {
     help->addAction("&Instructions", QKeySequence::HelpContents, this, [this] { showHelp("instructions", "Instructions"); });
     help->addAction("&Methods and references", this, [this] { showHelp("methods", "Methods and references"); });
     help->addSeparator();
+    m_practiceAct = help->addAction("&Practice run", this, [this](bool on) { setPractice(on); });
+    m_practiceAct->setCheckable(true);
+    m_practiceAct->setToolTip("The simulator in place of the instrument");
+    help->addSeparator();
     help->addAction("Report a problem…", this, &MainWindow::reportProblem);
     help->addSeparator();
     help->addAction("About LibreUVVis", this, [this] {
@@ -2228,7 +2246,12 @@ void MainWindow::buildMenus() {
 // ---------------------------------------------------------------- actions
 
 QJsonObject MainWindow::run(QJsonObject request, bool showError) {
-    const QJsonObject r = m_session.handle(request);
+    // Pressing Connect is the operator's consent; pressed from outside it needs --yes (or a port approved before)
+    if (request.contains("yes") && m_commands && !m_commands->consent()) request["yes"] = false;
+    QJsonObject r = m_session.handle(request);
+    if (m_commands && r["error"].toString().startsWith("a real instrument: pass yes=true"))   // said as the window's commands are given
+        r["error"] = m_commands->byHand() ? "Not connected, nothing sent: this dialog was filled in from outside. Press Connect at the window and choose the port there."
+                                          : "Not connected, nothing sent: this is a real instrument. Once the operator has agreed, give the same command with --yes.";
     if (!r["ok"].toBool() && showError) message(r["error"].toString(), true);
     else if (r["ok"].toBool()) message({});
     refresh();
@@ -2236,6 +2259,7 @@ QJsonObject MainWindow::run(QJsonObject request, bool showError) {
 }
 
 void MainWindow::message(const QString& text, bool error) {
+    if (error && !text.isEmpty()) ++m_errorCount;
     m_message->setText(text);
     m_message->setProperty("role", error ? "warn" : "muted");
     repolish(m_message);
@@ -2560,13 +2584,14 @@ void MainWindow::fillLampMenu(QMenu* menu) {
         auto add = [&](bool on) {
             const QString text = now.isEmpty() ? QStringLiteral("%1: switch %2").arg(name, on ? "on" : "off")
                                                : QStringLiteral("%1 is %2: switch %3").arg(name, now, on ? "on" : "off");
-            m.addAction(text, this, [this, key, name, on] {
+            QAction* a = m.addAction(text, this, [this, key, name, on] {
                 if (!on && QMessageBox::question(this, "Switch a lamp off",
                         "Switch the " + name.left(1).toLower() + name.mid(1) +
                             " off? Switched on again, it needs several minutes to stabilise.") != QMessageBox::Yes)
                     return;
                 run({{"cmd", "lamp"}, {"name", key}, {"on", on}});
             });
+            a->setProperty("command", QStringLiteral("instrument.lamps.%1-%2").arg(key, on ? "on" : "off"));   // whatever its state
         };
         if (now != "on") add(true);
         if (now != "off") add(false);
@@ -2589,13 +2614,17 @@ void MainWindow::connectDialog() {
     if (m_session.isConnected()) return;
     ConnectDialog d(&m_session, m_wf.get(), m_kind, this);
     if (d.exec() != QDialog::Accepted) return;
-    m_kind = d.instrument();
-    m_wf->settings().setValue("gui/last_instrument", m_kind);
-    m_wf->settings().setValue("gui/last_port", d.port());
-    QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", d.port()}, {"dry_run", d.dryRun()}, {"yes", true}};
+    const bool yes = !m_commands || m_commands->consent(&d);
+    QJsonObject r{{"cmd", "connect"}, {"instrument", d.instrument()}, {"port", d.port()}, {"dry_run", d.dryRun()}, {"yes", yes}};
     if (m_simCold && d.port().startsWith("sim")) r["sim_cold"] = true;
-    if (d.port().startsWith("sim") && m_kind == "lambda750") r["sim_module"] = simModule();
-    showChanged(run(r));
+    if (d.port().startsWith("sim") && d.instrument() == "lambda750") r["sim_module"] = simModule();
+    const QJsonObject answer = run(r);
+    if (yes || answer["ok"].toBool()) {                  // a port only named from outside is not offered to the next one at the window
+        m_kind = d.instrument();
+        m_wf->settings().setValue("gui/last_instrument", m_kind);
+        m_wf->settings().setValue("gui/last_port", d.port());
+    }
+    showChanged(answer);
 }
 
 QString MainWindow::simKind() const {
@@ -2783,7 +2812,47 @@ void MainWindow::fillInstSelect() {
     for (const QString& k : driverKinds()) m_instSelect->setItemText(m_instSelect->findData(k), chipName(m_wf->settings().nickname(k), k));
 }
 
-// The instrument menu: an instrument just ends the connection there is (Connect connects), the simulator
+// Names for the commands (WindowCommands) where the caption says too little; the others are named after their caption.
+void MainWindow::nameControls() {
+    const auto name = [](QObject* o, const char* n) { if (o) o->setProperty("command", n); };
+    name(m_plot, "main.plot"), name(m_samplesTable, "main.samples"), name(m_samplesToggle, "main.show-samples");
+    name(m_samplesRepeat, "main.samples-repeat"), name(m_samplesDelete, "main.samples-delete");
+    name(m_viewTabs, "main.view"), name(m_calTabs, "main.calibration-view"), name(m_splitBtn, "main.split-view");
+    name(m_timeSave, "main.export-absorbance-against-time"), name(m_ratioNm, "left.absorbance-at");
+    name(m_unitA, "main.y-axis-absorbance"), name(m_unitT, "main.y-axis-transmittance"), name(m_clearBtn, "panel.clear");
+    name(m_promptBlank, "main.blank-name"), name(m_promptGo, "main.continue"), name(m_promptSkip, "main.scan-without-a-blank");
+    name(m_calNm, "left.calibration-wavelength"), name(m_calPath, "left.calibration-path-length"), name(m_calUnit, "left.concentration-unit");
+    name(m_calBy, "left.calibration-measure-by"), name(m_calConc, "left.standard-concentration"), name(m_calPlan, "left.planned-concentrations");
+    name(m_calZero, "left.line-through-zero"), name(m_calStd, "left.standards"), name(m_calUnk, "left.unknowns");
+    name(m_calRemove, "left.remove-standard"), name(m_calNew, "left.new-calibration"), name(m_calLmax, "left.calibration-at-maximum");
+    name(m_everyN, "left.series-every"), name(m_everyUnit, "left.series-every-unit"), name(m_forN, "left.series-for");
+    name(m_forUnit, "left.series-for-unit"), name(m_whenAt, "left.series-delayed-start"), name(m_atTime, "left.series-start-at");
+    name(m_wavelengths, "left.series-wavelengths");
+    name(m_queue, "left.queue-list"), name(m_queueRemove, "left.queue-remove"), name(m_queueClear, "left.queue-clear");
+    name(m_start, "panel.start"), name(m_end, "panel.end"), name(m_step, "panel.step"), name(m_stepBox, "panel.step-choice");
+    name(m_slit, "panel.slit"), name(m_slitBox, "panel.slit-choice"), name(m_resp, "panel.averaging-time"), name(m_avgBox, "panel.averaging-time-choice");
+    name(m_speed, "panel.scan-speed"), name(m_swNm, "panel.single-wavelength-at"), name(m_swSeconds, "panel.single-wavelength-for");
+    name(m_sample, "panel.sample-name"), name(m_connectBtn, "top.connect"), name(m_simKind, "left.simulated-instrument");
+    name(findChild<QPushButton*>("userChip"), "top.user-menu"), name(m_operator, "top.user"), name(m_simDoor, "instrument.simulated-compartment-open"), name(m_simColdAct, "instrument.simulated-off-and-on");
+    name(m_sampleCell, "panel.sample-cell"), name(m_blankCell, "panel.blank-cell"), name(m_activity, "window.activity");
+    name(m_simSphere, "instrument.simulated-integrating-sphere");
+    static const char* modes[]{"measure", "series", "queue", "calibrate"};
+    for (int i = 0; i < 4; ++i) {
+        name(m_modeButtons.value(i), qPrintable(QStringLiteral("left.mode-") + modes[i]));
+        name(m_modeActions[i], qPrintable(QStringLiteral("measure.mode-") + modes[i]));
+    }
+}
+
+// Help > Practice run: the simulator in place of the instrument, connected at once and with the same steps shown.
+void MainWindow::setPractice(bool on) {
+    if (on != m_instSelect->simulator()) {
+        const QString to = on ? InstrumentMenu::simulatorKey() : m_instSelect->before();
+        if (onInstrumentChosen(to)) m_instSelect->select(to);
+    }
+    refresh();
+}
+
+// The instrument menu: an instrument just ends the connection there is (Connect connects), the practice run
 // (the instrument chosen in the left panel) starts at once. Refused while anything runs (refresh() disables the menu then).
 bool MainWindow::onInstrumentChosen(const QString& to) {
     if (m_session.isActive() || m_wf->series().running || m_wf->series().waitingToStart || m_wf->queueRunning()) return false;
@@ -2792,6 +2861,7 @@ bool MainWindow::onInstrumentChosen(const QString& to) {
     if (m_session.isConnected()) run({{"cmd", "disconnect"}});
     if (to == InstrumentMenu::simulatorKey()) {
         m_kind = simKind();
+        m_instSelect->setPracticeKind(m_kind);
         QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", "sim:" + m_kind}, {"yes", true}};
         if (m_kind == "lambda750") r["sim_module"] = simModule();
         if (m_simCold) r["sim_cold"] = true;
@@ -2944,7 +3014,7 @@ void MainWindow::pasteQueue() {
 // A low window (a 1280 x 800 Mac screen): the activity shows two lines instead of three, so the right panel fits.
 void MainWindow::resizeEvent(QResizeEvent* e) {
     QMainWindow::resizeEvent(e);
-    m_activity->setFixedHeight((height() < 760 ? 2 : 3) * m_activity->fontMetrics().lineSpacing() + 14);
+    m_activity->setFixedHeight((height() < 790 ? 2 : 3) * m_activity->fontMetrics().lineSpacing() + 14);
     if (m_scanHead) m_scanHead->setVisible(height() >= 700);   // the instrument is named at the top; room for the settings
 }
 
@@ -3020,9 +3090,9 @@ void MainWindow::refresh() {
     const bool simulated = connected && st["simulated"].toBool();
     // "simulated" is the red banner right next to the pill
     m_simBanner->setVisible(simulated);
-    m_simBanner->setText(st["dry_run"].toBool() ? "DRY RUN · SIMULATOR" : "SIMULATOR");
+    m_simBanner->setText(st["dry_run"].toBool() ? "DRY RUN · SIMULATED" : "PRACTICE RUN · SIMULATED");
     m_simBanner->setToolTip("Simulated spectra, not measurements. Files are marked SIMULATED.");
-    setWindowTitle(simulated ? "LibreUVVis — SIMULATOR (not the instrument)" : "LibreUVVis");
+    setWindowTitle(simulated ? "LibreUVVis — PRACTICE RUN (simulated instrument)" : "LibreUVVis");
     m_dot->setColor(connected ? th.green : busy ? th.accent : th.faint);   // the connection state
     refreshInit(st);
     m_pillName->setText(connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"));
@@ -3039,7 +3109,8 @@ void MainWindow::refresh() {
     const bool connecting = !connected && busy && st["job"].toString() == "connect";
     // the menu shows what is connected (also from the local API); a simulator that has gone is no instrument again
     const QString shown = connected ? (simulated ? InstrumentMenu::simulatorKey() : kind)
-                          : m_instSelect->simulator() && !busy && !m_switching ? InstrumentMenu::noneKey() : m_instSelect->key();
+                          : m_instSelect->simulator() && !busy && !m_switching ? m_instSelect->before() : m_instSelect->key();
+    if (connected && simulated) m_instSelect->setPracticeKind(kind);
     if (shown != m_instSelect->key()) m_instSelect->select(shown);
     m_simBox->setVisible(m_instSelect->simulator());
     if (m_simBox->isVisibleTo(this)) m_simKind->setCurrentIndex(std::max(0, m_simKind->findData(kind)));
@@ -3052,7 +3123,10 @@ void MainWindow::refresh() {
     m_simColdAct->setVisible(gbc && simulated);
     const bool files = m_instSelect->none(), instrument = !files && !m_instSelect->simulator();
     const bool idle = !busy && !m_disconnectWhenIdle && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning();
-    m_instSelect->setEnabled(idle);
+    m_instSelect->setEnabled(idle && !m_instSelect->simulator());
+    m_instSelect->setToolTip(m_instSelect->simulator() ? "Practice run: this instrument is simulated. Help > Practice run ends it." : "The instrument to connect to");
+    m_practiceAct->setChecked(m_instSelect->simulator());
+    m_practiceAct->setEnabled(idle);
     m_simKind->setEnabled(idle);
     m_simDoor->setEnabled(idle);
     m_simColdAct->setEnabled(idle && !m_wf->hasPrompt());
@@ -3398,14 +3472,14 @@ void MainWindow::refresh() {
             d->fitParams(&q, "speed");   // (with the step that goes with it)
             const double t = readsOneWavelength() ? NAN : d->estimateScanSeconds(q);   // no scan time for a reading
             const QString name = q.speed.left(1).toUpper() + q.speed.mid(1);   // "Fast", as on every instrument
-            m_speed->setItemText(k, name + (std::isfinite(t) ? " · about " + human(t) : QString()));
+            m_speed->setItemText(k, name + (std::isfinite(t) ? QString::fromUtf8(" · scan ≈ ") + human(t) : QString()));
         }
         static const char* avgNames[] = {"Fast", "Normal", "Slow"};
         for (int k = 0; k + 1 < m_avgBox->count(); ++k) {
             ScanParams q = base;
             q.integrationS = m_avgBox->itemData(k).toDouble();
             const double t = readsOneWavelength() ? NAN : d->estimateScanSeconds(q);
-            m_avgBox->setItemText(k, QString::fromLatin1(avgNames[k]) + (std::isfinite(t) ? " · about " + human(t) : QString()));
+            m_avgBox->setItemText(k, QString::fromLatin1(avgNames[k]) + (std::isfinite(t) ? QString::fromUtf8(" · scan ≈ ") + human(t) : QString()));
             m_avgBox->setItemData(k, QStringLiteral("%1 s per data point").arg(q.integrationS), Qt::ToolTipRole);
         }
     }
@@ -3521,19 +3595,22 @@ void MainWindow::refreshSeries(bool force) {
     auto at = [&now](const QDateTime& t) { return t.toString(t.date() == now.date() ? "HH:mm:ss" : "ddd HH:mm"); };
     if (s.waitingToStart) status = "Waiting: blank and sample first";
     if (s.running || s.waitingToStart) {
-        if (s.running) status = "Running";
+        if (s.running) status = "Series running";
         points = s.continuous || s.untilStop ? QString::number(s.points)
                                              : QStringLiteral("%1 of %2").arg(s.points).arg(s.schedule.total);
         if (s.missed) points += QStringLiteral(" · %1 missed").arg(s.missed);
         const double rate = m_wf->seriesRate();
         if (std::isfinite(rate))
-            points += rate >= 0.2 ? QStringLiteral(" · %1 per s").arg(rate, 0, 'f', rate >= 10 ? 0 : 1)
-                                  : QStringLiteral(" · %1 per min").arg(rate * 60, 0, 'f', 1);
+            points += rate >= 0.2 ? QStringLiteral(" · %1 points/s").arg(rate, 0, 'f', rate >= 10 ? 0 : 1)
+                                  : QStringLiteral(" · %1 points/min").arg(rate * 60, 0, 'f', 1);
         if (s.continuous) next = "as soon as the last is done";
         else if (s.next < s.schedule.total) {
             const QDateTime due = s.schedule.due(s.next);
             const qint64 in = std::max<qint64>(0, now.secsTo(due));
-            next = QStringLiteral("%1 (in %2:%3)").arg(at(due)).arg(in / 60).arg(in % 60, 2, 10, QChar('0'));
+            next = in < 1 ? QStringLiteral("now")
+                 : in < 60 ? QStringLiteral("%1 (in %2 s)").arg(at(due)).arg(in)
+                 : in < 3600 ? QStringLiteral("%1 (in %2 min %3 s)").arg(at(due)).arg(in / 60).arg(in % 60, 2, 10, QChar('0'))
+                             : QStringLiteral("%1 (in %2 h %3 min)").arg(at(due)).arg(in / 3600).arg(in / 60 % 60, 2, 10, QChar('0'));
         }
         ends = s.untilStop || s.continuous ? (s.untilStop ? QStringLiteral("when Stop is pressed")
                                                           : QStringLiteral("after %1 points").arg(s.schedule.total))
@@ -3544,7 +3621,7 @@ void MainWindow::refreshSeries(bool force) {
         status = m_loadedName;
         points = QStringLiteral("%1, opened from the file").arg(m_loadedPoints.size());
     } else if (s.ended.isValid()) {
-        status = "Finished";
+        status = "Series finished";
         points = QString::number(s.points) + (s.missed ? QStringLiteral(" · %1 missed").arg(s.missed) : QString());
         ends = at(s.ended);
         file = QFileInfo(s.file).fileName();
@@ -3865,6 +3942,7 @@ void MainWindow::showHelp(const QString& page, const QString& title) {
     m_help[page] = d;
     auto* l = new QVBoxLayout(d);
     auto* b = new QTextBrowser;
+    b->setAccessibleName("Page");
     b->setOpenExternalLinks(true);
     b->setHtml(QString::fromUtf8(f.readAll()));
     l->addWidget(b, 1);
@@ -4056,7 +4134,7 @@ void MainWindow::onActivity() {
                 if (done - m_tickFirstDone > 3) left = (el - m_tickFirstS) / (done - m_tickFirstDone) * (total - done);
                 else if (std::isfinite(m_tickEstimate)) left = std::max(0.0, m_tickEstimate - (std::isfinite(m_tickFirstS) ? el - m_tickFirstS : phaseS));
                 text = QStringLiteral("%1  %2  ·  %3 of %4 points").arg(what, s.isEmpty() ? QStringLiteral("starting") : where).arg(done).arg(total);
-                if (std::isfinite(left)) text += QStringLiteral("  ·  about %1 left").arg(mmss(int(left)));
+                if (std::isfinite(left)) text += QStringLiteral("  ·  scan ends in about %1").arg(mmss(int(left)));
             } else {   // all points in: the instrument goes back to the start wavelength, then the result is saved
                 text = QStringLiteral("%1  ·  %2  ·  %3").arg(what, phase.isEmpty() || phase == "scanning" ? QStringLiteral("finishing") : phase, mmss(phaseS));
             }
@@ -4555,6 +4633,7 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
     case QEvent::KeyPress:
     case QEvent::Wheel:
     case QEvent::MouseMove:
+        if (m_commands && m_commands->isOwn(e)) break;   // nobody is there
         if (m_warn && m_recorder && !m_warn->isVisible()) {   // the warning is answered with its button
             const QDateTime now = QDateTime::currentDateTime();
             if (m_lastInput.msecsTo(now) > 1000) {

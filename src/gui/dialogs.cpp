@@ -65,6 +65,9 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
     v->addWidget(bb);
     refresh();
+    m_port->setProperty("command", "connect.port");
+    m_instrument->setProperty("command", "connect.instrument");
+    bb->button(QDialogButtonBox::Ok)->setProperty("command", "connect.connect");
     const QString last = wf->settings().value("gui/last_port").toString();
     const int i = m_port->findData(last);
     if (i >= 0) m_port->setCurrentIndex(i);

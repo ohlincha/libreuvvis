@@ -10,12 +10,12 @@ instrument as a first test, and say so.
 
 ## Rules
 
-1. **Never connect to a real instrument without the operator's OK.** In the GUI, the operator is asked before the
-   first byte is sent; you can't bypass that. Headless (`serve`, or the CLI in-process), `connect` to a real port needs
+1. **Never connect to a real instrument without the operator's OK.** Pressing Connect at the window
+   is that OK. From outside, in the window's program, with `serve` or in-process, `connect` to a real port needs
    `yes=true`, which means "the operator has agreed": only pass it after asking them in so many words, and tell them
    what will be sent (`plan action=connect`).
 2. Try things with a **simulator** (`port=sim`) or a **dry run** (`dry_run=true`) first. Simulated spectra are marked
-   `SIMULATED` in every file (CSV comment, JCAMP `##$SIMULATED`, sidecar) and the GUI shows a red banner.
+   `SIMULATED` in every file (CSV comment, JCAMP `##$SIMULATED`, sidecar) and the GUI shows PRACTICE RUN.
 3. LibreUVVis sends only command forms the vendor software was seen to send; everything else is refused before it
    reaches the port (and logged). Don't try to work around this. Lamps are switched only on the operator's explicit request (`lamp`); never on your own.
 4. Before a scan on a real instrument, the operator should confirm the sample compartment is closed and the vendor
@@ -36,6 +36,24 @@ LibreUVVisCLI --remote spectrum --ordinate A       # the points; --points false 
 LibreUVVisCLI --remote save --path result.csv      # .csv or .jdx (JCAMP-DX)
 LibreUVVisCLI --remote stop
 ```
+
+**Every button, field, table and menu entry of the window has a command too**, a name with a dot:
+
+```
+LibreUVVisCLI --remote commands series             # the commands with "series" in the name: value, unit, limits, choices
+LibreUVVisCLI --remote window                      # mode shown, message, practice run, open question
+LibreUVVisCLI --remote practice on                 # Help > Practice run: the simulator
+LibreUVVisCLI --remote left.mode-series on         # what is a switch takes on or off; without an argument: its value
+LibreUVVisCLI --remote panel.sample-name caffeine
+LibreUVVisCLI --remote answer CHOICE               # a dialog that opened: the reply says "question" and its choices
+LibreUVVisCLI --remote picture FILE.png            # the window, or the dialog that is open
+```
+
+`top.connect` (then `connect.port`, `connect.connect`) follows the rule of `connect`: without `--yes` nothing is sent to a
+port that was not approved before; `--yes` on `connect.connect` means the operator has agreed.
+A dialog that was filled in from outside keeps a mark until it closes: a hand that presses Connect in it does not connect
+either. The question before the
+automatic sign-out is answered at the window only. `stop` works also while a question is open.
 
 `--server NAME` picks another socket name. Without a GUI, start a headless session: `LibreUVVisCLI serve`
 (traffic logs go to the program's data folder, `logs/<date>-<instrument>/events.jsonl`).

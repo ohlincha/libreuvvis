@@ -2,6 +2,19 @@
 
 Newest first.
 
+## 0.8.11 (26 December 2026)
+
+Everything the window can do can be done from the command line: every button, field, table and menu entry has a command
+(`LibreUVVisCLI --remote commands`), dialogs are answered with `answer`, and `picture` saves the window. A connection to an
+instrument needs the operator's consent (`--yes`) there as well; a dialog filled in from the command line cannot be used at
+the window to connect: Connect has to be pressed again there.
+
+The simulator is Help > Practice run. The instrument menu lists instruments only.
+
+Clearer texts: a series says "Series running", its rate in points/s and the time to the next point; the time left of a scan
+says that it is the scan's; the absorptivity of a calibration names its wavelength and path length. On a low screen the
+calibration panel no longer scrolls, and the ticks in tables are readable.
+
 ## 0.8.10 (25 December 2026)
 
 The start-up window shows the steps the GBC UV/VIS 920 and the Lambda 750 report, and closing it stops nothing else.

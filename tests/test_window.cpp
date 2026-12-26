@@ -3,8 +3,15 @@
 #include "gui/instrumentmenu.h"
 #include "gui/mainwindow.h"
 #include "gui/plotwidget.h"
+#include "gui/windowcommands.h"
+#include "core/api.h"
+#include "core/trafficlog.h"
 
+#include <QAction>
+#include <QDialog>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QThread>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
@@ -28,6 +35,10 @@ class TestWindow : public QObject {
         return w;
     }
     static InstrumentMenu* menu(MainWindow& w) { return static_cast<InstrumentMenu*>(w.findChild<QComboBox*>("instrumentMenu")); }
+    static QAction* practice(MainWindow& w) {
+        for (QAction* a : w.findChildren<QAction*>()) if (a->text() == "&Practice run") return a;
+        return nullptr;
+    }
     static QPushButton* connectButton(MainWindow& w) { return w.findChild<QPushButton*>("connectButton"); }
 
 private slots:
@@ -35,23 +46,29 @@ private slots:
         std::unique_ptr<MainWindow> w(window());
         QStringList keys;
         for (int i = 0; i < menu(*w)->count(); ++i) keys << menu(*w)->itemData(i).toString();
-        QCOMPARE(keys, (QStringList{"lambda750", "uv2101pc", "gbc920", "simulator"}));
+        QCOMPARE(keys, (QStringList{"lambda750", "uv2101pc", "gbc920"}));
         QVERIFY(menu(*w)->none());
         QVERIFY(menu(*w)->currentIndex() == -1 && menu(*w)->currentText().isEmpty());
         QCOMPARE(menu(*w)->placeholderText(), QString("No instrument"));
         QVERIFY(!connectButton(*w)->isVisible());
         QVERIFY(!w->session()->isConnected() && !w->session()->isActive());
     }
-    void anOldFilesOnlySetting() {   // "files" was an entry until 0.8.9
-        const QString ini = m_dir.filePath("old.ini");
+    void anOldFilesOnlySetting_data() {   // "files" was an entry until 0.8.9, "simulator" until 0.8.10
+        QTest::addColumn<QString>("old");
+        QTest::newRow("files") << "files";
+        QTest::newRow("simulator") << "simulator";
+    }
+    void anOldFilesOnlySetting() {
+        QFETCH(QString, old);
+        const QString ini = m_dir.filePath(old + ".ini");
         {
             QSettings s(ini, QSettings::IniFormat);
             s.setValue("users/sign_in", false);
-            s.setValue("gui/instrument_menu", "files");
+            s.setValue("gui/instrument_menu", old);
         }
         MainWindow w(QStringLiteral("libreuvvis-test-old-%1").arg(QCoreApplication::applicationPid()), ini, m_dir.filePath("data"));
         w.show();
-        QVERIFY(menu(w)->none() && menu(w)->following());   // and a detected instrument is still selected
+        QVERIFY(menu(w)->none() && menu(w)->following() && !menu(w)->simulator() && !w.session()->isActive());   // and a detected instrument is still selected
         menu(w)->choose("uv2101pc");
         QCOMPARE(QSettings(ini, QSettings::IniFormat).value("gui/instrument_menu").toString(), QString("uv2101pc"));
     }
@@ -84,6 +101,291 @@ private slots:
         QVERIFY(shows("501 points"));
         QVERIFY(!w->findChild<PlotWidget*>()->hidesRaw());
     }
+    // The commands come from a second thread, as from the command line; the window's thread runs its event loop meanwhile
+    // (a dialog that is opened stays open, and the next command answers it). A watchdog names what is open.
+    static QJsonObject ask(const QString& cmd, const QStringList& args = {}, const QJsonObject& more = {}) {
+        QJsonObject q = more, r;
+        q["cmd"] = cmd, q["args"] = QJsonArray::fromStringList(args), q["cwd"] = QDir::tempPath();
+        QString e;
+        if (!ApiClient(QStringLiteral("libreuvvis-test-window-%1").arg(QCoreApplication::applicationPid())).request(q, &r, &e, 10000)) r["error"] = e;
+        return r;
+    }
+    static bool outside(const std::function<QString()>& script) {   // empty: all as expected; else what was not
+        QEventLoop loop;
+        QString wrong;
+        std::unique_ptr<QThread> t(QThread::create([&] { wrong = script(); }));
+        connect(t.get(), &QThread::finished, &loop, &QEventLoop::quit);
+        QTimer dog;
+        connect(&dog, &QTimer::timeout, &loop, [] {
+            QWidget* m = QApplication::activeModalWidget();
+            qWarning() << "open too long:" << (m ? m->windowTitle() : QString());
+            if (m) m->close();
+        });
+        dog.start(25000);
+        QTimer after;                                       // a script that ended early leaves its dialog open: its loop is inside ours
+        connect(&after, &QTimer::timeout, &loop, [&t] {
+            if (t->isFinished()) for (QWidget* d : QApplication::topLevelWidgets()) if (qobject_cast<QDialog*>(d) && d->isVisible()) d->close();
+        });
+        after.start(200);
+        t->start();
+        loop.exec();
+        t->wait();
+        if (!wrong.isEmpty()) qWarning().noquote() << wrong;
+        return wrong.isEmpty();
+    }
+    static QString text(const QJsonObject& o) { return o["error"].toString() + ' ' + QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)).left(1500); }
+    void everyControlHasACommand() {
+        std::unique_ptr<MainWindow> w(window());
+        const QStringList left = w->commands()->uncovered();
+        if (qEnvironmentVariableIsSet("LIBREUVVIS_LIST")) qInfo().noquote() << w->commands()->names().join('\n');
+        QVERIFY2(left.isEmpty(), qPrintable(left.join('\n')));
+    }
+    void drivenFromOutside() {
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        const QString png = m_dir.filePath("p.png");
+        QVERIFY(outside([&]() -> QString {
+            QJsonObject r;
+            if (r = ask("window"); !r["ok"].toBool() || r["mode"] != "Measure") return text(r);
+            if (r = ask("left.no-such-thing"); r["ok"].toBool()) return text(r);
+            if (r = ask("practice", {"on"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("wait"); !r["ok"].toBool()) return text(r);
+            if (r = ask("window"); !r["practice_run"].toBool() || !r["connected"].toBool()) return text(r);
+            if (r = ask("left.mode-series", {"on"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("window"); r["mode"] != "Series") return text(r);
+            if (r = ask("left.mode-measure", {"on"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("panel.sample-name", {"holmium oxide"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("picture", {png}); !r["ok"].toBool()) return text(r);
+            if (r = ask("picture", {png}); r["ok"].toBool()) return "replaced " + text(r);
+            ask("sim", {}, {{"key", "time_scale"}, {"value", 1}});
+            if (r = ask("panel.new-blank"); !r["ok"].toBool()) return text(r);
+            if (r = ask("main.continue"); !r["ok"].toBool()) return text(r);   // the blank is in
+            if (const QJsonObject s = ask("window"); !s["busy"].toBool()) return "no blank " + text(r) + text(s);
+            if (r = ask("practice", {"off"}); r["ok"].toBool()) return "ended while it measures " + text(r);
+            if (r = ask("stop"); !r["ok"].toBool()) return text(r);
+            ask("wait");
+            return {};
+        }));
+        QVERIFY(QFile::exists(png));
+        QTRY_VERIFY(practice(*w)->isEnabled());
+        QVERIFY(outside([] { const QJsonObject r = ask("practice", {"off"}); return r["ok"].toBool() ? QString() : text(r); }));
+        QVERIFY(!w->session()->isConnected() && !menu(*w)->simulator());
+    }
+    // A real port (one that does not exist here): nothing is opened from outside without the operator's consent, by no way
+    void aRealInstrumentNeedsConsent() {
+        std::unique_ptr<MainWindow> w(window());
+        const QString port = "no-such-port-0";
+        int approved = -1;
+        const auto approvals = [&] { QMetaObject::invokeMethod(w.get(), [&] { approved = w->session()->approvedPorts().size(); }, Qt::BlockingQueuedConnection); return approved; };
+        QVERIFY(outside([&]() -> QString {
+            QJsonObject r;
+            const QJsonObject c{{"instrument", "uv2101pc"}, {"port", port}};
+            if (r = ask("connect", {}, c); r["ok"].toBool() || approvals()) return "connect " + text(r);
+            if (r = ask("reconnect"); r["ok"].toBool() || approvals()) return "reconnect " + text(r);
+            if (r = ask("instrument.reconnect"); r["ok"].toBool() || approvals()) return "menu " + text(r);
+            if (r = ask("top.instrument", {"UV-2101PC"}); !r["ok"].toBool()) return text(r);
+            // Connect by its button, in one go or step by step
+            if (r = ask("top.connect"); !r.contains("question")) return text(r);
+            if (r = ask("connect.port", {port}); !r["ok"].toBool()) return text(r);
+            if (r = ask("connect.connect"); r["ok"].toBool() || approvals()) return "button " + text(r);
+            if (!r["error"].toString().contains("yes")) return "no reason " + text(r);
+            // --yes for the button does not last until the next command
+            if (r = ask("top.connect", {"--yes"}); !r.contains("question")) return text(r);
+            if (r = ask("connect.port", {port}); !r["ok"].toBool()) return text(r);
+            if (r = ask("connect.connect"); r["ok"].toBool() || approvals()) return "old yes " + text(r);
+            // the dialog opened by a hand at the window, its button pressed from outside
+            QMetaObject::invokeMethod(w.get(), [&] { QTest::mouseClick(connectButton(*w), Qt::LeftButton); }, Qt::QueuedConnection);
+            for (int i = 0; i < 40 && !ask("window").contains("question"); ++i) QThread::msleep(50);
+            if (r = ask("connect.port", {port}); !r["ok"].toBool()) return "by hand " + text(r);
+            r = ask("connect.connect");
+            QThread::msleep(200);
+            if (approvals()) return "dialog opened by hand " + text(r);
+            // opened from outside, finished by a hand: what it holds came from outside
+            if (r = ask("top.connect"); !r.contains("question")) return text(r);
+            if (r = ask("connect.port", {port}); !r["ok"].toBool()) return text(r);
+            QMetaObject::invokeMethod(w.get(), [&] {
+                for (QPushButton* b : QApplication::activeModalWidget()->findChildren<QPushButton*>())
+                    if (b->property("command") == "connect.connect") return QTest::mouseClick(b, Qt::LeftButton);
+            }, Qt::QueuedConnection);
+            for (int i = 0; i < 40 && (r = ask("window")).contains("question"); ++i) QThread::msleep(50);
+            if (r.contains("question") || approvals()) return "finished by hand " + text(r);
+            if (!r["message"].toString().contains("filled in from outside")) return "no reason by hand " + text(r);
+            // an answer that came with a command, a hand at the window in between; a yes with a command that only looks
+            r = ask("top.connect", {"--answer", "Connect"});
+            if (approvals()) return "answer " + text(r);
+            if (ask("window").contains("question")) ask("answer", {"close"});
+            ask("window", {"--yes"});
+            if (r = ask("top.connect"); !r.contains("question")) return text(r);
+            if (r = ask("connect.port", {port}); !r["ok"].toBool()) return text(r);
+            ask("window", {"--yes"});
+            if (r = ask("answer", {"Connect"}); r["ok"].toBool() || approvals()) return "yes with window " + text(r);
+            // --yes with a field is over when the field is set: a hand on Connect afterwards does not open what was named from outside
+            if (r = ask("top.connect"); !r.contains("question")) return text(r);
+            if (r = ask("connect.port", {port, "--yes"}); !r["ok"].toBool()) return text(r);
+            QMetaObject::invokeMethod(w.get(), [&] {
+                for (QPushButton* b : QApplication::activeModalWidget()->findChildren<QPushButton*>())
+                    if (b->property("command") == "connect.connect") return QTest::mouseClick(b, Qt::LeftButton);
+            }, Qt::QueuedConnection);
+            for (int i = 0; i < 40 && (r = ask("window")).contains("question"); ++i) QThread::msleep(50);
+            if (r.contains("question") || approvals()) return "yes with the port field " + text(r);
+            // and a refused port is not offered to the next one at the window
+            if (r = ask("top.connect"); !r.contains("question")) return text(r);
+            if (r = ask("connect.port"); r["value"].toString().contains(port)) return "offered again " + text(r);
+            ask("answer", {"close"});
+            // the lamps and the initialisation ask for no port of their own
+            for (const char* c : {"top.lamps", "instrument.reconnect"}) {
+                r = ask(c);
+                if (approvals()) return c + text(r);
+                if (ask("window").contains("question")) ask("answer", {"close"});
+            }
+            if (r = ask("initialise"); r["ok"].toBool() || approvals()) return "initialise " + text(r);
+            // with the operator's consent it gets as far as the port, which is not there
+            if (r = ask("top.connect"); !r.contains("question")) return text(r);
+            if (r = ask("connect.port", {port}); !r["ok"].toBool()) return text(r);
+            r = ask("connect.connect", {"--yes"});
+            if (approvals() != 1) return "with consent " + text(r);
+            ask("wait");
+            for (int i = 0; i < 20; ++i) {   // "Connection failed"
+                r = ask("window");
+                if (!r.contains("question")) { QThread::msleep(50); continue; }
+                ask("answer", {"OK"});
+                break;
+            }
+            return {};
+        }));
+        QVERIFY(!w->session()->isConnected());
+    }
+    // The sign-in page and the question before the automatic sign-out
+    void signInFromOutside() {
+        const QString ini = m_dir.filePath("signin.ini");
+        {
+            QSettings s(ini, QSettings::IniFormat);
+            s.setValue("users/sign_in", true);
+        }
+        qputenv("LIBREUVVIS_AUTO_SIGNOUT_S", "72");
+        const auto tidy = qScopeGuard([] { qunsetenv("LIBREUVVIS_AUTO_SIGNOUT_S"); });
+        MainWindow w(QStringLiteral("libreuvvis-test-window-%1").arg(QCoreApplication::applicationPid()), ini, m_dir.filePath("signin"));
+        w.show();
+        QVERIFY(outside([&]() -> QString {
+            QJsonObject r;
+            if (r = ask("window"); r["mode"] != "Sign in") return text(r);
+            if (r = ask("top.connect"); r.contains("question") || r["ok"].toBool()) return "connect before the sign-in " + text(r);
+            if (r = ask("signin.new-user"); !r.contains("question")) return text(r);
+            if (r = ask("new-user.name", {"Test User"}); !r["ok"].toBool()) return text(r);
+            QStringList left;
+            QMetaObject::invokeMethod(&w, [&] { left = w.commands()->uncovered(); }, Qt::BlockingQueuedConnection);
+            if (!left.isEmpty()) return left.join('\n');
+            if (r = ask("answer", {"Create"}); !r["ok"].toBool() || r["signed_in"] != "Test User") return text(r);
+            // the usage log and the session log in it, both with clear names
+            if (r = ask("file.usage-log"); !r.contains("question")) return text(r);
+            QMetaObject::invokeMethod(&w, [&] { left = w.commands()->uncovered(); }, Qt::BlockingQueuedConnection);
+            if (!left.isEmpty()) return left.join('\n');
+            if (r = ask("answer", {"close"}); r.contains("question")) return text(r);
+            for (int i = 0; i < 400 && !(r = ask("window")).contains("question"); ++i) QThread::msleep(50);
+            if (!r.contains("question")) return "no question before the sign-out " + text(r);
+            QMetaObject::invokeMethod(&w, [&] { left = w.commands()->uncovered(); }, Qt::BlockingQueuedConnection);
+            if (!left.isEmpty()) return left.join('\n');
+            for (const QString& a : {QString("close"), QString("Stay signed in"), QString("OK")})
+                if (r = ask("answer", {a}); r["ok"].toBool()) return "answered " + text(r);
+            for (const QJsonValue& c : ask("window")["question"].toObject()["choices"].toArray())
+                if (c != "close") if (r = ask(c.toString()); r["ok"].toBool()) return "pressed " + text(r);
+            if (r = ask("practice", {"on"}); r["ok"].toBool()) return "practice " + text(r);
+            if (r = ask("window"); !r.contains("question")) return "gone " + text(r);
+            return {};
+        }));
+    }
+    // The question whether to initialise, and the window that shows it: opened, answered and finished from outside
+    void initialisesFromOutside_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("uv2101pc") << "uv2101pc";
+        QTest::newRow("gbc920") << "gbc920";
+    }
+    void initialisesFromOutside() {
+        QFETCH(QString, kind);
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        QVERIFY(outside([&]() -> QString {
+            QJsonObject r;
+            QStringList left;
+            const auto names = [&] { QMetaObject::invokeMethod(w.get(), [&] { left = w->commands()->uncovered(); }, Qt::BlockingQueuedConnection); return left.isEmpty(); };
+            if (r = ask("top.instrument", {kind == "gbc920" ? "GBC UV/VIS 920" : "UV-2101PC"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("top.connect"); !r.contains("question")) return text(r);
+            if (!names()) return left.join('\n');
+            if (r = ask("connect.port", {"no-such-port-1"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("answer", {"close"}); r.contains("question")) return text(r);
+            if (r = ask("connect", {}, {{"instrument", kind}, {"port", "sim"}, {"sim_cold", true}}); !r["ok"].toBool()) return text(r);
+            for (int i = 0; i < 100 && !(r = ask("window")).contains("question"); ++i) QThread::msleep(50);
+            if (!r["question"].toObject()["title"].toString().contains("not initialised")) return "no question " + text(r);
+            if (!names()) return left.join('\n');
+            if (r = ask("answer", {"Initialise"}); r["error"].toString().contains("real instrument")) return text(r);
+            bool seen = false;
+            for (int i = 0; i < 200; ++i) {
+                r = ask("window");
+                if (r.contains("question")) { seen = true; if (!names()) return left.join('\n'); }
+                if (seen && r["connected"].toBool() && !r["busy"].toBool()) break;
+                QThread::msleep(50);
+            }
+            if (!seen || !r["connected"].toBool()) return "not initialised " + text(r);
+            for (int i = 0; i < 3 && ask("window").contains("question"); ++i) ask("answer", {"close"});
+            if (r = ask("window"); r.contains("question")) return "stays open " + text(r);
+            return {};
+        }));
+        QVERIFY(w->session()->isConnected() && w->session()->isSimulated());
+    }
+    // Every entry and button that opens something ("…"), in each mode, and what the program shows by itself
+    void everyDialogHasClearCommands() {
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        QStringList titles, wrong;
+        QVERIFY(outside([&]() -> QString {
+            QJsonObject r;
+            if (r = ask("practice", {"on"}); !r["ok"].toBool()) return text(r);
+            ask("wait");
+            QSet<QString> done;
+            for (const char* mode : {"measure", "series", "queue", "calibrate"}) {
+                if (r = ask(QString("left.mode-") + mode, {"on"}); !r["ok"].toBool()) return text(r);
+                QStringList open{"top.lamps", "help.about-libreuvvis", "help.instructions", "help.methods-and-references"};
+                for (const QJsonValue& v : ask("commands")["commands"].toArray()) {
+                    const QJsonObject c = v.toObject();
+                    if (c["kind"] == "press" && (c["text"].toString() + c["label"].toString()).contains(QString::fromUtf8("…"))) open << c["command"].toString();
+                }
+                for (const QString& c : open) {
+                    if (done.contains(c)) continue;
+                    r = ask(c);
+                    QStringList left;
+                    if (!r.contains("question")) {
+                        if (r["ok"].toBool()) done << c;
+                        else if (c.startsWith("help.")) wrong << c + ": " + r["error"].toString();
+                        QMetaObject::invokeMethod(w.get(), [&] {   // (Help stays beside the window)
+                            left = w->commands()->uncovered();
+                            for (QDialog* d : w->findChildren<QDialog*>()) if (d->isVisible()) titles << d->windowTitle(), d->close();
+                        }, Qt::BlockingQueuedConnection);
+                        for (const QString& l : left) if (!wrong.contains(l)) wrong << l;
+                        continue;
+                    }
+                    done << c;
+                    const QString title = r["question"].toObject()["title"].toString();
+                    titles << title;
+                    if (title.isEmpty()) wrong << c + ": no title";
+                    QMetaObject::invokeMethod(w.get(), [&] {
+                        left = w->commands()->uncovered();
+                        if (qEnvironmentVariableIsSet("LIBREUVVIS_LIST")) {
+                            QStringList l;
+                            for (const QString& n : w->commands()->names()) if (r["question"].toObject()["choices"].toArray().contains(n)) l << n;
+                            qInfo().noquote() << c << "->" << title << l.join(' ');
+                        }
+                    }, Qt::BlockingQueuedConnection);
+                    for (const QString& l : left) if (!wrong.contains(l)) wrong << l;
+                    for (int i = 0; i < 4 && ask("window").contains("question"); ++i) ask("answer", {"close"});
+                    if (ask("window").contains("question")) return "stays open: " + title;
+                }
+            }
+            return {};
+        }));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join('\n')));
+        for (const char* must : {"Advanced settings", "Settings", "Report a problem", "Save the method", "Instructions"})
+            QVERIFY2(titles.contains(must), qPrintable(QString(must) + " not opened; opened: " + titles.join(", ")));
+    }
     void anInstrumentNeedsConnect() {
         std::unique_ptr<MainWindow> w(window());
         for (const char* k : {"lambda750", "uv2101pc"}) {
@@ -97,23 +399,26 @@ private slots:
     void theSimulatorMeasures() {
         std::unique_ptr<MainWindow> w(window());
         w->session()->setSimTimeScale(0.02);
-        menu(*w)->choose(InstrumentMenu::simulatorKey());
+        w->setPractice(true);
         QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
-        QTRY_VERIFY(menu(*w)->isEnabled());
-        QVERIFY(menu(*w)->simulator());
+        QTRY_VERIFY(practice(*w)->isEnabled());
+        QVERIFY(menu(*w)->simulator() && practice(*w)->isChecked());
+        QVERIFY(!menu(*w)->isEnabled());   // it names the simulated instrument
+        QCOMPARE(menu(*w)->currentData().toString(), w->session()->kind());
         QVERIFY(!connectButton(*w)->isVisible());
         w->session()->handle({{"cmd", "blank"}, {"name", "water"}});
         QVERIFY(w->session()->isActive());
-        menu(*w)->choose("uv2101pc");   // refused while it measures
+        w->setPractice(false);   // refused while it measures
         QVERIFY(menu(*w)->simulator());
-        QTRY_VERIFY(!menu(*w)->isEnabled());
+        QTRY_VERIFY(!practice(*w)->isEnabled());
         w->session()->waitIdle(60000);
         w->session()->handle({{"cmd", "measure"}});
         w->session()->waitIdle(60000);
         QVERIFY(w->session()->handle({{"cmd", "spectrum"}})["ok"].toBool());
-        QTRY_VERIFY(menu(*w)->isEnabled());
+        QTRY_VERIFY(practice(*w)->isEnabled());
+        w->setPractice(false);
+        QVERIFY(!w->session()->isConnected() && !menu(*w)->simulator() && menu(*w)->isEnabled());
         menu(*w)->choose("uv2101pc");
-        QVERIFY(!w->session()->isConnected());
         QCOMPARE(menu(*w)->key(), QString("uv2101pc"));
     }
     void closingTheStartWindowStopsNothingElse_data() {
@@ -163,7 +468,7 @@ private slots:
     }
     void disconnectDuringAMeasurement() {
         std::unique_ptr<MainWindow> w(window());
-        menu(*w)->choose(InstrumentMenu::simulatorKey());
+        w->setPractice(true);
         QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
         w->session()->handle({{"cmd", "blank"}, {"name", "water"}});
         QVERIFY(w->session()->isActive());
@@ -176,7 +481,7 @@ private slots:
     }
     void disconnectDuringAQueue() {   // it goes no further and does not connect again
         std::unique_ptr<MainWindow> w(window());
-        menu(*w)->choose(InstrumentMenu::simulatorKey());
+        w->setPractice(true);
         QVERIFY(menu(*w)->simulator());   // at once, not only when connected
         QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
         QVERIFY(menu(*w)->simulator());
@@ -241,8 +546,8 @@ private:
         return nullptr;
     }
     bool simulate(MainWindow& w, const QString& kind) {   // as the user does: the simulator, then which one
-        if (!menu(w)->simulator()) menu(w)->choose(InstrumentMenu::simulatorKey());
-        if (!QTest::qWaitFor([&] { return w.session()->isConnected() && !w.session()->isActive() && menu(w)->isEnabled(); }, 30000)) return false;
+        if (!menu(w)->simulator()) w.setPractice(true);
+        if (!QTest::qWaitFor([&] { return w.session()->isConnected() && !w.session()->isActive() && practice(w)->isEnabled(); }, 30000)) return false;
         auto* k = w.findChild<QComboBox*>("simKind");
         if (!k->isVisible()) return false;
         if (w.session()->kind() != kind) pick(k, kind);
@@ -272,7 +577,7 @@ private slots:
         QCOMPARE(w->session()->params().stepNm, 0.052);
         QTRY_COMPARE(boxWith(*w, "0.052")->currentData().toDouble(), 0.052);
         QVERIFY(!boxWith(*w, "0.08"));   // the steps of this speed only
-        QTRY_VERIFY(boxWith(*w, "15.6 nm/min")->currentText().contains("about"));
+        QTRY_VERIFY(boxWith(*w, "15.6 nm/min")->currentText().contains(QString::fromUtf8("scan ≈")));
         pick(boxWith(*w, "48 nm/min"), "48 nm/min");
         pick(boxWith(*w, "0.08"), "0.08");
         QCOMPARE(w->session()->params().speed, QString("48 nm/min"));

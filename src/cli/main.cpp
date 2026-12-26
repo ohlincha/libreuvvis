@@ -93,6 +93,8 @@ plan, sim, ...; "help" lists them) run
   in this process:  LibreUVVisCLI scan --instrument uv2101pc --port sim --start 800 --end 400 --out a.csv
                     (--instrument/--port connect first; jobs are waited for; --out saves the spectrum;
                      a real port needs --yes: only once the operator has agreed; --dry-run shows what would be sent)
+  the window:       LibreUVVisCLI --remote commands [TEXT]      every button, field and menu entry has a command
+                    LibreUVVisCLI --remote panel.measure        (also: window, answer CHOICE, picture FILE.png, practice on)
   in the program:   LibreUVVisCLI --remote scan --start 800 --end 400      (jobs wait unless --no-wait)
   several at once:  LibreUVVisCLI batch FILE|-     (a JSON array of {"cmd": ...} objects)
 Options: --pretty (indented JSON), --server NAME (default )" "libreuvvis-<user>" R"()
@@ -606,6 +608,18 @@ int main(int argc, char** argv) {
     if (a.isEmpty() || a[0] == "--help" || a[0] == "-h") {
         fputs(kUsage, stdout);
         return a.isEmpty() ? 2 : 0;
+    }
+    if (remote) {   // the window's own commands: the words as they are
+        static const QStringList window{"commands", "window", "answer", "picture", "practice"};
+        const QString name = a[0].toLower();
+        if (window.contains(name) || name.contains('.')) {
+            QJsonObject r;
+            QString e;
+            const QJsonObject req{{"cmd", name}, {"args", QJsonArray::fromStringList(a.mid(1))}, {"cwd", QDir::currentPath()}, {"wait", true}};
+            if (!ApiClient(server).request(req, &r, &e, 600000)) return fail(e + " (is LibreUVVis running?)", 2);
+            print(r);
+            return r["ok"].toBool() ? 0 : 1;
+        }
     }
     if (a[0] == "--version" || a[0] == "version") {
         print({{"ok", true}, {"version", LIBREUVVIS_VERSION}, {"author", "C. André Ohlin, Umeå University"}});
