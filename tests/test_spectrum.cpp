@@ -137,6 +137,8 @@ private slots:
         const struct { const char* xu; const char* yu; const char* xy; } files[] = {
             {"NANOMETERS", "TRANSMITTANCE", "400, 0.9\n500, 0.1"}, {"NANOMETERS", "TRANSMITTANCE", "400, 90\n500, 10"},
             {"NANOMETERS", "PERCENT TRANSMITTANCE", "400, 90\n500, 10"}, {"NANOMETERS", "%T", "400, 90\n500, 10"},
+            {"NANOMETERS", "% TRANSMITTANCE", "400, 90\n500, 10"}, {"NANOMETERS", "% T", "400, 0.9\n500, 10"},
+            {"NANOMETERS", "TRANSMITTANCE (%)", "400, 0.9\n500, 10"}, {"NANOMETERS", "Transmittance", "400, 1.4\n500, 0.1"},
             {"MICROMETERS", "TRANSMITTANCE", "0.4, 0.9\n0.5, 0.1"}};
         for (const auto& k : files) {
             const Spectrum s = open("a.jdx", jdx(k.xu, k.yu, k.xy));
@@ -144,6 +146,17 @@ private slots:
             QVERIFY2(s.convertedTo(kAbs, &a), k.yu);
             QVERIFY2(std::abs(valueAt(a, 500) - 1.0) < 1e-9, k.yu);
         }
+        // a dark sample in percent under the name of the fraction: 8 %T is A 1.097, not below 0
+        Spectrum dark;
+        QVERIFY(open("d.jdx", jdx("NANOMETERS", "TRANSMITTANCE", "400, 1\n500, 8")).convertedTo(kAbs, &dark));
+        QVERIFY(std::abs(valueAt(dark, 500) - 1.0969) < 1e-4);
+        // one noisy point above 1.5 among many does not make a fraction a percentage
+        QByteArray many;
+        for (int i = 0; i < 300; ++i) many += QByteArray::number(300 + i) + (i == 0 ? ", 3\n" : ", 0.5\n");
+        QVERIFY(std::abs(valueAt(open("n.jdx", jdx("NANOMETERS", "TRANSMITTANCE", many)), 500) - 50) < 1e-9);
+        // nowhere above 1.5 %: fraction or percent cannot be told, so the standard's fraction is taken and the file says so
+        QVERIFY(open("u.jdx", jdx("NANOMETERS", "TRANSMITTANCE", "400, 0.9\n500, 0.1")).meta["unit_note"].toString().contains("fraction"));
+        QVERIFY(!open("p.jdx", jdx("NANOMETERS", "TRANSMITTANCE", "400, 1\n500, 8")).meta.contains("unit_note"));
         QCOMPARE(open("r.csv", "nm,Reflectance %\n400,50\n500,60\n").ordinate, QStringLiteral("%R"));   // was taken as A
     }
     void measuredPointBesideGap() {   // a measured point is read although its neighbour has no value (no light)

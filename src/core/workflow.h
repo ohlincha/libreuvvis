@@ -76,8 +76,8 @@ LineFit fitLine(const QVector<double>& c, const QVector<double>& a, bool through
 // s = syx / b * sqrt(1/m + 1/n + (y0 - mean y)^2 / (b^2 sxx)); through zero: sqrt(1/m + y0^2 / (b^2 sum x^2)).
 double concentrationSd(const LineFit& f, double y0, int m);
 // The same with the unknown's own scatter: ownSd is the standard deviation of the m replicates (NaN: not known).
-// Where they scatter significantly more than the standards do about the line (F test, 5 %), their own scatter takes
-// the place of s(y/x) in the 1/m term; otherwise it is concentrationSd(). dof: of the result (Welch-Satterthwaite).
+// In the 1/m term s(y/x) is replaced by ownSd (dof: Welch-Satterthwaite) or by the pooled scatter of standards and
+// replicates (dof: of both), whichever gives the wider 95 % range.
 struct ConcError {
     double se = NAN, dof = NAN;
     double ci95() const;   // half-width of the 95 % confidence interval, t * se
@@ -86,8 +86,6 @@ ConcError concentrationError(const LineFit& f, double y0, int m, double ownSd);
 // For one sample whose A is the mean of n readings with this SD: s(y/x) or SD/sqrt(n), the larger, in the 1/m term.
 ConcError concentrationErrorOfMean(const LineFit& f, double y0, double sd, int n);
 double studentT95(double dof);                              // two-sided 95 %; NaN below 1
-double fTestP(double ratio, double dof1, double dof2);      // P(F > ratio)
-constexpr double kOwnScatterP = 0.05;
 // Above this A too little light is left for a sure value: 1 % of it reaches the detector (Help > Methods).
 constexpr double kMaxSureA = 2.0;
 // "" or one sentence: why a concentration read from the line at this A is uncertain, and what to do.

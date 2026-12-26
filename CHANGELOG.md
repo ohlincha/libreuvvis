@@ -8,11 +8,13 @@ The calculated numbers were checked against calculated data of known truth. The 
 concentrations, absorptivities, absorbances and λmax were right. Corrected:
 
 - The ± of a concentration left out the scatter of the sample's own readings. It was too small, up to several times,
-  for replicates or readings that scatter more than the standards do (turbid samples).
+  for replicates or readings that scatter more than the standards do (turbid samples). In calculated examples with up to 6
+  standards and 2 to 5 replicates, 91 to 98 % of the 95 % ranges now hold the true value.
 - "Absorbance at" and its ratio showed %T (and energy) as absorbance for a file in %T (or an energy scan).
 - An energy scan (E1, E2) could enter a calibration as if it were absorbance.
 - JCAMP-DX files in percent transmittance or in micrometres, and CSV files with a reflectance column, were read in the
-  wrong unit.
+  wrong unit. This includes JCAMP-DX files with "% TRANSMITTANCE", and dark samples (below 10 %T) in percent. A file that does
+  not say percent and never exceeds 1.5 is read as a fraction, as the standard has it, and the line under the plot says so.
 - From the command line, a path length with a decimal comma was taken as 1 cm, and a concentration that is no number as 0.
 - A measured point beside a gap in a spectrum had no value.
 

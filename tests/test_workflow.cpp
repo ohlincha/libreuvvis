@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <random>
 #include <QtTest>
 
 using namespace uvvis;
@@ -100,16 +101,40 @@ private slots:
         QVERIFY(std::abs(concentrationSd(f, 13.5, 1) - 0.24) < 0.005);
         QVERIFY(concentrationSd(f, 13.5, 3) < concentrationSd(f, 13.5, 1));   // replicates narrow it
         QVERIFY(std::isnan(fitLine({1, 2}, {2, 4}, false).syx));             // no degrees of freedom
-        // tabulated quantiles: t (95 %, two-sided) and F (5 %, one-sided)
+        // tabulated quantiles: t (95 %, two-sided)
         for (const auto& [dof, t] : {std::pair{1.0, 12.706}, {2.0, 4.303}, {3.0, 3.182}, {5.0, 2.571}, {10.0, 2.228}, {30.0, 2.042}, {120.0, 1.980}})
             QVERIFY(std::abs(studentT95(dof) - t) < 0.001);
-        QVERIFY(std::abs(fTestP(4.26, 2, 9) - 0.05) < 2e-4);
-        QVERIFY(std::abs(fTestP(5.41, 3, 5) - 0.05) < 2e-4);
         QVERIFY(std::isnan(studentT95(0)));
-        // three replicates that agree as the standards do: as before; their 95 % range is t(5) wide
-        const ConcError same = concentrationError(f, 13.5, 3, 0.3);
-        QCOMPARE(same.se, concentrationSd(f, 13.5, 3));
-        QVERIFY(std::abs(same.ci95() - 2.571 * same.se) < 1e-3 * same.se);
+        // three replicates that scatter as the standards do: the same ±; t between that of 7 and of 3 degrees of freedom
+        const ConcError same = concentrationError(f, 13.5, 3, f.syx);
+        QVERIFY(std::abs(same.se - concentrationSd(f, 13.5, 3)) < 1e-9 * same.se);
+        QVERIFY(same.ci95() > 2.364 * same.se && same.ci95() < 3.182 * same.se);
+        {   // few standards, few replicates: a larger scatter of the sample is never left out
+            const LineFit few = fitLine({0, 5, 10}, {0.0, 0.5 + 0.00122474, 1.0}, false);   // s(y/x) = 0.001
+            QVERIFY(std::abs(few.syx - 0.001) < 1e-6);
+            for (double sd : {0.004, 0.0126, 0.0128})
+                for (int m : {2, 3})
+                    QVERIFY(concentrationError(few, 0.5, m, sd).se > 0.99 * sd / std::sqrt(double(m)) / few.slope);
+            // the 95 % range holds the true value in at least 90 of 100 calculated calibrations, however much the sample scatters
+            std::mt19937 rng(5);
+            std::normal_distribution<double> noise(0, 0.002);
+            for (int n : {3, 4, 6})
+                for (int m : {2, 3, 5})
+                    for (double times : {1.0, 3.0, 10.0}) {
+                        const int runs = 3000;
+                        int held = 0;
+                        for (int r = 0; r < runs; ++r) {
+                            QVector<double> x, y;
+                            for (int i = 0; i < n; ++i) x << 10.0 * i / (n - 1), y << 0.1 * x.last() + noise(rng);
+                            double sum = 0, squares = 0;
+                            for (int i = 0; i < m; ++i) { const double v = times * noise(rng); sum += v, squares += v * v; }
+                            const LineFit line = fitLine(x, y, false);
+                            const double y0 = 0.5 + sum / m, sd = std::sqrt((squares - sum * sum / m) / (m - 1));
+                            held += std::abs((y0 - line.intercept) / line.slope - 5) <= concentrationError(line, y0, m, sd).ci95();
+                        }
+                        QVERIFY2(held >= 0.9 * runs, qPrintable(QString("%1 standards, %2 replicates, scatter x%3: %4 of %5").arg(n).arg(m).arg(times).arg(held).arg(runs)));
+                    }
+        }
         // replicates that scatter ten times as much (SD 4.3): their own scatter counts
         const ConcError own = concentrationError(f, 13.5, 3, 4.3);
         QVERIFY(own.se > 4.3 / std::sqrt(3.0) / f.slope && own.se < 1.02 * 4.3 / std::sqrt(3.0) / f.slope);

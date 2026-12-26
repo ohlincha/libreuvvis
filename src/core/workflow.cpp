@@ -208,11 +208,6 @@ ConcError withReadingVariance(const LineFit& f, double y0, double readVar, doubl
 }
 }   // namespace
 
-double fTestP(double ratio, double dof1, double dof2) {
-    if (!(dof1 > 0) || !(dof2 > 0) || !(ratio >= 0)) return NAN;
-    return betaI(dof2 / 2, dof1 / 2, dof2 / (dof2 + dof1 * ratio));
-}
-
 double studentT95(double dof) {
     if (!(dof >= 1)) return NAN;
     double lo = 1.9, hi = 13;
@@ -229,9 +224,15 @@ ConcError concentrationError(const LineFit& f, double y0, int m, double ownSd) {
     const double se = concentrationSd(f, y0, m);
     if (!std::isfinite(se)) return {};
     const int dof = f.n - (f.throughZero ? 1 : 2);
-    if (m < 2 || !std::isfinite(ownSd) || ownSd <= f.syx || fTestP(ownSd * ownSd / (f.syx * f.syx), m - 1, dof) > kOwnScatterP)
-        return {se, double(dof)};
-    return withReadingVariance(f, y0, ownSd * ownSd / m, m - 1);
+    if (m < 2 || !std::isfinite(ownSd)) return {se, double(dof)};
+    // the replicates' own scatter, and one scatter for them and the standards: the wider 95 % range. No test chooses
+    // between them: with a few standards and replicates a test does not see even a tenfold scatter.
+    const ConcError own = withReadingVariance(f, y0, ownSd * ownSd / m, m - 1);
+    const int all = dof + m - 1;
+    const double pooled = (dof * f.syx * f.syx + (m - 1) * ownSd * ownSd) / all;
+    const double line = se * se - std::pow(f.syx / f.slope, 2) / m;   // the variance from the line alone
+    const ConcError one{std::sqrt(pooled / m / (f.slope * f.slope) + std::max(0.0, line)), double(all)};
+    return own.ci95() > one.ci95() ? own : one;
 }
 
 ConcError concentrationErrorOfMean(const LineFit& f, double y0, double sd, int n) {

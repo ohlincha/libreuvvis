@@ -3865,6 +3865,7 @@ void MainWindow::updateReadout() {
         set += QStringLiteral(" · no blank: A is zero at 800 nm only");
     if (m_current.instrument == "gbc920" && m_current.meta.contains("warning"))
         set += QStringLiteral(" · <span style='color:%1'>%2</span>").arg(th.accentHover.name(), esc(m_current.meta["warning"].toString()));
+    if (m_current.meta.contains("unit_note")) set += " · " + esc(m_current.meta["unit_note"].toString());
     if (m_current.ordinate == kAbs) {   // λmax and its absorbance are on the plot itself
         // mostly negative A: more light through the sample than through the blank (sample in the reference beam?)
         int neg = 0;

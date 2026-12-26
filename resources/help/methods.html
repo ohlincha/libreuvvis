@@ -46,13 +46,16 @@ standards. Through zero the bracket is 1/m + A<sub>0</sub>²/(b²·Σc²). Unkno
 (<i>soil_001</i>, <i>soil_002</i> …) are pooled as replicates: their mean A gives the mean concentration with m equal to
 the number of replicates.</p>
 <p><b>The scatter of the unknown itself.</b> The formula takes the readings of an unknown to scatter as the standards
-do. If the replicates scatter significantly more (F test of s²/s<sub>y/x</sub>², 5 %, one-sided [5]), as with a turbid
-sample, s<sub>y/x</sub>²/m is replaced by s²/m, with s the standard deviation of the replicates. A concentration in the
+do; those of a turbid sample scatter more. With two or more replicates, s<sub>y/x</sub>²/m is therefore replaced by s²/m,
+with s the standard deviation of the replicates, or by the pooled variance ((n − 2)·s<sub>y/x</sub>² +
+(m − 1)·s²)/(n + m − 3) over m (n − 1 and n + m − 2 through zero), whichever gives the wider 95 % range. In calculated
+examples (up to 6 standards, 2 to 5 replicates, a sample that scatters 1 to 10 times as much as the standards) 91 to
+98 % of these ranges held the true value. A single reading does not show its own scatter: measure replicates. A concentration in the
 Single wavelength table uses SD²/n of the sample's readings in place of s<sub>y/x</sub>² (m = 1) when it is the larger.</p>
 <p><b>± and 95 %.</b> Every ± is a standard error. With few standards the true value lies outside it more often than
 one time in three; the 95 % confidence range, t·s, is in the tooltip and in the file. t is Student's t for n − 2
-degrees of freedom (n − 1 through zero): 4.3 for four standards, 2.6 for seven. Where the unknown's own scatter is used,
-the degrees of freedom are those of the combined variance [10]. Two standards give no ±.</p>
+degrees of freedom (n − 1 through zero): 4.3 for four standards, 2.6 for seven. With replicates the
+degrees of freedom are those of the combined variance [10] or, for the pooled one, n + m − 3. Two standards give no ±.</p>
 <p>All standards count equally (no weighting). If they span decades, those with the highest A fix the line, and the ± of
 a low concentration is mostly that of the highest standards: for low concentrations use standards near them.</p>
 <p>A sentence appears when an unknown lies outside the standards (by more than 5 % of their range) or has A above 2.

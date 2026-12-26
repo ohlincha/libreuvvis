@@ -68,7 +68,7 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
     Spectrum s;
     s.title = QFileInfo(path).completeBaseName();
     double xf = 1, yf = 1;
-    bool wavenumbers = false, micrometres = false, fractionT = false, oldOwn = false;
+    bool wavenumbers = false, micrometres = false, fractionT = false, oldOwn = false, ownFile = false;
     enum { None, XyPoints, XyData } mode = None;
     double firstX = NAN, lastX = NAN;
     int npoints = 0;
@@ -81,7 +81,7 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             const QString val = line.mid(eq + 1).trimmed();
             mode = None;
             if (key == "TITLE" && !val.isEmpty()) s.title = val;
-            else if (key == "ORIGIN") oldOwn = val.startsWith("LibreUVVis 0.") && !val.startsWith("LibreUVVis 0.8") &&
+            else if (key == "ORIGIN") ownFile = val.startsWith("LibreUVVis"), oldOwn = val.startsWith("LibreUVVis 0.") && !val.startsWith("LibreUVVis 0.8") &&
                                                !val.startsWith("LibreUVVis 0.9");   // %T as percent before 0.8.0
             else if (key == "SPECTROMETER/DATA SYSTEM") s.instrument = val;
             else if (key == "LONG DATE") s.time = QDateTime::fromString(val, "yyyy/MM/dd HH:mm:ss");
@@ -95,9 +95,9 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
                 micrometres = val.toUpper().startsWith("MICROM");
             }
             else if (key == "YUNITS") {
-                const QString u = val.toUpper();
-                s.ordinate = u.startsWith("TRANSM") || u.startsWith("PERCENT TRANSM") || u.startsWith("%T") ? kPercentT : val.toUpper().startsWith("ABS") ? kAbs : kRaw;
-                fractionT = val.toUpper().startsWith("TRANSM");   // JCAMP-DX transmittance is a fraction (checked below)
+                const QString u = val.toUpper().remove(' ');   // "% TRANSMITTANCE", "%T"
+                s.ordinate = u.startsWith("TRANSM") || u.startsWith("PERCENTTRANSM") || u.startsWith("%T") ? kPercentT : u.startsWith("ABS") ? kAbs : kRaw;
+                fractionT = u.startsWith("TRANSM") && !u.contains('%') && !u.contains("PERCENT");   // JCAMP-DX transmittance is a fraction (checked below)
             }
             else if (key == "XYPOINTS") mode = XyPoints;
             else if (key == "XYDATA") {
@@ -138,11 +138,15 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             }
     }
     if (s.isEmpty()) return setErr(error, "no data in " + QFileInfo(path).fileName()), false;
-    double top = 0;   // some programs write percent under this name: a fraction never comes near 10
+    // Some programs write percent under this name. A fraction never comes near 10, and exceeds 1.5 only at a noisy point.
+    double top = 0;
+    int above = 0;
     for (double v : s.y)
-        if (std::isfinite(v)) top = std::max(top, v);
-    if (fractionT && !oldOwn && top < 10)   // a fraction (0-1) as the standard has it; LibreUVVis before 0.8.0 wrote percent
+        if (std::isfinite(v)) top = std::max(top, v), above += v > 1.5;
+    if (fractionT && !oldOwn && top < 10 && above <= 0.01 * s.y.size()) {   // as the standard has it; LibreUVVis before 0.8.0 wrote percent
         for (double& v : s.y) v *= 100;
+        if (!ownFile) s.meta["unit_note"] = QStringLiteral("read as a fraction, 1 = 100 %T: the file does not say percent");
+    }
     if (micrometres)
         for (double& x : s.x) x *= 1000;
     if (wavenumbers)
