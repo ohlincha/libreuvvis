@@ -468,6 +468,15 @@ private slots:
         QCOMPARE(rig.wf->calibration().pathCm, 0.5);
         QVERIFY(!rig.h({{"cmd", "calib_standard"}, {"conc", "abc"}, {"prompt", false}})["ok"].toBool());   // was a standard of 0
     }
+    void calibrationNeedsAbsorbance() {   // a single-beam energy scan was put on the line as if it were A
+        Rig rig("lambda750");
+        rig.h({{"cmd", "set"}, {"start", 560}, {"end", 480}, {"step", 5}, {"ordinate", "E1"}});
+        rig.h({{"cmd", "calib_set"}, {"nm", 520}, {"by", "scan"}});
+        const QJsonObject r = rig.h({{"cmd", "calib_standard"}, {"conc", 0.2}, {"prompt", false}});
+        QVERIFY2(r["ok"].toBool(), QJsonDocument(r).toJson());
+        QVERIFY(rig.wf->calibration().standards.isEmpty());
+        QVERIFY(rig.wf->state()["last_error"].toString().contains("not absorbance"));
+    }
     void calibrationOwnScatter() {   // from a file: replicates that scatter, a value outside, two standards only
         Rig rig("lambda750");
         auto open = [&rig](const QByteArray& rows) {

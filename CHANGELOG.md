@@ -2,6 +2,23 @@
 
 Newest first.
 
+## 0.8.12 (26 December 2026)
+
+The calculated numbers were checked against calculated data of known truth. The line, its slope and intercept, the
+concentrations, absorptivities, absorbances and λmax were right. Corrected:
+
+- The ± of a concentration left out the scatter of the sample's own readings. It was too small, up to several times,
+  for replicates or readings that scatter more than the standards do (turbid samples).
+- "Absorbance at" and its ratio showed %T (and energy) as absorbance for a file in %T (or an energy scan).
+- An energy scan (E1, E2) could enter a calibration as if it were absorbance.
+- JCAMP-DX files in percent transmittance or in micrometres, and CSV files with a reflectance column, were read in the
+  wrong unit.
+- From the command line, a path length with a decimal comma was taken as 1 cm, and a concentration that is no number as 0.
+- A measured point beside a gap in a spectrum had no value.
+
+New: the ± of the absorptivity, the 95 % confidence range of each concentration (tooltip and file), and one sentence when a
+concentration lies outside the standards or A is above 2.
+
 ## 0.8.11 (26 December 2026)
 
 Everything the window can do can be done from the command line: every button, field, table and menu entry has a command

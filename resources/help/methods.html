@@ -35,6 +35,7 @@ intercept, and S<sub>xx</sub> = Σc²;</li>
 <li>R² (through zero: about zero, not about the mean, so it is not comparable with the usual R²);</li>
 <li>the molar absorption coefficient ε = b/l with b converted to A per mol/L (× 10³ for mM, × 10⁶ for µM), in
 L mol⁻¹ cm⁻¹; for mg/L the mass absorption coefficient, in L mg⁻¹ cm⁻¹;</li>
+<li>its standard error, s<sub>b</sub> converted in the same way (the path length is taken as exact);</li>
 <li>the residual of each standard, plotted under the line.</li>
 </ul>
 <p><b>Unknowns:</b> c<sub>0</sub> = (A<sub>0</sub> − a)/b, with the standard error of a concentration read from a
@@ -44,6 +45,19 @@ calibration line [5]:</p>
 standards. Through zero the bracket is 1/m + A<sub>0</sub>²/(b²·Σc²). Unknowns with the same name
 (<i>soil_001</i>, <i>soil_002</i> …) are pooled as replicates: their mean A gives the mean concentration with m equal to
 the number of replicates.</p>
+<p><b>The scatter of the unknown itself.</b> The formula takes the readings of an unknown to scatter as the standards
+do. If the replicates scatter significantly more (F test of s²/s<sub>y/x</sub>², 5 %, one-sided [5]), as with a turbid
+sample, s<sub>y/x</sub>²/m is replaced by s²/m, with s the standard deviation of the replicates. A concentration in the
+Single wavelength table uses SD²/n of the sample's readings in place of s<sub>y/x</sub>² (m = 1) when it is the larger.</p>
+<p><b>± and 95 %.</b> Every ± is a standard error. With few standards the true value lies outside it more often than
+one time in three; the 95 % confidence range, t·s, is in the tooltip and in the file. t is Student's t for n − 2
+degrees of freedom (n − 1 through zero): 4.3 for four standards, 2.6 for seven. Where the unknown's own scatter is used,
+the degrees of freedom are those of the combined variance [10]. Two standards give no ±.</p>
+<p>All standards count equally (no weighting). If they span decades, those with the highest A fix the line, and the ± of
+a low concentration is mostly that of the highest standards: for low concentrations use standards near them.</p>
+<p>A sentence appears when an unknown lies outside the standards (by more than 5 % of their range) or has A above 2.
+In calculated examples only two thirds of the 95 % ranges held the true value at 1.5 to 2.5 times the highest standard,
+and about one fifth at A 2.3 to 3.2 with 0.01 to 0.1 % stray light and noise of 0.02 to 0.05 %T.</p>
 <p><b>When to trust it:</b> a high R² does not show that the line is straight [6]. Look at the residuals: they should
 scatter at random around zero, not curve. Use at least five standards spread over the range of the unknowns, and do not
 read unknowns outside that range. The standard error covers the scatter about the line, not errors in the standards
@@ -66,7 +80,7 @@ with a small interval (and a slit no wider than the band needs) when the positio
 <h3>Time series</h3>
 <p>Each point is A at the chosen wavelengths (or a whole spectrum) and its time since the start. The rate shown is
 points per second over the last points. Missed points (the instrument was busy or the connection dropped) are counted,
-not filled in. No kinetic model is fitted: export the series and fit it where the model can be chosen and checked.</p>
+not filled in. The value at a wavelength between two points of a spectrum is interpolated on a straight line. No kinetic model is fitted: export the series and fit it where the model can be chosen and checked.</p>
 
 <h3>Files</h3>
 <p>Spectra are saved as CSV (wavelength, value) and JCAMP-DX 4.24 [9] (##XYPOINTS; %T is written with YFACTOR 0.01, so
@@ -94,5 +108,7 @@ settings in # lines at the top. All of them open again with File ▸ Open.</p>
 <li>R. S. McDonald, P. A. Wilks, JCAMP-DX: a standard form for exchange of infrared spectra in computer readable form.
 <i>Appl. Spectrosc.</i> 42 (1988) 151–162.
 <a href="https://doi.org/10.1366/0003702884428734">doi:10.1366/0003702884428734</a></li>
+<li>F. E. Satterthwaite, An approximate distribution of estimates of variance components. <i>Biometrics Bull.</i> 2 (1946)
+110–114. doi:10.2307/3002019</li>
 </ol>
 </body></html>

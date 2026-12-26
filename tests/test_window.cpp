@@ -17,6 +17,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QLineEdit>
 #include <QTimer>
 #include <QtTest>
 
@@ -100,6 +101,36 @@ private slots:
         w->openPath(nf.fileName());
         QVERIFY(shows("501 points"));
         QVERIFY(!w->findChild<PlotWidget*>()->hidesRaw());
+    }
+    void numbersOfOpenedFiles() {   // each number beside its error, and one sentence where it cannot be trusted
+        std::unique_ptr<MainWindow> w(window());
+        const auto shows = [&w](const QString& t) {
+            for (const QLabel* l : w->findChildren<QLabel*>())
+                if (l->text().contains(t)) return true;
+            return false;
+        };
+        const auto file = [this](const char* name, const QByteArray& text) {
+            QFile f(m_dir.filePath(name));
+            if (f.open(QIODevice::WriteOnly)) f.write(text);
+            return f.fileName();
+        };
+        const QByteArray head = "# LibreUVVis 0.8.11 calibration c (Beer-Lambert: A = slope * c + intercept)\n"
+                                "# wavelength_nm: 525, path_cm: 1, unit: mM, through_zero: no, by: reading\nkind,name,conc_mM,A,used_in_fit\n";
+        w->openPath(file("c_calibration.csv", head + "standard,s,0.1,0.242,yes\nstandard,s,0.2,0.478,yes\nstandard,s,0.3,0.722,yes\n"
+                         "standard,s,0.4,0.958,yes\nunknown,dye_001,,0.55,\nunknown,dye_002,,1.6,\n"));
+        QVERIFY(shows(QStringLiteral("ε = 2392 ± 11 L mol")));
+        QVERIFY(shows("dye_002: Above the highest standard. Dilute it or measure a higher standard."));
+        if (qEnvironmentVariableIsSet("NUMBERS_PICTURE")) w->grab().save(qEnvironmentVariable("NUMBERS_PICTURE"));
+        w->openPath(file("d_calibration.csv", head + "standard,s,0.1,0.242,yes\nstandard,s,0.2,0.478,yes\n"));
+        QVERIFY(shows(QStringLiteral("No ± yet: measure one more standard")));
+        QLineEdit* nm = nullptr;
+        for (QLineEdit* l : w->findChildren<QLineEdit*>()) if (l->placeholderText() == "nm, e.g. 440") nm = l;
+        QVERIFY(nm);
+        nm->setText("450, 500");
+        w->openPath(file("t.csv", "nm,%T\n400,100\n450,1\n500,10\n550,100\n"));   // A 2 and 1; %T was shown as A
+        QVERIFY(shows("A450 2.000 · A500 1.000 · 450/500 = <b") && shows(">2.00</b>"));
+        w->openPath(file("e.csv", "nm,raw_signal\n400,1\n450,0.2\n500,0.1\n550,1\n"));   // energy is not called A
+        QVERIFY(shows("450 nm: 0.2000") && !shows("A450"));
     }
     // The commands come from a second thread, as from the command line; the window's thread runs its event loop meanwhile
     // (a dialog that is opened stays open, and the next command answers it). A watchdog names what is open.
