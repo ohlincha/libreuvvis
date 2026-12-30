@@ -22,8 +22,9 @@ inline QRect onScreen(const QRect& frame, const QList<QRect>& avail, const QRect
     const bool lost = target.isEmpty();
     if (lost) target = primary;
     if (target.isEmpty()) return frame;
-    const QSize size(std::max(std::min(frame.width(), target.width()), minimum.width()),
-                     std::max(std::min(frame.height(), target.height()), minimum.height()));
+    // only ever shrinks: to the screen, but not below the minimum
+    const QSize size(std::min(frame.width(), std::max(target.width(), minimum.width())),
+                     std::min(frame.height(), std::max(target.height(), minimum.height())));
     QRect r(lost ? target.center() - QPoint(size.width() / 2, size.height() / 2) : frame.topLeft(), size);
     // right and bottom edges in first, then left and top: a window still too large keeps its title bar on the screen
     r.moveLeft(std::max(target.left(), std::min(r.left(), target.left() + target.width() - r.width())));
@@ -32,7 +33,7 @@ inline QRect onScreen(const QRect& frame, const QList<QRect>& avail, const QRect
 }
 
 inline void keepOnScreen(QWidget* w) {
-    if (w->isMaximized() || w->isFullScreen()) return;
+    if (w->isMaximized() || w->isFullScreen() || w->isMinimized()) return;   // (also before the first show)
     QList<QRect> avail;
     for (QScreen* s : QGuiApplication::screens()) avail << s->availableGeometry();
     QScreen* p = QGuiApplication::primaryScreen();

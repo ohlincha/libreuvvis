@@ -17,6 +17,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScreen>
+#include <climits>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QLineEdit>
@@ -54,11 +55,16 @@ private slots:
         QCOMPARE(onScreen(QRect(40, 100, 1200, 700), {avail}, avail), QRect(40, 100, 1200, 700));   // one that fits stays
         // too large even at its minimum: the top (title bar) stays on the screen, the bottom runs over
         QCOMPARE(onScreen(QRect(0, -50, 1440, 900), {avail}, avail, QSize(1000, 900)).top(), 32);
+        // a window smaller than its minimum that fits is left as it is (never enlarged)
+        QCOMPARE(onScreen(QRect(100, 100, 600, 400), {avail}, avail, QSize(800, 500)), QRect(100, 100, 600, 400));
         // the real window, placed above the screen
         std::unique_ptr<MainWindow> w(window());
-        const QRect a = w->screen()->availableGeometry();
-        w->move(a.left() + 10, a.top() - 300);
+        w->show();
+        int top = INT_MAX;   // above the topmost screen (a screen stacked above would otherwise take it)
+        for (QScreen* sc : QGuiApplication::screens()) top = std::min(top, sc->availableGeometry().top());
+        w->move(w->screen()->availableGeometry().left() + 10, top - 300);
         keepOnScreen(w.get());
+        const QRect a = w->screen()->availableGeometry();   // the screen it landed on
         QVERIFY(w->frameGeometry().top() >= a.top());
         QVERIFY(w->frameGeometry().left() >= a.left());
     }
