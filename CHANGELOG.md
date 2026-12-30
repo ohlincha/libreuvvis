@@ -2,6 +2,10 @@
 
 Newest first.
 
+## 0.8.13 (30 December 2026)
+
+- The window always opens fully on a screen. It could open with its top bar above the screen on some desktops; now it is moved onto the screen it mostly lies on and made smaller if it does not fit.
+
 ## 0.8.12 (26 December 2026)
 
 The calculated numbers were checked against calculated data of known truth. The line, its slope and intercept, the
