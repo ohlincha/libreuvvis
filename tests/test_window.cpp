@@ -2,6 +2,7 @@
 // simulator measures, and the choice is locked while it does.
 #include "gui/instrumentmenu.h"
 #include "gui/mainwindow.h"
+#include "gui/onscreen.h"
 #include "gui/plotwidget.h"
 #include "gui/windowcommands.h"
 #include "core/api.h"
@@ -15,6 +16,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScreen>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QLineEdit>
@@ -43,6 +45,30 @@ class TestWindow : public QObject {
     static QPushButton* connectButton(MainWindow& w) { return w.findChild<QPushButton*>("connectButton"); }
 
 private slots:
+    void aWindowAboveTheScreenIsMovedOntoIt() {   // the smallest screen, 1536x864, a panel at the top
+        const QRect avail(0, 32, 1536, 832);
+        const QRect r = onScreen(QRect(40, -120, 1440, 900), {avail}, avail);
+        QVERIFY2(avail.contains(r), qPrintable(QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height())));
+        QCOMPARE(r.topLeft(), QPoint(40, 32));
+        QCOMPARE(r.size(), QSize(1440, 832));   // shrunk to fit
+        QCOMPARE(onScreen(QRect(40, 100, 1200, 700), {avail}, avail), QRect(40, 100, 1200, 700));   // one that fits stays
+        // too large even at its minimum: the top (title bar) stays on the screen, the bottom runs over
+        QCOMPARE(onScreen(QRect(0, -50, 1440, 900), {avail}, avail, QSize(1000, 900)).top(), 32);
+        // the real window, placed above the screen
+        std::unique_ptr<MainWindow> w(window());
+        const QRect a = w->screen()->availableGeometry();
+        w->move(a.left() + 10, a.top() - 300);
+        keepOnScreen(w.get());
+        QVERIFY(w->frameGeometry().top() >= a.top());
+        QVERIFY(w->frameGeometry().left() >= a.left());
+    }
+    void aWindowOffAllScreensIsCentredOnThePrimary() {
+        const QRect primary(0, 0, 1536, 824), second(1536, 0, 1920, 1040);
+        QCOMPARE(onScreen(QRect(5000, 3000, 1440, 860), {primary, second}, primary), QRect(47, 0, 1440, 824));
+        QCOMPARE(onScreen(QRect(-3000, 200, 800, 600), {primary, second}, primary), QRect(367, 111, 800, 600));
+        // mostly on the second screen: kept there
+        QCOMPARE(onScreen(QRect(3000, 500, 800, 600), {primary, second}, primary), QRect(2656, 440, 800, 600));
+    }
     void entries() {
         std::unique_ptr<MainWindow> w(window());
         QStringList keys;

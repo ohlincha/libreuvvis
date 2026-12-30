@@ -9,6 +9,7 @@
 #include <QScreen>
 #include <algorithm>
 #include "gui/mainwindow.h"
+#include "gui/onscreen.h"
 #include "gui/theme.h"
 #include "gui/uilog.h"
 #include "core/applog.h"
@@ -94,8 +95,11 @@ int main(int argc, char** argv) {
             w.resize(std::min(w.width(), avail.width() - 40), std::min(w.height(), avail.height() - 60));
             w.showMaximized();
         } else {
+            uvvis::keepOnScreen(&w);
             w.show();
         }
+        // again once the window manager has added the title bar (or refused to maximise): its top never above the screen
+        QTimer::singleShot(400, &w, [&w] { uvvis::keepOnScreen(&w); });
     } else {
         w.show();
     }
