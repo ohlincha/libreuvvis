@@ -99,7 +99,8 @@ int main(int argc, char** argv) {
             w.show();
         }
         // again once the window manager has added the title bar (or refused to maximise): its top never above the screen
-        QTimer::singleShot(400, &w, [&w] { uvvis::keepOnScreen(&w); });
+        // (and once more for a slow window manager whose decorations come later)
+        for (int ms : {400, 1500}) QTimer::singleShot(ms, &w, [&w] { uvvis::keepOnScreen(&w); });
     } else {
         w.show();
     }
