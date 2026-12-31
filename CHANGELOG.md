@@ -15,6 +15,10 @@ Newest first.
   the instrument it was taken on. An instrument that leaves PC mode is disconnected, with a message.
 - VWR UV-3100PC: a key file given with `connect key_ini=…` is kept for the next time. If the key file has changed
   since the instrument was chosen, connect stops and asks to choose it again.
+- VWR UV-3100PC: a time series is corrected like a single reading. An auto zero taken after a baseline is used at its
+  wavelength. A key file saved with a UTF-8 mark is read.
+- VWR UV-3100PC: a lamp reported off does not start the 30 s warm-up. The simulator never uses the key file or an
+  instrument's serial number.
 
 ## 0.8.13 (30 December 2026)
 
