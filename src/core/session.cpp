@@ -241,6 +241,8 @@ QJsonObject Session::commandHelp() {
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
         {"select", "instrument=...: the instrument to connect next, so that its settings are shown and checked (not connected)"},
         {"connect", "instrument=lambda750|uv2101pc|gbc920|uv3100pc port=<name>|sim [dry_run=true] [yes=true]  (a job). "
+                    "[listen=1|SECONDS] only listens (job listen): the port opened, nothing sent, every frame and gap "
+                    "logged, until stop or for SECONDS (more than 1). "
                     "UV-3100PC: [key_ini=<path>] the vendor program's key file (kept in the settings; none set: found in "
                     "UV-Vis Analyst\\config under Program Files or C:\\); [vwr_number=N] the "
                     "instrument number written on its front (see vwr_instruments), or [vwr_entry=N] the key file's entry "
@@ -654,6 +656,11 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         if (r.contains(k) && !r[k].isBool()) return err(QString(k) + "=true|false");
     if (r.contains("answer_no") && !(r["answer_no"].isDouble() && (r["answer_no"].toInt() == 7 || r["answer_no"].toInt() == 14)))
         return err("answer_no=7|14 (the question the instrument asked)");
+    // listen only: the port opened, nothing written; true or 1 until stopped, a number above 1 for that many seconds
+    if (r.contains("listen") && !r["listen"].isBool() && !(r["listen"].isDouble() && r["listen"].toDouble() >= 0))
+        return err("listen=1|true (until stop) or listen=SECONDS");
+    const bool listenOnly = r["listen"].toBool(false) || r["listen"].toDouble(0) > 0;
+    const double listenS = r["listen"].isDouble() && r["listen"].toDouble() > 1 ? r["listen"].toDouble() : 0;
     const bool dryRun = r["dry_run"].toBool(false);
     const bool sim = dryRun || port == "sim" || port.startsWith("sim:");
     if (!sim && port.isEmpty()) return err("port=<serial port> (see ports), or port=sim");
@@ -665,7 +672,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     // no serial; an entry given only tells simulated instruments apart.
     int vwrEntry = 0;
     QString vwrSerial, vwrIni;
-    if (kind == "uv3100pc") {
+    if (kind == "uv3100pc" && !listenOnly) {
         const auto whole = [&r](const char* k) {
             return r[k].isDouble() && r[k].toDouble() == std::floor(r[k].toDouble()) && r[k].toDouble() >= 1;
         };
@@ -692,7 +699,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     }
     // asked once per instrument and port; the GUI keeps the approvals across restarts (approvedPorts)
     const bool preApproved = m_approvedPorts.contains(kind + "|" + port);
-    if (!sim && !preApproved) {
+    if (!sim && !preApproved && !listenOnly) {   // (listening sends nothing)
         // a plain question first; the bytes after the "\n---\n" go under Details in the GUI
         const QString text =
             QStringLiteral("Close any other program that uses this port and shut the sample compartment.\n---\n"
@@ -709,13 +716,15 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
                                    "Try dry_run=true to see what would be sent.");
         }
     }
-    if (!sim) m_approvedPorts.insert(kind + "|" + port);
+    if (!sim && !listenOnly) m_approvedPorts.insert(kind + "|" + port);
     // VWR UV-3100PC on a real port: the key file chosen here is kept in the settings, as one chosen in the window
-    if (kind == "uv3100pc" && !sim && r.contains("key_ini")) vwr::chooseKeyFile(vwrIni);
-    m_lastConnect = r;
-    m_lastConnect.remove("yes");
-    m_lastConnect.remove("initialise");   // a reconnect never initialises by itself
-    m_lastConnect.remove("answer_no");    // nor answers a question of the instrument
+    if (kind == "uv3100pc" && !sim && !listenOnly && r.contains("key_ini")) vwr::chooseKeyFile(vwrIni);
+    if (!listenOnly) {   // (a reconnect never only listens)
+        m_lastConnect = r;
+        m_lastConnect.remove("yes");
+        m_lastConnect.remove("initialise");   // a reconnect never initialises by itself
+        m_lastConnect.remove("answer_no");    // nor answers a question of the instrument
+    }
     const int answerNo = r["answer_no"].toInt(0);
     const bool initialise = r["initialise"].toBool(false);
     if (sim) port = dryRun ? QStringLiteral("dry-run") : "sim:" + kind;
@@ -761,6 +770,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             AppLog::instance().setSessionLog(&m_log);
         }
     }
+    if (listenOnly) return startListen(kind, port, sim, r.contains("time_scale") ? r["time_scale"].toDouble(1) : m_simScale, listenS);
     const QStringList changed = adopt(kind);
     {
         QMutexLocker l(&m_mutex);
@@ -898,6 +908,75 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
 static void clearReported(QJsonObject* id) {
     for (const char* k : {"text_0a", "text_07", "prom", "reported_serial"}) id->remove(k);
     if (id->contains("serial_match")) (*id)["serial_match"] = "unknown";
+}
+
+// Listen only (a job, "listen"): the port opened, nothing written (not even the answers a driver gives by itself),
+// queued input kept; every chunk received logged with its time since the port was opened (monotonic) and the gap
+// before it, VWR frames as text, and the port's opening, closing and errors. Until stop, or for seconds.
+QJsonObject Session::startListen(const QString& kind, const QString& port, bool sim, double scale, double seconds) {
+    startJob("listen", [this, kind, port, sim, scale, seconds](QString* e) {
+        auto driver = makeDriver(kind);   // (only its serial settings)
+        std::unique_ptr<Transport> io;
+        if (sim) {
+            auto s = makeSimulator(kind);
+            s->setTimeScale(scale);
+            io = std::make_unique<SimTransport>(std::move(s), false);
+        } else {
+            io = std::make_unique<SerialTransport>(port, driver->serialSettings());
+        }
+        io->setListenOnly(true);
+        io->setLog(&m_log);
+        const auto done = [&io](bool r) {
+            io->close();
+            io->note("listen: port closed");
+            return r;
+        };
+        if (!io->open(e)) {
+            m_log.error("listen: " + *e);
+            return false;
+        }
+        const bool r = listenLoop(io.get(), kind, sim, seconds, m_stop, e);
+        return done(r);
+    });
+    return ok({{"job", "listen"}, {"started", true}, {"port", port}, {"instrument", kind},
+               {"listen_s", seconds > 0 ? QJsonValue(seconds) : QJsonValue("until stopped")}});
+}
+
+bool Session::listenLoop(Transport* io, const QString& kind, bool sim, double seconds, const std::atomic_bool& stop,
+                         QString* e) {
+    io->note(QStringLiteral("listen only on %1: nothing is sent, %2")
+                   .arg(io->describe(), seconds > 0 ? QStringLiteral("for %1 s").arg(seconds) : QStringLiteral("until stopped")));
+    std::unique_ptr<vwr::Parser> frames;
+    if (kind == "uv3100pc")
+        frames = std::make_unique<vwr::Parser>(sim ? vwr::simulatorTable() : vwr::instrumentTable(), vwr::kFromInstrument,
+                                               vwr::instrumentCodes());
+    QElapsedTimer clock;   // monotonic
+    clock.start();
+    double last = 0;
+    qint64 bytes = 0;
+    const auto secs = [](double s) { return QString::number(s, 'f', 3); };
+    while (!stop && (seconds <= 0 || clock.elapsed() < seconds * 1000)) {
+        const QByteArray b = io->receive(50);
+        if (io->lost()) {
+            *e = QStringLiteral("The port has gone (adapter unplugged).");
+            if (io->log()) io->log()->error("listen: " + *e);
+            return false;
+        }
+        if (b.isEmpty()) continue;
+        const double t = clock.nsecsElapsed() / 1e9;
+        io->note(QStringLiteral("listen +%1 s, gap %2 s: %3 bytes").arg(secs(t), secs(t - last)).arg(b.size()));
+        last = t;
+        bytes += b.size();
+        if (frames) {
+            const qint64 skipped = frames->skipped();
+            for (const vwr::Frame& f : frames->feed(b)) io->note(QStringLiteral("listen +%1 s: frame %2").arg(secs(t), vwr::logText(f)));
+            if (frames->skipped() != skipped)
+                io->note(QStringLiteral("listen +%1 s: %2 bytes belong to no frame").arg(secs(t)).arg(frames->skipped() - skipped));
+        }
+    }
+    io->note(QStringLiteral("listen ended after %1 s%2: %3 bytes received, nothing sent")
+                   .arg(secs(clock.nsecsElapsed() / 1e9), stop ? QStringLiteral(" (stopped)") : QString()).arg(bytes));
+    return true;
 }
 
 QJsonObject Session::cmdDisconnect() {
@@ -1308,7 +1387,7 @@ void Session::startJob(const QString& job, std::function<bool(QString*)> work) {
             QMutexLocker l(&m_mutex);
             m_readBlank = {};
         }
-        if (job != "connect" && !m_driver) e = "not connected";
+        if (job != "connect" && job != "listen" && !m_driver) e = "not connected";
         else {
             if (m_driver) m_driver->setBaselineData(background());
             r = work(&e);

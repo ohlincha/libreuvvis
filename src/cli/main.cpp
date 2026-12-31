@@ -89,6 +89,9 @@ Measuring (autosaved to ~/LibreUVVis/<date>/<operator>/<name>_NNN.csv, with a da
   queue set --text "a,b,c"     queue run     queue next    queue status
   log today     operator set --name NAME     preset set --name vis|uvvis     export day
 
+Listening only (sends nothing; every frame and gap logged):
+  connect --instrument vwr --port /dev/ttyUSB0 --listen 30 [--log-file FILE]     (--listen 1: until Ctrl+C)
+
 Session commands (state, connect, set, scan, baseline, autozero, goto, stop, wait, spectrum, save, open, log,
 plan, sim, ...; "help" lists them) run
   in this process:  LibreUVVisCLI scan --instrument uv2101pc --port sim --start 800 --end 400 --out a.csv
@@ -185,6 +188,7 @@ static int runLocal(const QString& cmd, QJsonObject args) {
             return 1;
         }
     }
+    if (cmd == "connect" && args.contains("listen")) out["log"] = s.handle({{"cmd", "log"}, {"tail", 20000}})["entries"];
     if (cmd != "connect") {
         QJsonObject req = args;
         req["cmd"] = cmd;

@@ -1405,6 +1405,57 @@ private slots:
         QVERIFY(t.elapsed() < 2500);
     }
 
+    // Listen only: nothing written, not even the driver's own answer to 00; every chunk and frame logged with its time.
+    void listenOnly() {
+        Rig r;
+        r.io->setListenOnly(true);
+        r.sim->setOption("ask_link", true, nullptr);   // the instrument asks for the link as the port opens
+        std::atomic_bool stop{false};
+        QString e;
+        QVERIFY2(Session::listenLoop(r.io.get(), "uv3100pc", true, 0.5, stop, &e), qPrintable(e));
+        QVERIFY(r.sim->received().isEmpty());
+        QString all;
+        for (const TrafficEntry& x : r.log.tail(100000)) {
+            QVERIFY(x.kind != "out");
+            all += x.text + "\n";
+        }
+        QVERIFY2(all.contains(QRegularExpression("listen \\+\\d+\\.\\d{3} s, gap \\d+\\.\\d{3} s: 5 bytes")), qPrintable(all));
+        QVERIFY2(all.contains(QRegularExpression("listen \\+\\d+\\.\\d{3} s: frame FE 00 00 00 FE")), qPrintable(all));
+        QVERIFY(all.contains("nothing sent"));
+        // a driver on a listening port: its answers are refused, nothing reaches the instrument
+        r.d.pump();
+        QVERIFY(!r.connect());
+        QVERIFY(r.sim->received().isEmpty());
+        bool refused = false;
+        for (const TrafficEntry& x : r.log.tail(100000)) refused = refused || x.text.startsWith("listen only: ");
+        QVERIFY(refused);
+
+        // the session: connect listen=SECONDS ends by itself; listen=1 until stop; no connection, nothing sent
+        Session s;
+        QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"listen", 1.5}})["ok"].toBool());
+        QCOMPARE(s.state()["job"].toString(), QStringLiteral("listen"));
+        for (int i = 0; i < 400 && s.isBusy(); ++i) QTest::qWait(10);
+        QVERIFY(!s.isBusy());
+        QVERIFY(s.state()["last_ok"].toBool());
+        QVERIFY(!s.isConnected());
+        QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"listen", 1}})["ok"].toBool());
+        QTest::qWait(300);
+        QVERIFY(s.isBusy());
+        s.handle({{"cmd", "stop"}});
+        for (int i = 0; i < 300 && s.isBusy(); ++i) QTest::qWait(10);
+        QVERIFY(!s.isBusy());
+        QString sl;
+        for (const TrafficEntry& x : s.log()->tail(100000)) {
+            QVERIFY(x.kind != "out");
+            sl += x.text + "\n";
+        }
+        QVERIFY(sl.contains("listen only on simulator uv3100pc: nothing is sent, for 1.5 s"));
+        QVERIFY(sl.contains("until stopped"));
+        QVERIFY(sl.contains("(stopped)"));
+        QVERIFY(sl.contains("listen: port closed"));
+        QVERIFY(!s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"listen", "x"}})["ok"].toBool());
+    }
+
     // The link data (from the key file) never reach a log, a note, printed output or a file: not as the texts, not as
     // bytes in hex (upper or lower case, with or without spaces), not coded with either table, not rendered. What
     // stays: the direction, the command, the time, the length and the outcome. Synthetic marker texts.

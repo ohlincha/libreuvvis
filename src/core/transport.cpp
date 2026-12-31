@@ -21,12 +21,20 @@ QString SerialSettings::describe() const {
         .arg(xonxoff ? ", XON/XOFF" : "");
 }
 
+bool Transport::refuseInListen(int bytes) {
+    if (!m_listenOnly) return false;
+    if (m_log) m_log->note(QStringLiteral("listen only: %1 bytes not sent").arg(bytes));
+    return true;
+}
+
 bool Transport::send(const QByteArray& bytes) {
+    if (refuseInListen(int(bytes.size()))) return false;
     if (m_log) m_log->data("out", bytes, isDryRun());
     return writeRaw(bytes);
 }
 
 bool Transport::sendHidden(const QByteArray& bytes, const QString& what) {
+    if (refuseInListen(int(bytes.size()))) return false;
     const bool ok = writeRaw(bytes);
     if (m_log)
         m_log->note(QStringLiteral("out: %1, %2 bytes, data hidden: %3")
@@ -92,9 +100,21 @@ bool SerialTransport::open(QString* error) {
     }
     m_port->setRequestToSend(m_settings.rts);
     m_port->setDataTerminalReady(m_settings.dtr);
-    m_port->clear();
+    if (!m_listenOnly) m_port->clear();   // listening: what waits in the input is wanted too
     m_window.start();   // the buffer is empty now: rates count from here
     note(QStringLiteral("opened %1 (%2)").arg(m_portName, m_settings.describe()));
+    if (m_listenOnly) {   // what is in effect, as read back from the port
+        QSerialPort& p = *m_port;
+        note(QStringLiteral("line settings read back: %1 baud, %2 data bits, parity %3, stop bits %4, flow control %5, RTS %6, DTR %7")
+                 .arg(p.baudRate())
+                 .arg(int(p.dataBits()))
+                 .arg(p.parity() == QSerialPort::NoParity ? "none" : p.parity() == QSerialPort::EvenParity ? "even"
+                      : p.parity() == QSerialPort::OddParity ? "odd" : "other")
+                 .arg(p.stopBits() == QSerialPort::OneStop ? "1" : p.stopBits() == QSerialPort::TwoStop ? "2" : "1.5")
+                 .arg(p.flowControl() == QSerialPort::NoFlowControl ? "none" : p.flowControl() == QSerialPort::SoftwareControl ? "XON/XOFF" : "RTS/CTS")
+                 .arg(p.isRequestToSend() ? "on" : "off")
+                 .arg(p.isDataTerminalReady() ? "on" : "off"));
+    }
     return true;
 }
 

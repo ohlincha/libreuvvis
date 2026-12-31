@@ -78,6 +78,10 @@ public:
     void setPollPaused(bool on) { m_pollPaused = on; }
 
     TrafficLog* log() { return &m_log; }
+    // Listen only on an open transport (set listen-only): logs each chunk with its monotonic time and the gap before
+    // it, VWR frames as text, until stop or seconds (0: until stop). false if the port went. (The "listen" job.)
+    static bool listenLoop(Transport* io, const QString& kind, bool sim, double seconds, const std::atomic_bool& stop,
+                           QString* error);
     QJsonObject state() const;
     bool isBusy() const { return m_busy; }    // a job is running
     bool isActive() const;                     // a job, or an extension's procedure, is running
@@ -113,6 +117,7 @@ private:
     QJsonObject handleCommand(const QJsonObject& request);
     QJsonObject cmdConnect(const QJsonObject& r);
     QJsonObject cmdDisconnect();
+    QJsonObject startListen(const QString& kind, const QString& port, bool sim, double scale, double seconds);
     QJsonObject cmdSelect(const QJsonObject& r);
     QStringList adopt(const QString& kind);   // the settings on a change of instrument; returns what changed
     QJsonObject cmdSet(const QJsonObject& r);

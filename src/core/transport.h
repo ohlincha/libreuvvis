@@ -38,6 +38,11 @@ public:
     // True once the port itself has gone (USB adapter unplugged): nothing more can be sent or received.
     virtual bool lost() const { return false; }
 
+    // Listen only: nothing is ever written (send() and sendHidden() refuse, noted), and a serial port keeps the input
+    // waiting when it is opened and logs the line settings read back. Set before open().
+    void setListenOnly(bool on) { m_listenOnly = on; }
+    bool listenOnly() const { return m_listenOnly; }
+
     void setLog(TrafficLog* log) { m_log = log; }
     TrafficLog* log() const { return m_log; }
 
@@ -57,8 +62,10 @@ protected:
     virtual bool writeRaw(const QByteArray& bytes) = 0;
     virtual QByteArray readRaw(int timeoutMs) = 0;
     QString m_fault;
+    bool m_listenOnly = false;
 
 private:
+    bool refuseInListen(int bytes);
     TrafficLog* m_log = nullptr;
 };
 
