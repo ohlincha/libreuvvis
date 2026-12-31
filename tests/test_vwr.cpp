@@ -797,6 +797,7 @@ private slots:
         p.endNm = 300;
         p.stepNm = 1;
         Spectrum s;
+        p.speed = QStringLiteral("very slow");   // 6 s of points: stopped long before the end, also on a slow machine
         const bool ok = r.d.scan(p, &s, [&r](int done, int, const Spectrum&) { if (done > 20) r.stop = true; }, r.stop, &r.e);
         QVERIFY(!ok);
         QVERIFY(r.e.startsWith("stopped after"));
@@ -811,13 +812,19 @@ private slots:
         Rig r;
         QVERIFY(r.connect());
         QVERIFY(r.d.gotoWavelength(450, &r.e));
-        r.sim->setOption("sample", true, nullptr);
-        r.sim->setOption("kinetics", 5.0, nullptr);
         Spectrum s;
-        QVERIFY2(r.d.kinetics(1, 11, &s, {}, r.stop, &r.e), qPrintable(r.e));
+        // the band comes after the fifth point (began long ago: all there), whatever the machine's speed: every point
+        // after the progress call is a reading made after it
+        QVERIFY2(r.d.kinetics(1, 11, &s, [&r](int done, int, const Spectrum&) {
+            if (done != 5) return;
+            r.sim->setOption("sample", true, nullptr);
+            r.sim->setOption("kinetics", QJsonObject{{"tau", 1.0}, {"from", -100.0}}, nullptr);
+        }, r.stop, &r.e), qPrintable(r.e));
         QCOMPARE(s.size(), 11);
         QCOMPARE(s.x.last(), 10.0);
-        QVERIFY(s.y.last() > s.y.first() + 0.2);   // the band grows
+        QVERIFY(std::abs(s.y[4] - s.y.first()) < 0.01);
+        QVERIFY(s.y[5] > s.y.first() + 0.5);   // the band at once
+        QVERIFY(s.y.last() > s.y.first() + 0.5);
         QVERIFY(!r.d.kinetics(0.01, 5, &s, {}, r.stop, &r.e));
         // the link ends, or the connection is lost, in the middle: an error, not repeated readings
         Rig u;
@@ -1195,6 +1202,7 @@ private slots:
         Rig h(0.05);   // stopped: unknown
         h.sim->setOption("live_nm", false, nullptr);
         QVERIFY(h.connect());
+        p.speed = QStringLiteral("very slow");   // 6 s of points: stopped long before the end, also on a slow machine
         p.startNm = 900;
         p.endNm = 300;
         QVERIFY(!h.d.scan(p, &s, [&h](int done, int, const Spectrum&) { if (done > 20) h.stop = true; }, h.stop, &h.e));
@@ -1263,6 +1271,7 @@ private slots:
         p.startNm = 900;
         p.endNm = 300;
         p.stepNm = 1;
+        p.speed = QStringLiteral("very slow");   // 6 s of points: stopped long before the end, also on a slow machine
         Spectrum s;
         QElapsedTimer t;
         t.start();
@@ -1271,13 +1280,13 @@ private slots:
         }, r.stop, &r.e));
         QVERIFY2(r.e.contains("ended the link"), qPrintable(r.e));
         QVERIFY(t.elapsed() < 5000);   // not the 15 s without points
-        Rig a(1.0);
+        Rig a(1.0);   // 02 instead of 38 (from the simulator: an unlink from the progress call can come after the 38)
+        a.sim->setOption("scan_end", "unlink_only", nullptr);
         QVERIFY(a.connect());
+        p.speed.clear();
         p.startNm = 504;
         p.endNm = 500;
-        QVERIFY(!a.d.scan(p, &s, [&a](int done, int total, const Spectrum&) {
-            if (done == total) a.sim->setOption("unlink", true, nullptr);   // 02 instead of 38
-        }, a.stop, &a.e));
+        QVERIFY(!a.d.scan(p, &s, {}, a.stop, &a.e));
         QVERIFY2(a.e.contains("ended the link"), qPrintable(a.e));
         QCOMPARE(s.size(), 5);
     }

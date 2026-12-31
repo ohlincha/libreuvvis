@@ -318,7 +318,7 @@ private:
 // open), "mute_after_no" (silent after an F2), "warnings" (status
 // 0A and 0B with the value 0), "lamp_reply" ("none", "wrong"), "scan_end" ("point", "extra"),
 // "instrument_table" (true: the instrument's own table both ways, for the vendor program), "scan_end" also "unlink"
-// (02 with the end frame), "point_nm" (false: scan points without wavelength), "goto" ("ff_only", "wrong_stop"), "channels" (2: the two-channel
+// (02 with the end frame) and "unlink_only" (02 instead of it), "point_nm" (false: scan points without wavelength), "goto" ("ff_only", "wrong_stop"), "channels" (2: the two-channel
 // layout), "off" (no answer), "key_texts" (three texts: the link data must be made from these), "no_ff" (goto never
 // reports arrival).
 class VwrSimulator : public Simulator {

@@ -206,9 +206,9 @@ void VwrSimulator::advance() {
             if (m_scanNm < m_scanEnd) {
                 if (m_scanEndMode == "point")   // one point after the last instead of 38
                     sendAt(code(frame(kFromInstrument, 0x3F, reading(m_scanNm, true)), m_table), m_nextPoint);
-                else
+                else if (m_scanEndMode != "unlink_only")
                     sendAt(code(frame(kFromInstrument, 0x38), m_table), m_nextPoint);
-                if (m_scanEndMode == "unlink") {   // the link ends with the end frame (02 at the same time)
+                if (m_scanEndMode == "unlink" || m_scanEndMode == "unlink_only") {   // the link ends with (or instead of) the end frame
                     sendAt(code(frame(kFromInstrument, 0x02), m_table), m_nextPoint);
                     m_linked = false;
                 }
