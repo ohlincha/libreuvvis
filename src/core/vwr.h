@@ -222,11 +222,15 @@ private:
     void handle(const vwr::Frame& f);
     bool waitFor(const std::function<bool()>& done, int ms, QString* error, const QString& what);
     bool ready(QString* error);      // linked, no question, no lamp warm-up, idle (as the vendor program)
-    bool freshReading(vwr::Reading* r, QString* error);
+    // the next live reading; a set stop flag ends the wait at once (true, with *r untouched)
+    bool freshReading(vwr::Reading* r, QString* error, const std::atomic_bool* stop = nullptr);
+    void resetState();               // nothing of an earlier link counts (connect, disconnect)
     bool rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, const ProgressFn& progress,
                  const std::atomic_bool& stop, QString* error);
     double baselineAt(double nm) const;
-    double zeroAt(double nm) const;   // a live reading's correction: the baseline there, else the auto zero, else 0
+    // a live reading's correction: the auto zero within 0.1 nm of where it was taken (when newer than the baseline
+    // scan), else the baseline there, else the auto zero, else 0
+    double zeroAt(double nm) const;
     void fill(InstrumentStatus* st) const;
     QJsonObject lampState() const;
 
@@ -267,6 +271,7 @@ private:
     qint64 m_liveCount = 0;
     QElapsedTimer m_liveAge;         // since the last live reading
     double m_zero = NAN, m_zeroNm = NAN;
+    bool m_zeroNewer = false;        // the auto zero was taken after the last baseline scan
     // scan
     bool m_scanning = false, m_scanStarted = false, m_scanEnded = false;
     int m_expected = 0;              // points of the running scan; one more ends it

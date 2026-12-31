@@ -349,7 +349,8 @@ QString numbersFile() {
 QMap<QString, QMap<QString, QString>> readIni(const QByteArray& bytes) {
     QMap<QString, QMap<QString, QString>> out;
     QString section;
-    for (const QByteArray& line : bytes.split('\n')) {
+    const QByteArray body = bytes.startsWith("\xEF\xBB\xBF") ? bytes.mid(3) : bytes;   // a UTF-8 mark (Windows editors)
+    for (const QByteArray& line : body.split('\n')) {
         const QString l = QString::fromLatin1(line).trimmed();
         if (l.isEmpty() || l.startsWith(';') || l.startsWith('#')) continue;
         if (l.startsWith('[') && l.endsWith(']')) {
@@ -830,8 +831,12 @@ void VwrDriver::handle(const Frame& f) {
     case 0x3F: {   // points while started and not ended; one after the last ends the scan, as in the vendor program
         Reading r;
         if (m_scanning && m_scanStarted && !m_scanEnded && parseReading(d, &r)) {
-            if (m_points.size() >= m_expected) m_scanEnded = true;
-            else m_points.append(r);
+            if (m_points.size() >= m_expected) {
+                m_scanEnded = true;
+            } else {
+                m_points.append(r);
+                if (std::isfinite(r.nm)) m_lastNm = r.nm;   // the grating moves with the scan
+            }
         }
         break;
     }
@@ -888,6 +893,7 @@ bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
     const bool useFiles = !m_io->isSimulated() || m_requireVendor || m_ownFiles;
     const QString ini = !useFiles ? QString() : m_ownFiles ? m_ini : vwr::keyIni();
     m_table = sim ? simulatorTable() : instrumentTable();
+    resetState();
     QStringList texts;
     int entryUsed = m_entry;   // the entry used and its serial number (for the identity and the instrument number)
     QString serial;
@@ -1059,9 +1065,35 @@ bool VwrDriver::answerQuestion(QString* error) {
     return m_linked || linkLost(error);
 }
 
+void VwrDriver::resetState() {
+    m_linked = m_linkEnded = false;
+    m_question = 0;
+    m_progress = -1;
+    m_lastStep.invalidate();
+    m_items.clear();
+    m_warnRange = m_warnD2 = false;
+    m_versionSeen = false;
+    m_channels = 1;
+    m_text07.clear();
+    m_text0A.clear();
+    m_d2 = m_w = -1;
+    m_d2On.invalidate();
+    m_lastNm = NAN;
+    m_searching = false;
+    m_acks.clear();
+    m_live = {};
+    m_liveCount = 0;
+    m_liveAge.invalidate();
+    m_zero = m_zeroNm = NAN;
+    m_zeroNewer = false;
+    m_scanning = m_scanStarted = m_scanEnded = false;
+    m_points.clear();
+    m_baseline = {};
+}
+
 void VwrDriver::disconnect() {
     if (!m_io || !m_io->isOpen()) {   // nothing can be sent; the state is cleared all the same
-        m_linked = m_scanning = m_linkEnded = false;
+        resetState();
         return;
     }
     if (m_scanning) sendCmd(0x04, {}, nullptr);
@@ -1072,7 +1104,7 @@ void VwrDriver::disconnect() {
         listen(scaled(200));
         m_disconnecting = false;
     }
-    m_linked = m_linkEnded = false;
+    resetState();
 }
 
 // ======================================================================= driver: status, readings
@@ -1091,12 +1123,12 @@ bool VwrDriver::ready(QString* error) {
     return true;
 }
 
-bool VwrDriver::freshReading(Reading* r, QString* error) {
+bool VwrDriver::freshReading(Reading* r, QString* error, const std::atomic_bool* stop) {
     const qint64 n = m_liveCount;
-    if (!waitFor([this, n] { return m_liveCount > n; }, scaled(3000), error,
+    if (!waitFor([this, n, stop] { return m_liveCount > n || (stop && *stop); }, scaled(3000), error,
                  QStringLiteral("The instrument sends no readings.")))
         return false;
-    *r = m_live;
+    if (m_liveCount > n) *r = m_live;
     return true;
 }
 
@@ -1221,6 +1253,7 @@ bool VwrDriver::autoZero(QString* error) {
         return false;
     m_zero = m_live.absorbance();
     m_zeroNm = m_lastNm;
+    m_zeroNewer = true;   // the newest blank: it replaces the baseline scan where it was taken (zeroAt)
     return true;
 }
 
@@ -1230,6 +1263,14 @@ bool VwrDriver::setLamp(const QString& key, bool on, QJsonObject* state, QString
         return false;
     }
     receive(0);
+    if (!m_linked) {
+        if (error) *error = QStringLiteral("The instrument is not linked. Connect again.");
+        return false;
+    }
+    if (m_question) {
+        if (error) *error = questionError(m_question);
+        return false;
+    }
     if (m_scanning) {
         if (error) *error = QStringLiteral("a scan is running");
         return false;
@@ -1238,12 +1279,10 @@ bool VwrDriver::setLamp(const QString& key, bool on, QJsonObject* state, QString
     const int lamp = d2 ? 0 : 1;
     int& now = d2 ? m_d2 : m_w;
     const qint64 seen = m_lampSeq[lamp];
+    QElapsedTimer sent;   // measuring waits 30 s from the switch-on command (vendor program), once the lamp reports on
+    sent.start();
     if (!sendCmd(0x11, QByteArray(1, char(lamp)) + char(on ? 1 : 0), error)) return false;   // the state known stays
     now = -1;
-    if (d2) {   // measuring waits 30 s from the switch-on command; switching off ends the wait (vendor program)
-        if (on) m_d2On.start();
-        else m_d2On.invalidate();
-    }
     if (!waitFor([this, lamp, seen] { return m_lampSeq[lamp] > seen; }, scaled(3000), error,
                  QStringLiteral("The instrument did not report the lamp's state.")))
         return false;
@@ -1252,6 +1291,10 @@ bool VwrDriver::setLamp(const QString& key, bool on, QJsonObject* state, QString
                                 .arg(d2 ? QStringLiteral("deuterium") : QStringLiteral("tungsten"),
                                      now ? QStringLiteral("on") : QStringLiteral("off"));
         return false;
+    }
+    if (d2) {   // confirmed: on starts the wait, off ends it
+        if (on) m_d2On = sent;
+        else m_d2On.invalidate();
     }
     if (state) *state = lampState();
     return true;
@@ -1262,17 +1305,21 @@ bool VwrDriver::setLamp(const QString& key, bool on, QJsonObject* state, QString
 // What a live reading at nm is corrected by: the baseline scan there (the session keeps it only when it is the blank
 // it names), else the auto zero, else nothing.
 double VwrDriver::zeroAt(double nm) const {
+    // an auto zero taken after the baseline scan is the newer blank at its wavelength (within 0.1 nm)
+    if (m_zeroNewer && std::isfinite(m_zero) && std::isfinite(nm) && std::abs(nm - m_zeroNm) <= 0.1 + 1e-9) return m_zero;
     const double b = std::isfinite(nm) ? baselineAt(nm) : NAN;
     return std::isfinite(b) ? b : std::isfinite(m_zero) ? m_zero : 0;
 }
 
 double VwrDriver::baselineAt(double nm) const {
-    const QVector<double>&x = m_baseline.x, &y = m_baseline.y;   // downward
-    if (x.size() < 2 || nm > x.first() + 0.011 || nm < x.last() - 0.011) return NAN;
+    const QVector<double>&x = m_baseline.x, &y = m_baseline.y;   // downward (a scan), or upward (a loaded one)
+    if (x.size() < 2 || x.size() != y.size()) return NAN;
+    const bool down = x.first() > x.last();
+    if (nm > std::max(x.first(), x.last()) + 0.011 || nm < std::min(x.first(), x.last()) - 0.011) return NAN;
     int lo = 0, hi = int(x.size()) - 1;
     while (hi - lo > 1) {
         const int m = (lo + hi) / 2;
-        (x[m] >= nm ? lo : hi) = m;
+        ((down ? x[m] >= nm : x[m] <= nm) ? lo : hi) = m;
     }
     const double t = std::min(1.0, std::max(0.0, (nm - x[lo]) / (x[hi] - x[lo])));
     return y[lo] + t * (y[hi] - y[lo]);
@@ -1297,6 +1344,7 @@ bool VwrDriver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, con
     m_scanning = true;
     const auto end = [this] { m_scanning = false; };
     if (!sendCmd(0x33, {}, error)) return end(), false;
+    m_lastNm = NAN;   // the grating moves: known again from the points, or the last one at the end
     connectStep(QStringLiteral("scanning"));
     // the instrument first drives to the high end (8 s from 400 to 700 nm on the instrument, longer from further away)
     if (!waitFor([this, &stop] { return m_scanStarted || stop; }, scaled(60000), error,
@@ -1305,6 +1353,9 @@ bool VwrDriver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, con
         return end(), false;
     }
     const bool withBase = !isBaseline && std::isfinite(baselineAt(r.hi / 10.0)) && std::isfinite(baselineAt(r.lo / 10.0));
+    // a point reported a little outside the baseline's ends (both ends are inside it) takes the end's value
+    const double bLo = withBase ? std::min(m_baseline.x.first(), m_baseline.x.last()) : 0,
+                 bHi = withBase ? std::max(m_baseline.x.first(), m_baseline.x.last()) : 0;
     Spectrum s;
     s.instrument = kind();
     s.ordinate = kAbs;
@@ -1313,14 +1364,14 @@ bool VwrDriver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, con
     quiet.start();
     shown.start();
     int taken = 0;
-    bool stopped = false, lostAtEnd = false;
+    bool stopped = false, lostAtEnd = false, endedAtEnd = false;
     while (true) {
         receive(20);
         while (taken < m_points.size() && s.size() < r.points) {
             const Reading& q = m_points[taken++];
             const double nm = std::isfinite(q.nm) ? q.nm : (r.hi - s.size() * r.step) / 10.0;
             s.x.append(nm);
-            s.y.append(q.absorbance(true) - (withBase ? baselineAt(nm) : 0));
+            s.y.append(q.absorbance(true) - (withBase ? baselineAt(std::clamp(nm, bLo, bHi)) : 0));
             quiet.restart();
         }
         if (progress && (shown.elapsed() > 200 || s.size() == r.points)) {
@@ -1332,6 +1383,7 @@ bool VwrDriver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, con
             QString e;   // a missing end frame is noted; a lost connection is reported (the points are kept)
             if (!waitFor([this] { return m_scanEnded; }, scaled(2000), &e, {})) {
                 if (m_io->lost()) lostAtEnd = true;
+                else if (m_linkEnded) endedAtEnd = true;
                 else m_io->note(QStringLiteral("no scan end (38) after the last point"));
             }
             break;
@@ -1353,8 +1405,15 @@ bool VwrDriver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, con
             if (error) *error = QStringLiteral("The connection was lost. Check the cable and connect again.");
             return false;
         }
+        if (m_linkEnded) {   // the instrument left PC mode (the port still open)
+            end();
+            return linkLost(error);
+        }
     }
     end();
+    // where the grating is now: at the last point of a whole scan; unknown after a stop (until it reports)
+    if (!stopped && !s.isEmpty() && s.size() >= r.points) m_lastNm = s.x.last();
+    else m_lastNm = NAN;
     if (s.isEmpty()) {
         if (error) *error = stopped ? QStringLiteral("stopped before the first point") : QStringLiteral("The scan gave no points.");
         return false;
@@ -1377,6 +1436,7 @@ bool VwrDriver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, con
         if (error) *error = QStringLiteral("The connection was lost. Check the cable and connect again.");
         return false;
     }
+    if (endedAtEnd) return linkLost(error);   // the points are kept
     if (stopped) {
         if (error) *error = QStringLiteral("stopped after %1 of %2 points").arg(s.size()).arg(r.points);
         return false;
@@ -1393,6 +1453,7 @@ bool VwrDriver::baseline(const ScanParams& p, const ProgressFn& progress, const 
     Spectrum s;
     if (!rawScan(p, true, &s, progress, stop, error)) return false;
     m_baseline = s;
+    m_zeroNewer = false;   // the newest blank: the baseline scan
     return true;
 }
 
@@ -1433,16 +1494,17 @@ bool VwrDriver::kinetics(double stepS, int points, Spectrum* out, const Progress
         if (m_liveCount == lastCount) {   // none since the last point: wait for the next (never the same one twice)
             Reading fresh;
             QString e;
-            if (!freshReading(&fresh, &e)) {
+            if (!freshReading(&fresh, &e, &stop)) {
                 if (e == QStringLiteral("stopped")) break;
                 *out = s;
                 if (error) *error = e;
                 return false;
             }
+            if (stop) break;
         }
         lastCount = m_liveCount;
         s.x.append(i * stepS);
-        s.y.append(m_live.absorbance() - (std::isfinite(m_zero) ? m_zero : 0));
+        s.y.append(m_live.absorbance() - zeroAt(m_lastNm));   // as a single reading: the baseline or the auto zero
         if (progress) progress(s.size(), points, s);
     }
     *out = s;
