@@ -69,10 +69,12 @@ void VwrSimulator::handle(const Frame& f) {
             reply(0x09, QByteArray(1, char(m_linkReply)));
             return;
         }
-        reply(0x09, QByteArray(1, char(ok ? 1 : 0)));
+        const bool late = ok && !d.isEmpty() && m_lateLink > 0;   // still starting: a step now, the answer much later
+        if (late) reply(0x06, QByteArray(1, '\0'));
+        reply(0x09, QByteArray(1, char(ok ? 1 : 0)), late ? m_lateLink : 0.002);
         if (ok && !m_linked) {
             m_linked = true;
-            m_nextTick = now() + 0.1;
+            m_nextTick = now() + 0.1 + (late ? m_lateLink : 0);
             if (m_cold || !m_questions.isEmpty()) {   // the start-up steps, 0.2 s apart
                 double t = 0.05;
                 for (int n : {0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15}) {
@@ -114,7 +116,9 @@ void VwrSimulator::handle(const Frame& f) {
     // byte 2's low nibble is the number of channels (byte 1's differs, so that a mix-up shows)
     case 0x05: reply(0x05, QByteArray::fromHex(m_channels == 2 ? "00010223" : "00020123")); break;
     case 0x07: reply(0x07, QByteArrayLiteral("SIM 1.0\0")); break;
-    case 0x0A: reply(0x0A, QByteArrayLiteral("UV-3100PC\0")); break;
+    case 0x0A:
+        if (!m_text0A.isEmpty()) reply(0x0A, m_text0A.toLatin1() + '\0');
+        break;
     case 0x10: {
         if (!m_dropLink.isEmpty()) {   // the instrument ends the link right after the questions
             m_linked = false;
@@ -261,6 +265,9 @@ bool VwrSimulator::setOption(const QString& key, const QJsonValue& v, QString* e
         m_linked = false;
         reply(0x02);
     } else if (key == "relink") reply(0x09, QByteArray(1, char(1)));   // an unsolicited 09 01, now
+    else if (key == "text_0a") m_text0A = v.toString();   // the answer to 0A ("": none)
+    else if (key == "late_link") m_lateLink = std::max(0.0, v.toDouble());
+    else if (key == "send_0a") reply(0x0A, v.toString().toLatin1() + '\0');   // an unsolicited 0A, now
     else if (key == "link_reply") m_linkReply = v.toInt(-1);
     else if (key == "ask_link") m_askLink = v.toBool();
     else if (key == "mute_after_no") m_muteAfterNo = v.toBool();

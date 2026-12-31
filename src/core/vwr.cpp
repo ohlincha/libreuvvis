@@ -414,6 +414,17 @@ bool keyEntries(const QString& iniPath, QVector<KeyEntry>* entries, int* index, 
 
 QString plainSerialOf(const QString& s) { return plainSerial(s); }
 
+QString serialMatch(const QString& selected, const QString& reported) {
+    const QString a = plainSerial(selected), b = plainSerial(reported);
+    if (a.isEmpty() || b.isEmpty()) return QStringLiteral("unknown");
+    return a == b ? QStringLiteral("match") : QStringLiteral("mismatch");
+}
+
+QString serialMismatchText(const QString& selected, const QString& reported) {
+    return QStringLiteral("Serial mismatch: selected %1, instrument reported %2. Check the rear label and the selected "
+                          "instrument before measuring.").arg(selected, reported);
+}
+
 // The local file: [numbers] number=serial, [ports] port=entry (the key entry last linked on that port).
 struct LocalFile {
     QMap<int, QString> numbers;
@@ -764,7 +775,12 @@ void VwrDriver::handle(const Frame& f) {
         }
         break;
     case 0x07: m_text07 = text(d); break;
-    case 0x0A: m_text0A = text(d); break;
+    case 0x0A: {
+        const QString t = text(d);
+        if (!m_connecting && t != m_text0A) m_io->note(QStringLiteral("0A after connecting: the instrument reports %1").arg(t.isEmpty() ? QStringLiteral("nothing") : t));
+        m_text0A = t;
+        break;
+    }
     case 0x09: {   // the link's answer, handled here wherever it comes
         if (d.isEmpty()) break;
         const int v = quint8(d[0]);
@@ -918,6 +934,7 @@ bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
         if (entryUsed <= 0) entryUsed = index > 0 ? index : 1;
         for (const KeyEntry& k : entries)
             if (k.entry == entryUsed) serial = k.serial;
+        m_selectedSerial = serial;
         if (!m_expectSerial.isEmpty() && plainSerialOf(m_expectSerial) != serial) {   // the file changed since the choice
             if (error) *error = QStringLiteral("The key file %1 has changed since the instrument was chosen (entry %2 is "
                                                "now %3, not %4). Choose the instrument again.")
@@ -938,6 +955,7 @@ bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
     m_versionSeen = false;
     m_items.clear();
     connectStep(QStringLiteral("linking"));
+    const qint64 framesBefore = m_framesIn;
     listen(scaled(300));   // anything still on its way (a link asked for and given here counts)
     const QString noAnswer = QStringLiteral("No answer from the instrument. Check that it is switched on and in PC mode "
                                             "(System Utility, Connect to PC), and that the right port is chosen.");
@@ -945,18 +963,20 @@ bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
         m_linkReply = -1;
         if (!sendCmd(0x09, linkData(texts.value(0), texts.value(1), texts.value(2)), error)) return false;
     }
-    // the answer: 01 linked, 00 refused, FF answered at once by handle() (wait again), or a start-up question
-    // The answer can come late: during the end of the start-up (12-30, after 3 s). So it waits on in 3 s windows while
-    // the instrument still sends anything, up to 60 s in all.
+    // the answer: 01 linked, 00 refused, FF answered at once by handle() (wait again), or a start-up question.
+    // A refusal comes at once, so a silent instrument is given up after one quiet 3 s window. But the answer can come
+    // late, at the end of the start-up (12-30, after 3 s): while the instrument is starting (it has sent anything
+    // since connecting began, or its start-up steps are not finished) the wait goes on to 60 s in all, quiet or not.
+    // Stop (cancel) ends it at once.
     QElapsedTimer linkTime;
     linkTime.start();
     for (int window = 0;; ++window) {
         const int again = m_linkAgain;
-        const qint64 heard = m_framesIn;
         QString e;
         const bool got = waitFor([this, again] { return m_linkReply >= 0 || m_question || m_linkAgain != again; },
                                  scaled(3000), &e, noAnswer);
-        if (!got && e == noAnswer && m_framesIn > heard && linkTime.elapsed() < scaled(60000)) {
+        const bool starting = m_framesIn > framesBefore || (m_progress >= 0 && m_progress < 15);
+        if (!got && e == noAnswer && starting && linkTime.elapsed() < scaled(60000)) {
             --window;
             continue;
         }
@@ -970,14 +990,14 @@ bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
         }
         if (m_linkReply == 1) break;
         if (m_linkReply == 0) {
+            // 09 00 is the only refusal and says nothing about its cause; no retry (one try per connect)
             const int n = numberOf(serial);
-            const QString which = !useFiles ? QStringLiteral("simulator")
-                                  : n ? QStringLiteral("instrument %1, %2").arg(n).arg(serial)
-                                  : !serial.isEmpty() ? serial
-                                                      : QStringLiteral("entry %1 in %2").arg(entryUsed).arg(ini);
-            // 09 00 is the only refusal; it does not say the key texts are wrong (an A-102 switched off gives it too)
-            if (error) *error = QStringLiteral("The instrument refused the link (chosen: %1). Possible causes: another instrument chosen; an A-102 constant-temperature unit connected but switched off (switch it on before the instrument, or unplug it). Switch the instrument off and on before connecting again.")
-                                    .arg(which);
+            const QString which = !useFiles || serial.isEmpty() ? QString()
+                                  : n ? QStringLiteral(" Selected: instrument %1, %2.").arg(n).arg(serial)
+                                      : QStringLiteral(" Selected: %1.").arg(serial);
+            if (error) *error = QStringLiteral("The instrument refused the PC link (09 00). Check the selected instrument and "
+                                               "allow start-up to finish. For a fresh test, switch both units off, disconnect "
+                                               "the A-102 cable, then restart the spectrophotometer.") + which;
             return false;
         }
         if (m_linkReply > 1) {
@@ -1013,13 +1033,11 @@ bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
         if (!m_question) break;
         if (!answerQuestion(error)) return false;
     }
-    QJsonObject id;
+    QJsonObject id = liveIdentity();
     id["model"] = displayName();
-    id["text_0a"] = m_text0A;
     id["text_07"] = m_text07;
-    if (m_versionSeen)
-        id["prom"] = QStringLiteral("%1.%2").arg(m_version >> 12, 0, 16).arg(m_version & 0xFFF, 3, 16, QChar('0')).toUpper();
     id["channels"] = m_channels;
+    if (id["serial_match"].toString() == "mismatch") m_io->note(serialMismatchText(serial, m_text0A));
     id["initialised"] = true;
     id["simulated"] = sim;
     if (useFiles) {
@@ -1031,6 +1049,15 @@ bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
     }
     *identity = id;
     return true;
+}
+
+QJsonObject VwrDriver::liveIdentity() const {
+    QJsonObject id{{"text_0a", m_text0A}, {"reported_serial", m_text0A},
+                   {"serial_match", serialMatch(m_selectedSerial, m_text0A)}};
+    if (!m_selectedSerial.isEmpty()) id["selected_serial"] = m_selectedSerial;
+    if (m_versionSeen)
+        id["prom"] = QStringLiteral("%1.%2").arg(m_version >> 12, 0, 16).arg(m_version & 0xFFF, 3, 16, QChar('0')).toUpper();
+    return id;
 }
 
 QString VwrDriver::questionError(int q) {
@@ -1084,6 +1111,7 @@ void VwrDriver::resetState() {
     m_channels = 1;
     m_text07.clear();
     m_text0A.clear();
+    m_selectedSerial.clear();
     m_d2 = m_w = -1;
     m_d2On.invalidate();
     m_lastNm = NAN;
@@ -1187,6 +1215,7 @@ void VwrDriver::fill(InstrumentStatus* st) const {
     QStringList warnings;
     if (m_warnRange) warnings << QStringLiteral("Wavelength out of range: restart the instrument.");
     if (m_warnD2) warnings << QStringLiteral("Deuterium lamp energy too low.");
+    if (serialMatch(m_selectedSerial, m_text0A) == "mismatch") warnings << serialMismatchText(m_selectedSerial, m_text0A);
     if (!warnings.isEmpty()) {
         x["warning"] = warnings.join(' ');
         x["warnings"] = QJsonArray::fromStringList(warnings);

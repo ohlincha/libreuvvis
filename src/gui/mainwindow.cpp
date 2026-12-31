@@ -2667,9 +2667,14 @@ void MainWindow::askVwrNumber() {
     const QJsonObject st = m_session.state(), id = st["identity"].toObject();
     const QString serial = id["serial"].toString();
     if (st["simulated"].toBool() || id["simulated"].toBool() || serial.isEmpty() || id.contains("instrument_number")) return;
+    // the selected serial is confirmed only when the instrument reported the same; on a mismatch nothing is asked
+    const QString match = id["serial_match"].toString();
+    if (match == "mismatch") return message(st["identity_warning"].toString(), true);
     bool ok = false;
+    const QString linked = match == "match" ? QStringLiteral("Linked to %1.").arg(serial)
+                                            : QStringLiteral("Linked with the entry for %1 (the instrument did not report its serial).").arg(serial);
     const int n = QInputDialog::getInt(this, "Instrument number",
-                                       QStringLiteral("Linked to %1. Which number is written on the front of this instrument?").arg(serial),
+                                       linked + " Which number is written on the front of this instrument?",
                                        1, 1, 999, 1, &ok);
     if (!ok) return;
     const QJsonObject r = run({{"cmd", "vwr_number"}, {"number", n}, {"serial", serial}});
@@ -3182,6 +3187,21 @@ void MainWindow::refresh() {
     m_dot->setColor(connected ? th.green : busy ? th.accent : th.faint);   // the connection state
     refreshInit(st);
     m_pillName->setText(connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"));
+    {   // VWR UV-3100PC: who it is, as short fields in the pill's tooltip; a serial mismatch also in the pill
+        const QJsonObject idn = st["identity"].toObject();
+        const auto field = [&idn](const char* k, const QString& none) {
+            const QString v = idn[k].isDouble() ? QString::number(idn[k].toInt()) : idn[k].toString();
+            return v.isEmpty() ? none : v;
+        };
+        const bool vwrId = connected && kind == "uv3100pc";
+        if (vwrId && idn["serial_match"].toString() == "mismatch") state += " · serial mismatch";
+        m_pillName->parentWidget()->setToolTip(
+            !vwrId ? QString()
+                   : QStringLiteral("Front number: %1\nSelected serial: %2\nReported serial: %3\nPROM: %4")
+                             .arg(field("instrument_number", "not set"), field("selected_serial", "none"),
+                                  field("reported_serial", "unknown"), field("prom", "unknown")) +
+                         (st["identity_warning"].toString().isEmpty() ? QString() : "\n\n" + st["identity_warning"].toString()));
+    }
     m_pillModel->setText(state);
     m_pillModel->setVisible(!state.isEmpty());
     if (m_disconnectWhenIdle && !busy) {

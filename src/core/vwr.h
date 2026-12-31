@@ -127,6 +127,11 @@ bool keyEntries(const QString& iniPath, QVector<KeyEntry>* entries, int* index, 
 bool readKeyFile(const QString& iniPath, QByteArray* bytes, QString* error);
 void keyEntriesOf(const QMap<QString, QMap<QString, QString>>& ini, QVector<KeyEntry>* entries, int* index);
 QString plainSerialOf(const QString& serial);   // letters and digits, upper case (as the serials are compared)
+// The serial number chosen (from the key file) against the one the instrument reported (0A): "match", "mismatch",
+// or "unknown" when either is empty. Compared as plainSerialOf.
+QString serialMatch(const QString& selected, const QString& reported);
+// The warning for a mismatch (non-blocking): "Serial mismatch: selected X, instrument reported Y. ..."
+QString serialMismatchText(const QString& selected, const QString& reported);
 
 // The instrument numbers (written on the front of each instrument) and the serial number each belongs to. Kept in
 // a file of this computer (vwr-instruments.ini next to the settings), never in the program: learned the first time an
@@ -184,6 +189,9 @@ public:
     bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error) override;
     void pump() override { receive(0); }
     bool linkEnded() const override { return m_linkEnded; }   // left PC mode after connecting
+    // text_0a and reported_serial (the 0A reply, "" if none yet), selected_serial (the key file's serial chosen, if
+    // any), serial_match, prom (once 05 was answered)
+    QJsonObject liveIdentity() const override;
 
     // A time series at the present wavelength, as the vendor program takes it: the latest live reading at each tick of
     // a timer of stepS seconds (the first at once). x = time (s), y = A.
@@ -243,6 +251,7 @@ private:
     vwr::Table m_table{};
     vwr::Parser m_parser{vwr::Table{}, vwr::kFromInstrument, vwr::instrumentCodes()};
     QString m_ini, m_expectSerial;
+    QString m_selectedSerial;        // the serial of the key entry used for the link ("": simulator, or none)
     int m_entry = 0;
     bool m_ownFiles = false, m_requireVendor = false;
     int m_answerNo = 0;              // the question the operator allowed one "No" to (0: none)
@@ -293,6 +302,8 @@ private:
 // way when asked 10), "relink" (an unsolicited 09 01 now), "unlink" (02 now), "live_nm" (false: one-channel live readings without
 // wavelength), "question" (7 or 14: the
 // start-up stops at that question; a list [7, 14]: one after the other, each after an F2), "refuse_link" (09 00),
+// "text_0a" (the answer to 0A, default "UV-3100PC"; "": no answer), "send_0a" (an unsolicited 0A with this text now),
+// "late_link" (seconds: a start-up step at once, then the link's answer this late, nothing in between),
 // "link_reply" (this answer to the link data, e.g. 255: then 09 without data links), "ask_link" (00 once the port is
 // open), "mute_after_no" (silent after an F2), "warnings" (status
 // 0A and 0B with the value 0), "lamp_reply" ("none", "wrong"), "scan_end" ("point", "extra"),
@@ -334,6 +345,8 @@ private:
     int m_channels = 1;
     QString m_gotoMode;         // "ff_only": FF 17 without positions; "wrong_stop": 5 nm off
     QStringList m_keyTexts;
+    QString m_text0A = QStringLiteral("UV-3100PC");
+    double m_lateLink = 0;
     int m_nm = 5000, m_target = -1;   // nm x 10
     int m_d2 = 1, m_w = 1;
     double m_nextTick = -1;

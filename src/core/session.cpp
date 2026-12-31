@@ -177,6 +177,8 @@ QJsonObject Session::state() const {
     o["simulated"] = m_simulated;
     o["dry_run"] = m_dryRun;
     o["identity"] = m_identity;
+    if (m_identity.value("serial_match").toString() == "mismatch")   // (VWR) also in the status warnings
+        o["identity_warning"] = vwr::serialMismatchText(m_identity["selected_serial"].toString(), m_identity["reported_serial"].toString());
     o["connection_key"] = connKey();   // what a blank belongs to
     QJsonObject st = m_status.toJson();
     if (m_statusTime > 0) st["age_s"] = std::round((nowEpoch() - m_statusTime) * 10) / 10;
@@ -431,6 +433,15 @@ QJsonObject Session::handleCommand(const QJsonObject& r) {
         QString e;
         if (!vwr::setInstrumentNumber(r["number"].toInt(), r["serial"].toString(), &e)) return err(e);
         m_log.note(QStringLiteral("VWR instrument number %1 = %2").arg(r["number"].toInt()).arg(r["serial"].toString()));
+        {   // the instrument connected now, if it is that one: its number shows at once
+            QMutexLocker l(&m_mutex);
+            const QString sel = m_identity.value("serial").toString();
+            if (m_kind == "uv3100pc" && !sel.isEmpty() && vwr::plainSerialOf(sel) == vwr::plainSerialOf(r["serial"].toString())) {
+                if (r["number"].toInt() > 0) m_identity["instrument_number"] = r["number"].toInt();
+                else m_identity.remove("instrument_number");
+            }
+        }
+        emit stateChanged();
         return ok({{"number", r["number"].toInt()}, {"serial", r["serial"].toString()}});
     }
     if (cmd == "sim") return cmdSim(r);
@@ -883,6 +894,12 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
                {"changed", QJsonArray::fromStringList(changed)}});
 }
 
+// The instrument's own reports end with the connection (the choice made, serial and key entry, stays).
+static void clearReported(QJsonObject* id) {
+    for (const char* k : {"text_0a", "text_07", "prom", "reported_serial"}) id->remove(k);
+    if (id->contains("serial_match")) (*id)["serial_match"] = "unknown";
+}
+
 QJsonObject Session::cmdDisconnect() {
     if (m_busy) return err("busy with " + m_job + "; stop it first");
     QMetaObject::invokeMethod(m_worker, [this] {
@@ -897,6 +914,7 @@ QJsonObject Session::cmdDisconnect() {
         m_connected = false;
         m_status = {};
         m_transportDesc.clear();
+        clearReported(&m_identity);
     }
     m_log.note("disconnected");
     emit stateChanged();
@@ -1389,6 +1407,8 @@ void Session::pollStatus() {   // worker thread
     InstrumentStatus st;
     QString e;
     const bool r = m_driver->status(&st, &e);
+    const QJsonObject live = m_driver->liveIdentity();
+    QJsonObject changedId;
     {
         QMutexLocker l(&m_mutex);
         if (r) {
@@ -1398,8 +1418,23 @@ void Session::pollStatus() {   // worker thread
         } else {
             m_statusError = e;
         }
+        bool changed = false;   // a late reply (VWR: 0A after connecting) updates the identity
+        for (auto it = live.begin(); it != live.end(); ++it)
+            if (m_identity.value(it.key()) != it.value()) {
+                m_identity[it.key()] = it.value();
+                changed = true;
+            }
+        if (changed && m_connected) changedId = m_identity;
     }
     m_inPoll = false;
+    if (!changedId.isEmpty()) {
+        m_log.note("the instrument's identity changed: reported serial " +
+                   (changedId["reported_serial"].toString().isEmpty() ? QStringLiteral("unknown") : changedId["reported_serial"].toString()) +
+                   " (" + changedId["serial_match"].toString() + ")");
+        if (changedId["serial_match"].toString() == "mismatch")
+            m_log.note(vwr::serialMismatchText(changedId["selected_serial"].toString(), changedId["reported_serial"].toString()));
+        m_log.event({{"kind", "identity"}, {"identity", changedId}, {"update", true}});
+    }
     if (!r && dropIfLost()) {
         QMetaObject::invokeMethod(this, [this] { reportResult("connection", false, lostMessage()); },
                                   Qt::QueuedConnection);
@@ -1430,6 +1465,7 @@ bool Session::dropIfLost() {
         m_connected = false;
         m_status = {};
         m_transportDesc.clear();
+        clearReported(&m_identity);
     }
     m_log.note(m_linkEndedDrop ? "disconnected: the instrument ended the link" : "disconnected: the adapter was unplugged");
     return true;

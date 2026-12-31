@@ -202,7 +202,8 @@ private slots:
         w.d.setKeyEntry(2);
         w.sim->setOption("key_texts", QJsonArray{"THIRDKEY01", "THIRD002", "THIR03"}, nullptr);
         QVERIFY(!w.connect());
-        QVERIFY2(w.e.contains("refused the link") && w.e.contains("XYZ0000002") && w.e.contains("off and on"), qPrintable(w.e));
+        QVERIFY2(w.e.contains("refused the PC link (09 00)") && w.e.contains("Selected: XYZ0000002.") &&
+                     w.e.contains("switch both units off") && !w.e.contains(f.fileName()), qPrintable(w.e));
         QCOMPARE(w.sent().count(0x09), 1);
 
         // the session: vwr_number, and the list for the connect dialog
@@ -349,7 +350,7 @@ private slots:
         w.sim->setOption("key_texts", QJsonArray{"OTHER", "TEXTS", "HERE"}, nullptr);
         w.d.setKeyFile(f.fileName());
         QVERIFY(!w.connect());
-        QVERIFY(w.e.contains("refused the link"));
+        QVERIFY(w.e.contains("refused the PC link"));
     }
 
     void linkAndQueries() {
@@ -375,7 +376,7 @@ private slots:
         Rig r;
         r.sim->setOption("refuse_link", true, nullptr);
         QVERIFY(!r.connect());
-        QVERIFY(r.e.contains("refused the link"));
+        QVERIFY(r.e.contains("refused the PC link"));
         Rig s;
         s.sim->setOption("off", true, nullptr);
         QVERIFY(!s.connect());
@@ -541,7 +542,7 @@ private slots:
         Rig z;   // 00: refused
         z.sim->setOption("link_reply", 0, nullptr);
         QVERIFY(!z.connect());
-        QVERIFY(z.e.contains("refused the link"));
+        QVERIFY(z.e.contains("refused the PC link"));
         bool noted = false;
         for (const TrafficEntry& x : z.log.tail(200)) noted = noted || x.text.contains("09 00: link refused");
         QVERIFY(noted);
@@ -1272,6 +1273,136 @@ private slots:
         QCOMPARE(s.spectrum().size(), 21);
         QCOMPARE(run({{"cmd", "read_at"}, {"nm", 500}}), QString());
         QCOMPARE(run({{"cmd", "disconnect"}}), QString());
+    }
+
+    // The serial chosen (key file) and the one the instrument reports (0A): match, missing, mismatch, late, cleared.
+    void serialIdentity() {
+        QTemporaryDir dir;
+        QFile f(dir.path() + "/key.ini");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("[Instrument]\r\nIndex=0\r\n[Instrument 1]\r\nSN1=XYZ0000001\r\nPASS1=FIRSTKEY01\r\nPASS2=FIRST002\r\nPASS3=FIRS03\r\n");
+        f.close();
+        setNumbersFile(dir.path() + "/vwr-instruments.ini");
+        const auto rig = [&f](Rig& r, const QString& reported) {
+            r.d.setKeyFile(f.fileName());
+            r.sim->setOption("key_texts", QJsonArray{"FIRSTKEY01", "FIRST002", "FIRS03"}, nullptr);
+            r.sim->setOption("text_0a", reported, nullptr);
+        };
+        QCOMPARE(serialMatch("xyz-0000001", "XYZ 0000001"), QStringLiteral("match"));
+        QCOMPARE(serialMatch("XYZ0000001", ""), QStringLiteral("unknown"));
+        QCOMPARE(serialMatch("", "XYZ0000001"), QStringLiteral("unknown"));
+        QCOMPARE(serialMatch("XYZ0000001", "XYZ0000002"), QStringLiteral("mismatch"));
+        {   // the same (written differently)
+            Rig r;
+            rig(r, "xyz-0000001");
+            QJsonObject id;
+            QVERIFY2(r.d.connectInstrument(&id, &r.e), qPrintable(r.e));
+            QCOMPARE(id["serial"].toString(), QStringLiteral("XYZ0000001"));
+            QCOMPARE(id["selected_serial"].toString(), QStringLiteral("XYZ0000001"));
+            QCOMPARE(id["reported_serial"].toString(), QStringLiteral("xyz-0000001"));
+            QCOMPARE(id["text_0a"].toString(), QStringLiteral("xyz-0000001"));
+            QCOMPARE(id["serial_match"].toString(), QStringLiteral("match"));
+            QVERIFY(!id["prom"].toString().isEmpty());
+            QCOMPARE(id["key_entry"].toInt(), 1);
+            InstrumentStatus st;
+            QVERIFY(r.d.status(&st, &r.e));
+            QVERIFY(!st.extra.contains("warnings"));
+        }
+        {   // none reported: unknown; reported late: updated
+            Rig r;
+            rig(r, "");
+            QJsonObject id;
+            QVERIFY2(r.d.connectInstrument(&id, &r.e), qPrintable(r.e));
+            QCOMPARE(id["text_0a"].toString(), QString());
+            QCOMPARE(id["reported_serial"].toString(), QString());
+            QCOMPARE(id["serial_match"].toString(), QStringLiteral("unknown"));
+            r.sim->setOption("send_0a", "XYZ0000002", nullptr);
+            InstrumentStatus st;
+            for (int i = 0; i < 50 && r.d.liveIdentity()["reported_serial"].toString().isEmpty(); ++i) r.d.status(&st, &r.e);
+            QCOMPARE(r.d.liveIdentity()["reported_serial"].toString(), QStringLiteral("XYZ0000002"));
+            QCOMPARE(r.d.liveIdentity()["serial_match"].toString(), QStringLiteral("mismatch"));
+            QVERIFY(r.d.status(&st, &r.e));   // not blocking: a warning
+            const QString w = st.extra["warnings"].toArray().last().toString();
+            QCOMPARE(w, QStringLiteral("Serial mismatch: selected XYZ0000001, instrument reported XYZ0000002. Check the rear "
+                                       "label and the selected instrument before measuring."));
+            bool noted = false;
+            for (const TrafficEntry& e : r.log.tail(100000)) noted = noted || e.text.contains("0A after connecting");
+            QVERIFY(noted);
+            r.d.disconnect();   // nothing of it stays
+            QCOMPARE(r.d.liveIdentity()["reported_serial"].toString(), QString());
+            QCOMPARE(r.d.liveIdentity()["serial_match"].toString(), QStringLiteral("unknown"));
+            QVERIFY(!r.d.liveIdentity().contains("selected_serial"));
+        }
+        {   // another: mismatch at connect, warned in the log
+            Rig r;
+            rig(r, "XYZ0000009");
+            QJsonObject id;
+            QVERIFY2(r.d.connectInstrument(&id, &r.e), qPrintable(r.e));
+            QCOMPARE(id["serial_match"].toString(), QStringLiteral("mismatch"));
+            bool warned = false;
+            for (const TrafficEntry& e : r.log.tail(100000)) warned = warned || e.text.startsWith("Serial mismatch: selected XYZ0000001");
+            QVERIFY(warned);
+        }
+        // the session: a late 0A updates the identity (and the log); disconnecting clears what was reported
+        Session s;
+        QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"time_scale", 0.01}})["ok"].toBool());
+        for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
+        QVERIFY(s.isConnected());
+        QJsonObject idn = s.state()["identity"].toObject();
+        QCOMPARE(idn["reported_serial"].toString(), QStringLiteral("UV-3100PC"));
+        QCOMPARE(idn["serial_match"].toString(), QStringLiteral("unknown"));   // the simulator: no serial chosen
+        QVERIFY(s.handle({{"cmd", "sim"}, {"key", "send_0a"}, {"value", "SIM0000042"}})["ok"].toBool());
+        s.handle({{"cmd", "poll"}, {"interval_ms", 50}});
+        for (int i = 0; i < 300 && s.state()["identity"].toObject()["reported_serial"].toString() != "SIM0000042"; ++i) QTest::qWait(10);
+        QCOMPARE(s.state()["identity"].toObject()["reported_serial"].toString(), QStringLiteral("SIM0000042"));
+        QCOMPARE(s.state()["identity"].toObject()["text_0a"].toString(), QStringLiteral("SIM0000042"));
+        bool logged = false;
+        for (const TrafficEntry& e : s.log()->tail(100000)) logged = logged || e.text.contains("reported serial SIM0000042");
+        QVERIFY(logged);
+        QVERIFY(s.handle({{"cmd", "disconnect"}})["ok"].toBool());
+        idn = s.state()["identity"].toObject();
+        QVERIFY(!idn.contains("reported_serial") && !idn.contains("text_0a") && !idn.contains("prom"));
+        QCOMPARE(idn["serial_match"].toString(), QStringLiteral("unknown"));
+    }
+
+    // 09 00: one try, no retry, a plain message without the file's path
+    void refusalText() {
+        Rig r;
+        r.sim->setOption("refuse_link", true, nullptr);
+        QVERIFY(!r.connect());
+        QCOMPARE(r.e, QStringLiteral("The instrument refused the PC link (09 00). Check the selected instrument and allow "
+                                     "start-up to finish. For a fresh test, switch both units off, disconnect the A-102 "
+                                     "cable, then restart the spectrophotometer."));
+        QCOMPARE(r.sent().count(0x09), 1);
+    }
+
+    // The link's answer late in the start-up, after a long quiet time: waited for (to 60 s in all); a silent
+    // instrument is still given up after one quiet window; Stop ends the wait.
+    void lateLinkAnswer() {
+        Rig r(0.1);   // windows of 0.4 s (4 s simulated), the 60 s cap 6 s
+        r.sim->setOption("late_link", 15, nullptr);   // 1.5 s quiet after a first step
+        QElapsedTimer t;
+        t.start();
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        QVERIFY(t.elapsed() >= 1000);
+        QCOMPARE(r.sent().count(0x09), 1);
+        Rig s(0.1);
+        s.sim->setOption("off", true, nullptr);
+        t.restart();
+        QVERIFY(!s.connect());
+        QVERIFY(s.e.contains("No answer"));
+        QVERIFY(t.elapsed() < 1500);
+        Rig c(0.1);
+        c.sim->setOption("late_link", 50, nullptr);
+        std::thread stopper([&c] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+            c.cancel = true;
+        });
+        t.restart();
+        QVERIFY(!c.connect());
+        stopper.join();
+        QCOMPARE(c.e, QStringLiteral("stopped"));
+        QVERIFY(t.elapsed() < 2500);
     }
 
     // The link data (from the key file) never reach a log, a note, printed output or a file: not as the texts, not as
