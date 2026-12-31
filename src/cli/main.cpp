@@ -9,6 +9,7 @@
 #include "core/lambda.h"
 #include "core/shimadzu.h"
 #include "core/trafficlog.h"
+#include "core/vwr.h"
 #include "core/driver.h"
 #include "core/recording.h"
 #include "core/session.h"
@@ -358,6 +359,9 @@ struct Emulator {
     int dataFrames = 0;                   // frames streamed since the last command (printed as a count)
     QByteArray lastCmd;
     QElapsedTimer clock;
+    // VWR UV-3100PC: the PC's bytes are split into frames before anything is logged or printed, so that the link
+    // frame (09 with data from the key file) appears only as its command and length
+    std::unique_ptr<vwr::Parser> vwrParser;
 
     void command(const QByteArray& c) {
         flushData();
@@ -378,6 +382,24 @@ struct Emulator {
         dataFrames = 0;
     }
     void fromPc(const QByteArray& b) {
+        if (vwrParser) {   // frames only, as text; bytes that belong to no frame only counted
+            sim->feed(b);
+            const qint64 skipped = vwrParser->skipped();
+            for (const vwr::Frame& f : vwrParser->feed(b)) {
+                flushData();
+                const QString text = vwr::logText(f);
+                log.note("from the PC: " + text);
+                QString why;
+                const bool known = drv->checkCommand(QByteArray(1, char(f.cmd)) + f.data, &why);
+                QJsonObject o{{"t", clock.elapsed() / 1000.0}, {"pc", text}, {"known", known}};
+                if (!known) o["why"] = why;
+                print(o);
+                lastCmd = QString::number(f.cmd, 16).rightJustified(2, '0').toUpper().toLatin1();   // the command
+            }
+            if (vwrParser->skipped() != skipped)
+                log.note(QStringLiteral("from the PC: %1 bytes that belong to no frame").arg(vwrParser->skipped() - skipped));
+            return;
+        }
         log.data("in", b);   // "in" = from the vendor PC, as seen by the instrument
         sim->feed(b);
         if (kind == "uv2101pc") {
@@ -413,6 +435,8 @@ static int emulate(const QJsonObject& a) {
     em.sim = makeSimulator(em.kind);
     em.drv = makeDriver(em.kind);
     if (!em.sim || !em.drv) return fail("--instrument lambda750|uv2101pc", 2);
+    if (em.kind == "uv3100pc")   // the vendor program codes its frames with the instrument's table
+        em.vwrParser = std::make_unique<vwr::Parser>(vwr::instrumentTable(), vwr::kFromPc, vwr::pcCodes());
     const QString port = a["port"].toString();
     if (port.isEmpty()) return fail("--port COM3|/dev/ttyUSB0|pty", 2);
     for (const QString& k : {QStringLiteral("cold"), QStringLiteral("sample"), QStringLiteral("self_test_s"), QStringLiteral("answer")})

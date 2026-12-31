@@ -130,6 +130,11 @@ QVector<Frame> Parser::feed(const QByteArray& wire) {
     return out;
 }
 
+QString logText(const Frame& f) {
+    if (f.cmd == 0x09 && !f.data.isEmpty()) return QStringLiteral("09 (link), %1 data bytes, data hidden").arg(f.data.size());
+    return QString::fromLatin1(frame(f.addr, f.cmd, f.data).toHex(' ')).toUpper();
+}
+
 const QSet<quint8>& instrumentCodes() {
     static const QSet<quint8> s{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x09, 0x0A, 0x10, 0x11, 0x12, 0x13,
                                 0x14, 0x15, 0x17, 0x18, 0x19, 0x1B, 0x1F, 0x20, 0x21, 0x22, 0x2A, 0x2C, 0x2F, 0x30,
@@ -676,13 +681,16 @@ bool VwrDriver::sendCmd(quint8 cmd, const QByteArray& data, QString* error) {
         ok = false;
         why = QStringLiteral("F2 only once, to the question the operator answered No");
     }
+    // the link data are made from the user's key file: never in the log, in any form (nor the sum over them)
+    const bool hidden = cmd == 0x09 && !data.isEmpty();
     if (!ok) {
-        m_io->note("refused, not sent: " + QString::fromLatin1(frame(kFromPc, cmd, data).toHex(' ')).toUpper() + " (" + why + ")");
+        m_io->note(hidden ? QStringLiteral("refused, not sent: command 09, %1 data bytes, data hidden (%2)").arg(data.size()).arg(why)
+                          : "refused, not sent: " + QString::fromLatin1(frame(kFromPc, cmd, data).toHex(' ')).toUpper() + " (" + why + ")");
         if (error) *error = "command refused: " + why;
         return false;
     }
     if (cmd == 0xF2) m_answerNo = 0;   // used up, sent or not
-    if (!m_io->send(wire)) {
+    if (!(hidden ? m_io->sendHidden(wire, QStringLiteral("command 09 (link), %1 data bytes").arg(data.size())) : m_io->send(wire))) {
         if (error) *error = QStringLiteral("The connection was lost. Check the cable and connect again.");
         return false;
     }

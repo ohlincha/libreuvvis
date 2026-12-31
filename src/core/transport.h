@@ -46,6 +46,10 @@ public:
     QString fault() const { return m_fault; }
 
     bool send(const QByteArray& bytes);         // logged as "out"
+    // Sent, but its bytes (and so its checksum) never reach the log: one note with the direction, what it is (e.g.
+    // "command 09"), its length, "data hidden" and the outcome; the entry's time is the time. For data made from the
+    // user's key file.
+    bool sendHidden(const QByteArray& bytes, const QString& what);
     QByteArray receive(int timeoutMs);          // waits up to timeoutMs for some bytes; logged as "in"
     void note(const QString& text);
 

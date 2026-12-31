@@ -26,6 +26,17 @@ bool Transport::send(const QByteArray& bytes) {
     return writeRaw(bytes);
 }
 
+bool Transport::sendHidden(const QByteArray& bytes, const QString& what) {
+    const bool ok = writeRaw(bytes);
+    if (m_log)
+        m_log->note(QStringLiteral("out: %1, %2 bytes, data hidden: %3")
+                        .arg(what)
+                        .arg(bytes.size())
+                        .arg(!ok ? QStringLiteral("not sent (write failed)")
+                                 : isDryRun() ? QStringLiteral("sent to the simulator (dry run)") : QStringLiteral("sent")));
+    return ok;
+}
+
 QByteArray Transport::receive(int timeoutMs) {
     QByteArray b = readRaw(timeoutMs);
     if (m_log && !b.isEmpty()) m_log->data("in", b);

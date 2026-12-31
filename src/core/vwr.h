@@ -19,6 +19,8 @@
 #include <functional>
 #include <random>
 
+class TestVwr;   // (tests: the refusal of a command before it is sent)
+
 namespace uvvis {
 
 namespace vwr {
@@ -61,6 +63,9 @@ private:
     QByteArray m_buf;   // decoded
     qint64 m_skipped = 0;
 };
+// A frame for logs and printed output: the plain frame in hex ("FE 01 05 00 04"); the link frame with data (09, made
+// from the user's key file) only as "09 (link), 31 data bytes, data hidden", without its data or sum.
+QString logText(const Frame& f);
 const QSet<quint8>& instrumentCodes();   // what the instrument sends
 const QSet<quint8>& pcCodes();           // what the vendor program sends
 
@@ -208,6 +213,7 @@ public:
     double zero() const { return m_zero; }
 
 private:
+    friend class ::TestVwr;
     int scaled(int ms) const;
     static bool isQuestionCode(int n) { return n == 7 || n == 14; }
     bool sendCmd(quint8 cmd, const QByteArray& data, QString* error);

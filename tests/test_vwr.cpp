@@ -4,6 +4,7 @@
 #include "core/vwr.h"
 #include "core/vwrlink.h"
 
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QtEndian>
 #include <QtTest>
@@ -1271,6 +1272,101 @@ private slots:
         QCOMPARE(s.spectrum().size(), 21);
         QCOMPARE(run({{"cmd", "read_at"}, {"nm", 500}}), QString());
         QCOMPARE(run({{"cmd", "disconnect"}}), QString());
+    }
+
+    // The link data (from the key file) never reach a log, a note, printed output or a file: not as the texts, not as
+    // bytes in hex (upper or lower case, with or without spaces), not coded with either table, not rendered. What
+    // stays: the direction, the command, the time, the length and the outcome. Synthetic marker texts.
+    void logPrivacy() {
+        QTemporaryDir dir;
+        QFile f(dir.path() + "/key.ini");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("[Instrument]\r\nIndex=0\r\n[Instrument 1]\r\nSN1=XYZ0000001\r\nPASS1=MARKQZJ001\r\nPASS2=MARKQZ02\r\n"
+                "PASS3=MRKQ03\r\n");
+        f.close();
+        const QByteArray ld = linkData("MARKQZJ001", "MARKQZ02", "MRKQ03");
+        const QByteArray plain = frame(kFromPc, 0x09, ld);
+        QStringList markers{"MARKQZJ001", "MARKQZ02", "MRKQ03", "markqzj001"};
+        for (const QByteArray& b : {ld, plain, code(plain, simulatorTable()), code(plain, instrumentTable())}) {
+            for (const QByteArray& part : {b, b.mid(4, 8)}) {   // whole, and a piece of the data
+                for (const QByteArray& h : {part.toHex(), part.toHex(' ')}) {
+                    markers << QString::fromLatin1(h) << QString::fromLatin1(h).toUpper();
+                }
+                markers << TrafficLog::render(part);
+            }
+        }
+        const auto leak = [&markers](const QString& text) {
+            for (const QString& m : markers)
+                if (text.contains(m, Qt::CaseSensitive)) return m;
+            return QString();
+        };
+        const auto logText = [](const TrafficLog& log) {
+            QString all;
+            for (const TrafficEntry& e : log.tail(100000)) all += QJsonDocument(e.toJson()).toJson() + "\n";
+            return all;
+        };
+        const auto readAll = [](const QString& path) {
+            QFile g(path);
+            return g.open(QIODevice::ReadOnly) ? QString::fromLatin1(g.readAll()) : QString();
+        };
+
+        // linked, then scanned and saved; refused by the instrument; refused here before sending
+        Rig r;
+        QVERIFY(r.log.setFile(dir.path() + "/ok/events.jsonl"));
+        r.d.setKeyFile(f.fileName());
+        r.sim->setOption("key_texts", QJsonArray{"MARKQZJ001", "MARKQZ02", "MRKQ03"}, nullptr);
+        QJsonObject id;
+        QVERIFY2(r.d.connectInstrument(&id, &r.e), qPrintable(r.e));
+        QVERIFY(r.sim->received().contains(code(plain, simulatorTable())));   // it was sent
+        ScanParams p;
+        p.startNm = 510;
+        p.endNm = 490;
+        p.stepNm = 1;
+        Spectrum sp;
+        QVERIFY2(r.d.scan(p, &sp, {}, r.stop, &r.e), qPrintable(r.e));
+        sp.meta["identity"] = id;
+        QVERIFY(saveSpectrumFile(sp, dir.path() + "/saved.csv", &r.e));
+        Rig w;
+        QVERIFY(w.log.setFile(dir.path() + "/refused/events.jsonl"));
+        w.d.setKeyFile(f.fileName());
+        w.sim->setOption("refuse_link", true, nullptr);
+        QVERIFY(!w.connect());
+        QVERIFY(w.d.sendCmd(0x09, ld + ld.left(3), &w.e) == false);   // a wrong length: refused, not sent
+        QVERIFY(w.e.contains("refused"));
+        // the emulator's output: the PC's link frame, as the vendor program sends it
+        Parser pc(instrumentTable(), kFromPc, pcCodes());
+        const auto frames = pc.feed(code(plain, instrumentTable()));
+        QCOMPARE(frames.size(), 1);
+        const QString printed = vwr::logText(frames[0]);
+        QCOMPARE(printed, QStringLiteral("09 (link), 31 data bytes, data hidden"));
+        QCOMPARE(vwr::logText(Frame{kFromPc, 0x05, {}}), QStringLiteral("FE 01 05 00 04"));
+
+        const QString texts[] = {logText(r.log), logText(w.log), readAll(dir.path() + "/ok/events.jsonl"),
+                                 readAll(dir.path() + "/refused/events.jsonl"), readAll(dir.path() + "/saved.csv"),
+                                 QJsonDocument(id).toJson(), r.e, w.e, printed};
+        for (const QString& t : texts) QVERIFY2(leak(t).isEmpty(), qPrintable("leaked: " + leak(t)));
+        // what stays: direction, command, time, length, outcome
+        bool sent = false, refused = false, notSent = false;
+        for (const TrafficEntry& e : r.log.tail(100000))
+            if (e.kind == "note" && e.text.startsWith("out: command 09 (link), 31 data bytes, 36 bytes, data hidden: sent")) {
+                sent = true;
+                QVERIFY(e.t > 1.7e9);
+            }
+        for (const TrafficEntry& e : w.log.tail(100000)) {
+            if (e.kind == "note" && e.text.startsWith("out: command 09 (link), 31 data bytes, 36 bytes, data hidden: sent")) refused = true;
+            if (e.kind == "note" && e.text.startsWith("refused, not sent: command 09, 34 data bytes, data hidden")) notSent = true;
+        }
+        QVERIFY(sent && refused && notSent);
+        QVERIFY(readAll(dir.path() + "/ok/events.jsonl").contains("data hidden: sent"));
+        QVERIFY(logText(w.log).contains("09 00: link refused"));
+        // the link without data (an answer to 00 or FF) carries nothing of the file: logged as it is
+        Rig a;
+        a.d.setKeyFile(f.fileName());
+        a.sim->setOption("key_texts", QJsonArray{"MARKQZJ001", "MARKQZ02", "MRKQ03"}, nullptr);
+        a.sim->setOption("link_reply", 255, nullptr);
+        QVERIFY2(a.connect(), qPrintable(a.e));
+        QVERIFY(logText(a.log).contains(QString::fromLatin1(code(frame(kFromPc, 0x09), simulatorTable()).toHex())));
+        QVERIFY(leak(logText(a.log)).isEmpty());
     }
 };
 
