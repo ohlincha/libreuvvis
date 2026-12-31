@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
                     w.minimumSizeHint().height());
             for (QWidget* t : QApplication::topLevelWidgets())   // an open dialog too: x-dialog.png
                 if (t != &w && t->isVisible() && t->inherits("QDialog")) t->grab().save(QString(p[0]).replace(".png", "-dialog.png"));
-            QApplication::quit();
+            w.quitWithoutAsking();   // a running demo measurement must not ask "Quit?"
         });
     }
     const int rc = app.exec();

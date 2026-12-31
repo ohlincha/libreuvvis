@@ -75,12 +75,15 @@ public:
     QString changeRefusal() const;
     void leaveSimulator();
     QString quitQuestion() const;
+    // Quit without the question (a screenshot run, LIBREUVVIS_SHOT): what runs stops as after Yes.
+    void quitWithoutAsking();
 
 private:
     friend class WindowCommands;
     class WindowCommands* m_commands = nullptr;   // the window driven from outside
     void nameControls();
     int m_errorCount = 0;                         // messages that refused something
+    bool m_quitNoQuestion = false;                // quitWithoutAsking(): closeEvent does not ask
 
 protected:
     void closeEvent(QCloseEvent* e) override;

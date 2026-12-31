@@ -695,7 +695,11 @@ void Workflow::crossSimulation(bool sim) {
     if (sim) {
         m_realWork = {m_samples, m_samplesFile, m_cal, m_queue};
         QVector<QueueItem> names;   // the same list, nothing of it done
-        for (const QueueItem& q : m_queue) names.append(QueueItem{q.name});
+        for (const QueueItem& q : m_queue) {
+            QueueItem item;
+            item.name = q.name;
+            names.append(item);
+        }
         m_samples.clear();
         m_samplesFile.clear();
         m_cal = Calibration{};

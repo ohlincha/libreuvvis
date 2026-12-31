@@ -3118,8 +3118,14 @@ void MainWindow::resizeEvent(QResizeEvent* e) {
     if (m_scanHead) m_scanHead->setVisible(height() >= 700);   // the instrument is named at the top; room for the settings
 }
 
+void MainWindow::quitWithoutAsking() {
+    m_quitNoQuestion = true;
+    QApplication::quit();   // (Qt 6 closes the windows first: closeEvent)
+}
+
 void MainWindow::closeEvent(QCloseEvent* e) {
-    if (const QString q = quitQuestion(); !q.isEmpty() && QMessageBox::question(this, "Quit", q) != QMessageBox::Yes) {
+    if (const QString q = m_quitNoQuestion ? QString() : quitQuestion();
+        !q.isEmpty() && QMessageBox::question(this, "Quit", q) != QMessageBox::Yes) {
         e->ignore();
         return;
     }
