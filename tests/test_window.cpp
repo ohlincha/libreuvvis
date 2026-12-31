@@ -610,13 +610,37 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(w->workflow()->series().points >= 1 && !w->session()->isActive(), 30000);
         const QJsonObject d = w->session()->handle({{"cmd", "disconnect"}});
         QVERIFY2(d["ok"].toBool(), qPrintable(d["error"].toString()));
+        QTRY_VERIFY(!w->session()->isConnected());   // (the series may connect again soon after: the checks hold either way)
         QCoreApplication::processEvents();
         QCoreApplication::processEvents();
         QVERIFY(menu(*w)->simulator() && w->workflow()->series().running);
         QCOMPARE(w->changeRefusal(), QString("A simulated time series is running. Stop it first."));
         QVERIFY(w->quitQuestion().contains("simulated"));
         w->session()->handle({{"cmd", "series_stop"}});
-        QTRY_VERIFY(!menu(*w)->simulator());
+        // left also when the series had connected again for its next point (macOS: often), once that connect is done
+        QTRY_VERIFY_WITH_TIMEOUT(!menu(*w)->simulator(), 30000);
+        QVERIFY(menu(*w)->none() && !w->session()->state()["simulated"].toBool());
+        QTRY_VERIFY(!w->session()->isConnected() && !w->session()->isActive());
+    }
+    // The same for a queue: a disconnect at its prompt keeps the simulator chosen; once the queue is cancelled, it is left
+    void aSimulatedQueueKeepsTheSimulatorBetweenSamples() {
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        chooseSimulator(*w);
+        QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
+        w->session()->handle({{"cmd", "blank"}, {"name", "water"}});
+        w->session()->waitIdle(60000);
+        QVERIFY(w->session()->handle({{"cmd", "queue_set"}, {"names", QJsonArray{"a", "b"}}})["ok"].toBool());
+        QVERIFY(w->session()->handle({{"cmd", "queue_run"}})["ok"].toBool());
+        QTRY_VERIFY(w->workflow()->hasPrompt() && !w->session()->isActive());
+        QVERIFY(w->session()->handle({{"cmd", "disconnect"}})["ok"].toBool());
+        QTRY_VERIFY(!w->session()->isConnected());
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+        QVERIFY(menu(*w)->simulator() && w->workflow()->queueRunning());
+        QCOMPARE(w->changeRefusal(), QString("A simulated queue is running. Stop it first."));
+        w->session()->handle({{"cmd", "cancel"}, {"all", true}});
+        QTRY_VERIFY_WITH_TIMEOUT(!menu(*w)->simulator(), 30000);
         QVERIFY(menu(*w)->none() && !w->session()->state()["simulated"].toBool());
     }
     void connectedFromElsewhere() {   // the local API: the menu follows

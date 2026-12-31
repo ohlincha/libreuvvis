@@ -2,6 +2,10 @@
 
 Newest first.
 
+## Unreleased
+
+- The simulator, disconnected during a time series or queue, is now left as soon as that ends, on every system.
+
 ## 0.8.15 (31 December 2026)
 
 - The instrument menu has **Simulator** again, as its last entry; Help > Practice run is gone. The panel at the left chooses

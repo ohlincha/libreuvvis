@@ -3266,14 +3266,22 @@ void MainWindow::refresh() {
         });
     }
     const bool connecting = !connected && busy && st["job"].toString() == "connect";
-    const bool idle = !busy && !m_disconnectWhenIdle && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning();
+    const bool running = m_wf->series().running || m_wf->series().waitingToStart || m_wf->queueRunning();
+    const bool idle = !busy && !m_disconnectWhenIdle && !running;
     // a simulator that has gone (Disconnect, the local API) is left as by the menu: nothing of it stays. Not while a
     // simulated series or queue goes on between its points (it connects again), nor while the menu is being carried out.
-    if (!connected && m_instSelect->simulator() && idle && !m_switching && !m_leaveQueued) {
+    // Gone while a series or queue held it: left as soon as that has ended, also when the series has meanwhile connected
+    // again for its next point (whether it has depends on timing, the leave must not).
+    if (!m_instSelect->simulator()) m_simGoneInRun = false;
+    else if (running && !connected && !m_switching) m_simGoneInRun = true;
+    if ((!connected || m_simGoneInRun) && m_instSelect->simulator() && idle && !m_switching && !m_leaveQueued) {
         m_leaveQueued = true;
         QTimer::singleShot(0, this, [this] {
             m_leaveQueued = false;
-            if (!m_session.isConnected() && !m_session.isActive() && changeRefusal().isEmpty()) leaveSimulator();
+            if (!m_instSelect->simulator() || m_session.isActive() || !changeRefusal().isEmpty()) return;   // (at the next refresh)
+            if (m_session.isConnected() && !m_simGoneInRun) return;   // (connected again by the menu or from outside)
+            m_simGoneInRun = false;
+            leaveSimulator();   // (disconnects what the series connected again)
         });
     }
     // the menu shows what is connected (also from the local API)
