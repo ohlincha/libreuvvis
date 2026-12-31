@@ -107,6 +107,9 @@ public:
     ScanParams params() const;
     QString kind() const;
     bool isSimulated() const;       // a simulator or a dry run answers
+    // Leaving the simulator (not connected, idle): what the last, simulated, connection left is forgotten: its port,
+    // identity, background and blanks, readings and spectrum, and the reconnect target. true if there was any.
+    bool leaveSimulator();
 
 signals:
     void stateChanged();        // connection, status, job, progress

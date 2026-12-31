@@ -2952,6 +2952,10 @@ bool MainWindow::onInstrumentChosen(const QString& to) {
     const QScopedValueRollback<bool> switching(m_switching, true);   // (the disconnect refreshes the window too)
     if (m_session.isConnected()) run({{"cmd", "disconnect"}});
     m_wf->dropSimulatedBlank();   // (a simulated blank is never shown nor used for another connection)
+    // out of the simulator: its connection, blank, calibration, samples and queue go; the session takes the instrument
+    // chosen (or the last one) in place of the simulated one
+    const bool left = to != InstrumentMenu::simulatorKey() && m_session.state()["simulated"].toBool();
+    if (to != InstrumentMenu::simulatorKey()) m_wf->leaveSimulator();
     if (to == InstrumentMenu::simulatorKey()) {
         m_kind = simKind();
         QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", "sim:" + m_kind}, {"yes", true}};
@@ -2961,9 +2965,11 @@ bool MainWindow::onInstrumentChosen(const QString& to) {
     } else if (to != InstrumentMenu::noneKey()) {
         m_kind = to;
         m_wf->settings().setValue("gui/last_instrument", m_kind);
-        selectInstrument(m_kind);
+        if (left && m_session.kind() != m_kind) showChanged(m_session.handle({{"cmd", "select"}, {"instrument", m_kind}}));
+        else selectInstrument(m_kind);
     } else {   // no instrument (back from the simulator): the instrument chosen last, not the simulated one
         m_kind = m_wf->settings().value("gui/last_instrument", "lambda750").toString();
+        if (left && m_session.kind() != m_kind) m_session.handle({{"cmd", "select"}, {"instrument", m_kind}});
     }
     refresh();
     return true;
@@ -3117,6 +3123,8 @@ void MainWindow::closeEvent(QCloseEvent* e) {
         e->ignore();
         return;
     }
+    // a series ends as with Stop: its record gets the points, the missed ones, the end and why
+    if (m_wf->series().running || m_wf->series().waitingToStart) run({{"cmd", "series_stop"}});
     if (m_signedIn) {
         m_recorder->signOut("program closed");
         m_signedIn = false;

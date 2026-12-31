@@ -177,6 +177,7 @@ public:
             m_samples.clear();
             m_samplesFile.clear();
             m_cal = Calibration{};
+            m_realWork = {};
             m_userFolder = folder;
         }
         m_store.setFolderName(name, folder);
@@ -189,6 +190,10 @@ public:
     BlankInfo blank() const { return m_blank; }
     // Leaving the simulator: its blank is dropped now, not only at the next connect (true: one was dropped).
     bool dropSimulatedBlank();
+    // Leaving the simulator (not connected; the instrument menu): its blank, calibration, samples table and queue
+    // statuses go, the instrument's come back, and the session forgets the simulated connection. Nothing if no
+    // simulator was used last.
+    void leaveSimulator();
     QString blankReason() const;   // "" if the blank is still good
     QString readBlankReason(const QVector<double>& nms) const;   // the same, for readings at these wavelengths
     // Why the blank does not fit a scan (nms empty) or readings, whatever its age ("": it fits, or was skipped).
@@ -221,6 +226,7 @@ public:
         QVector<CalPoint> standards, unknowns;
         QString number, file;                     // calibration_NNN and its CSV (made with the first point)
         LineFit fit;
+        bool simulated = false;                   // a point was measured with the simulator: its file is marked
         QString note(double a) const;             // concentrationNote() with the standards in use
     };
     const Calibration& calibration() const { return m_cal; }
@@ -232,6 +238,7 @@ public:
         QString concNote;   // concentrationNote()
         int n = 0;
         QDateTime time;
+        bool simulated = false;   // read with the simulator (the table's file is then marked SIMULATED)
     };
     const QVector<SampleRow>& samples() const { return m_samples; }
     // Opening saved files again (File > Open): shown as when they were measured. The opened file is never changed:
@@ -331,6 +338,8 @@ private:
     void finishSeries(const QString& why);
     bool appendSeriesRow(const SeriesPoint& p);
     void tryReconnect(std::function<void(bool)> after);
+    void endSeriesStart();
+    bool m_seriesBlankPending = false;   // series_start asked for a blank that is not done yet
 
     // queue
     void promptQueueItem();
@@ -383,6 +392,18 @@ private:
     bool m_queueRunning = false;
     QVector<double> m_queueNms;   // queue_run nm=: readings at these wavelengths instead of scans
     int m_queueIndex = -1;
+
+    // The simulator's work and the instrument's are kept apart: entering the simulator puts the instrument's
+    // calibration, samples table and queue aside (the queue's names go on, with fresh statuses); leaving it brings them
+    // back and the simulator's are dropped. Decided at each connect (and by leaveSimulator).
+    struct WorkState { QVector<SampleRow> samples; QString samplesFile; Calibration cal; QVector<QueueItem> queue; };
+    WorkState m_realWork;     // the instrument's, while the simulator works
+    bool m_workSim = false;   // the work shown was made with the simulator
+    void crossSimulation(bool sim);
+    // The blank's name offered next: the simulator's own is never kept in the settings (it would come back on the instrument)
+    QString m_simBlankName;
+    QString defaultBlankName() const;
+    void rememberBlankName(const QString& name);
 };
 
 }  // namespace uvvis

@@ -10,6 +10,7 @@
 
 #include <QAction>
 #include <QDialog>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QThread>
@@ -597,12 +598,24 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(w.session()->isConnected() && !w.session()->isActive(), 30000);
             QVERIFY(w.session()->isSimulated());
             QTRY_VERIFY(w.windowTitle().contains("SIMULATOR"));
-            w.session()->handle({{"cmd", "blank"}, {"name", "water"}});
+            w.session()->handle({{"cmd", "blank"}, {"name", "sim-only-blank"}});
             w.session()->waitIdle(60000);
             QTRY_VERIFY(w.workflow()->blank().valid && !w.session()->isActive());
+            QVERIFY(!w.session()->background().isEmpty() || !w.session()->scanBlank().id.isEmpty());
             QTRY_VERIFY(menu(w)->isEnabled());
             menu(w)->choose("uv2101pc");   // back, by the menu itself
             QVERIFY(!w.session()->isConnected() && !w.session()->isSimulated() && !menu(w)->simulator());
+            {   // the session itself: not only "not connected" (isSimulated() is false then anyway)
+                const QJsonObject st = w.session()->state();
+                QVERIFY(!st["simulated"].toBool() && !st["dry_run"].toBool());
+                QVERIFY2(st["port"].toString().isEmpty(), qPrintable(st["port"].toString()));
+                QVERIFY(st["identity"].toObject().isEmpty());
+                QCOMPARE(st["instrument"].toString(), QString("uv2101pc"));
+                QVERIFY(w.session()->background().isEmpty() && w.session()->scanBlank().id.isEmpty());
+                QVERIFY(!w.session()->handle({{"cmd", "reconnect"}})["ok"].toBool());   // nothing to go back to
+                QVERIFY(!w.session()->isConnected() && !w.session()->isActive());
+                QVERIFY(w.workflow()->settings().lastBlankName() != "sim-only-blank");
+            }
             QCOMPARE(menu(w)->key(), QString("uv2101pc"));
             QCOMPARE(menu(w)->currentData().toString(), QString("uv2101pc"));
             QVERIFY(!w.workflow()->blank().valid);   // the simulated blank is gone, not only at the next connect
@@ -614,11 +627,64 @@ private slots:
             QSettings s(ini, QSettings::IniFormat);
             QCOMPARE(s.value("gui/instrument_menu").toString(), QString("uv2101pc"));
             QCOMPARE(s.value("gui/last_instrument").toString(), QString("uv2101pc"));
+            QVERIFY(s.value("blank/name").toString() != "sim-only-blank");   // a simulated blank's name is not offered later
         }
         MainWindow w(api, ini, m_dir.filePath("data"));   // the next start: on the instrument chosen, nothing connected
         w.show();
         QCOMPARE(menu(w)->key(), QString("uv2101pc"));
         QVERIFY(!menu(w)->simulator() && !w.session()->isConnected() && !w.session()->isActive());
+    }
+    // Quit with Simulator chosen: the next start is on the instrument chosen before it, or on none; never the simulator
+    void quitWithTheSimulatorStartsWithout() {
+        const QString api = QStringLiteral("libreuvvis-test-quit-sim-%1").arg(QCoreApplication::applicationPid());
+        for (const QString before : {QString("uv2101pc"), QString()}) {
+            const QString ini = m_dir.filePath(QStringLiteral("quitsim-%1.ini").arg(before.isEmpty() ? "none" : before));
+            QSettings(ini, QSettings::IniFormat).setValue("users/sign_in", false);
+            {
+                MainWindow w(api, ini, m_dir.filePath("data"));
+                w.show();
+                w.session()->setSimTimeScale(0.02);
+                if (!before.isEmpty()) menu(w)->choose(before);
+                chooseSimulator(w);
+                QTRY_VERIFY_WITH_TIMEOUT(w.session()->isConnected() && !w.session()->isActive(), 30000);
+                QVERIFY(w.quitQuestion().isEmpty());
+                QVERIFY(w.close());
+            }
+            MainWindow w(api, ini, m_dir.filePath("data"));
+            w.show();
+            QVERIFY(!menu(w)->simulator() && !w.session()->isConnected() && !w.session()->isActive());
+            if (before.isEmpty()) QVERIFY(menu(w)->none());
+            else QCOMPARE(menu(w)->key(), before);
+        }
+    }
+    // Quit during a series, answered Yes: the series ends as with Stop (its record has the end and why)
+    void quitEndsASeriesAsStopDoes() {
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        chooseSimulator(*w);
+        QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
+        w->session()->handle({{"cmd", "blank"}, {"nm", 520}});
+        w->session()->waitIdle(60000);
+        QVERIFY(w->workflow()->blank().valid);
+        const QJsonObject r = w->session()->handle({{"cmd", "series_start"}, {"every", "1 s"}, {"count", 1000}, {"wavelengths", "520"},
+                                                    {"prompt", false}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QTRY_VERIFY_WITH_TIMEOUT(w->workflow()->series().points >= 1, 30000);
+        const QString file = w->workflow()->series().file;
+        QTimer box;
+        connect(&box, &QTimer::timeout, qApp, [] {
+            if (auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) m->button(QMessageBox::Yes)->click();
+        });
+        box.start(20);
+        QVERIFY(w->close());
+        box.stop();
+        QVERIFY(!w->workflow()->series().running && !w->workflow()->series().waitingToStart);
+        QFile side(file.left(file.size() - QStringLiteral("_series.csv").size()) + ".json");
+        QVERIFY(side.open(QIODevice::ReadOnly));
+        const QJsonObject o = QJsonDocument::fromJson(side.readAll()).object();
+        QCOMPARE(o["end_reason"].toString(), QString("stopped"));
+        QVERIFY(o.contains("ended") && o["points"].toInt() >= 1);
+        w->session()->waitIdle(30000);
     }
     // Quit asks while the simulator measures and says that it is simulated; No keeps the window and the measurement
     void quitAsksWhileTheSimulatorMeasures() {

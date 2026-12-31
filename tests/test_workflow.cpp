@@ -466,6 +466,7 @@ private slots:
         QVERIFY(f.open(QIODevice::ReadOnly));
         const QString text = QString::fromUtf8(f.readAll());
         QVERIFY(text.contains("wavelength_nm: 520"));
+        QVERIFY(text.contains("# SIMULATED"));   // standards from the simulator: the calibration's file is marked too
         QCOMPARE(text.count("\nstandard,"), 3);
         QVERIFY(text.contains("\nunknown,unknown_A_001,"));
         // leaving a standard out refits
@@ -1197,6 +1198,129 @@ private slots:
         rig.h({{"cmd", "queue_run"}});
         QCOMPARE(rig.wf->prompt().kind, QStringLiteral("blank"));
     }
+
+    // ---------------------------------------------------------------- the simulator and the instrument kept apart
+    // A table read with the simulator stays marked SIMULATED when it is written again while not connected
+    void simulatedTableStaysMarked() {
+        Rig rig("lambda750");
+        rig.h({{"cmd", "sample"}, {"name", "dye"}});
+        rig.h({{"cmd", "blank"}, {"nm", 520}});
+        for (int i = 0; i < 2; ++i) QVERIFY(rig.h({{"cmd", "sample_read"}, {"nm", 520}, {"seconds", 1}})["started"].toBool());
+        QCOMPARE(rig.wf->samples().size(), 2);
+        QVERIFY(rig.wf->samples()[0].simulated);
+        rig.h({{"cmd", "disconnect"}});
+        QVERIFY(rig.h({{"cmd", "samples_delete"}, {"index", 1}})["ok"].toBool());
+        QFile f(rig.wf->samplesFile());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QVERIFY(f.readAll().contains("# SIMULATED"));
+        QCOMPARE(dataRows(rig.wf->samplesFile()), 1);
+    }
+    // Between the points of a series, or while a queue waits, no other connection is made (also from outside); a
+    // disconnect and a reconnect to the same connection still are
+    void noOtherConnectionUnderASeriesOrQueue() {
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        rig.h({{"cmd", "blank"}});
+        QVERIFY(rig.h({{"cmd", "series_start"}, {"every", "30 s"}, {"count", 5}, {"wavelengths", "520"}})["ok"].toBool());
+        rig.wf->tick();
+        rig.session.waitIdle(30000);
+        QCOMPARE(rig.wf->series().points, 1);
+        QVERIFY(rig.h({{"cmd", "disconnect"}})["ok"].toBool());
+        QJsonObject r = rig.h({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY2(r["error"].toString().contains("time series"), qPrintable(r["error"].toString()));
+        QVERIFY(!rig.h({{"cmd", "select"}, {"instrument", "lambda750"}})["ok"].toBool());
+        QVERIFY(!rig.session.isConnected());
+        QCOMPARE(rig.session.kind(), QStringLiteral("uv2101pc"));
+        rig.advance(30);
+        rig.wf->tick();   // the series connects again to the same connection, and goes on
+        rig.session.waitIdle(30000);
+        QVERIFY(rig.session.isConnected());
+        QVERIFY(rig.h({{"cmd", "series_stop"}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "queue_set"}, {"names", QJsonArray{"a", "b"}}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "queue_run"}})["ok"].toBool());
+        QVERIFY(rig.wf->queueRunning());
+        QVERIFY(rig.h({{"cmd", "disconnect"}})["ok"].toBool());
+        r = rig.h({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", "sim"}, {"dry_run", true}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY2(r["error"].toString().contains("queue"), qPrintable(r["error"].toString()));
+        rig.h({{"cmd", "cancel"}, {"all", true}});
+        QVERIFY(!rig.wf->queueRunning());
+        QVERIFY(rig.h({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", "sim"}})["ok"].toBool());
+        QVERIFY(rig.session.isConnected());
+    }
+    // A series that cannot start (no blank, and no prompt for one) does not wait: nothing takes it for a running one
+    void aSeriesThatDidNotStartWaitsNoMore() {
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        const QJsonObject r = rig.h({{"cmd", "series_start"}, {"every", 10}, {"count", 3}, {"wavelengths", "520"}, {"prompt", false}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY(!rig.wf->series().waitingToStart && !rig.wf->series().running);
+        QVERIFY(rig.h({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", "sim"}})["error"].toString().contains("connected"));
+    }
+#ifdef Q_OS_LINUX
+    // The simulator's calibration, samples table, queue statuses and blank name never reach the instrument's work, and
+    // the instrument's come back after it. (The instrument: the command line's simulator behind a pty, a real port to
+    // the program.)
+    void simulatorWorkStaysApart() {
+        QProcess sim;
+        sim.start(CLI_PATH, {"simulate", "--instrument", "uv2101pc", "--time-scale", "0.01"});
+        QVERIFY(sim.waitForReadyRead(5000));
+        const QString port = QJsonDocument::fromJson(sim.readLine()).object()["port"].toString();
+        QVERIFY2(!port.isEmpty(), "no pty");
+        const QJsonObject real{{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", port}, {"yes", true}};
+        Rig rig("uv2101pc");
+        rig.h({{"cmd", "disconnect"}});
+        QVERIFY(rig.h(real)["ok"].toBool());
+        QVERIFY2(rig.session.isConnected() && !rig.session.isSimulated(), qPrintable(rig.session.state()["last_error"].toString()));
+        // the instrument's work: a calibration at 520 nm, a queue
+        QVERIFY(rig.h({{"cmd", "calib_set"}, {"nm", 520}, {"unit", "mM"}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "queue_set"}, {"names", QJsonArray{"a", "b"}}})["ok"].toBool());
+        const QString blankName = rig.wf->settings().lastBlankName();
+        rig.h({{"cmd", "disconnect"}});
+        // the simulator: none of it, except the queue's names (nothing done)
+        rig.h({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", "sim"}});
+        QVERIFY(rig.session.isSimulated());
+        QVERIFY(!std::isfinite(rig.wf->calibration().nm));
+        QCOMPARE(rig.wf->queue().size(), 2);
+        rig.h({{"cmd", "preset_set"}, {"name", "vis"}});
+        rig.h({{"cmd", "blank"}, {"name", "test-dye"}});
+        QCOMPARE(rig.wf->blank().name, QStringLiteral("test-dye"));
+        QCOMPARE(rig.wf->settings().lastBlankName(), blankName);   // the simulator's blank name is not kept
+        QVERIFY(rig.h({{"cmd", "calib_set"}, {"nm", 450}, {"unit", "mM"}})["ok"].toBool());
+        rig.h({{"cmd", "sim"}, {"key", "sample"}, {"value", true}});
+        for (double c : {0.2, 0.5, 1.0}) {
+            rig.h({{"cmd", "sim"}, {"key", "concentration"}, {"value", c}});
+            QVERIFY(rig.h({{"cmd", "calib_standard"}, {"conc", c}, {"prompt", false}})["ok"].toBool());
+        }
+        QVERIFY(rig.wf->calibration().fit.ok && rig.wf->calibration().simulated);
+        QVERIFY(rig.h({{"cmd", "sample_read"}, {"nm", 450}, {"seconds", 1}})["started"].toBool());
+        QCOMPARE(rig.wf->samples().size(), 1);
+        QVERIFY(std::isfinite(rig.wf->samples()[0].conc));   // the simulated line gives the simulated sample its value
+        QVERIFY(rig.h({{"cmd", "queue_run"}})["ok"].toBool());
+        rig.h({{"cmd", "next"}});
+        QCOMPARE(rig.wf->queue()[0].status, QStringLiteral("done"));
+        rig.h({{"cmd", "cancel"}, {"all", true}});
+        rig.h({{"cmd", "disconnect"}});
+        // back on the instrument: its own calibration and queue, nothing of the simulator's
+        QVERIFY(rig.h(real)["ok"].toBool());
+        QVERIFY(rig.session.isConnected() && !rig.session.isSimulated());
+        QCOMPARE(rig.wf->calibration().nm, 520.0);
+        QVERIFY(rig.wf->calibration().standards.isEmpty() && !rig.wf->calibration().fit.ok && !rig.wf->calibration().simulated);
+        QVERIFY(rig.wf->samples().isEmpty() && rig.wf->samplesFile().isEmpty());
+        QCOMPARE(rig.wf->queue().size(), 2);
+        QCOMPARE(rig.wf->queue()[0].status, QStringLiteral("waiting"));
+        QVERIFY(!rig.wf->blank().valid);
+        QCOMPARE(rig.wf->settings().lastBlankName(), blankName);
+        // and the simulator once more: it starts empty again (its earlier work is gone)
+        rig.h({{"cmd", "disconnect"}});
+        rig.h({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", "sim"}});
+        QVERIFY(rig.wf->calibration().standards.isEmpty() && rig.wf->samples().isEmpty());
+        rig.h({{"cmd", "disconnect"}});
+        sim.kill();
+        sim.waitForFinished();
+    }
+#endif
 
     // ---------------------------------------------------------------- the local API and the command line
     void apiAndCli() {

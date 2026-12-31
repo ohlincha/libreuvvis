@@ -1034,6 +1034,39 @@ QJsonObject Session::cmdDisconnect() {
     return ok({{"connected", false}});
 }
 
+bool Session::leaveSimulator() {
+    if (m_busy) return false;
+    bool spectrumGone = false;
+    {
+        QMutexLocker l(&m_mutex);
+        if (m_connected || !m_simulated) return false;
+        m_simulated = m_dryRun = false;
+        m_port.clear();
+        m_transportDesc.clear();
+        m_identity = {};
+        m_status = {};
+        m_statusTime = 0;
+        m_statusError.clear();
+        m_needsInit = m_initRunning = m_scanArmed = false;
+        m_initSteps.clear();
+        m_initStartMs = m_initLastStepMs = 0;
+        m_instSettings = {};
+        m_background = {};
+        m_scanBlank = m_readBlank = {};
+        m_blankReadings.clear();
+        m_usedBlank.clear();
+        m_readings = {};
+        spectrumGone = m_spectrum.meta.contains("SIMULATED");
+        if (spectrumGone) m_spectrum = {};
+        m_partial = {};
+        m_lastConnect = {};   // a reconnect never brings the simulator back
+    }
+    m_log.note("the simulator was left: nothing of its connection is kept");
+    emit stateChanged();
+    if (spectrumGone) emit spectrumChanged();
+    return true;
+}
+
 QJsonObject Session::cmdSet(const QJsonObject& r) {
     ScanParams p = ScanParams::fromJson(r, params());
     const QString k = kind();

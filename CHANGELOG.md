@@ -8,6 +8,11 @@ Newest first.
   the instrument it plays. The simulator is never chosen by itself at the start, also when it was used last.
 - Switching is refused while something measures, with the reason. Quit asks while something runs and says when it is
   simulated. Command line: `simulator on` and `simulator off` replace `practice`; `window` says `simulator`.
+- Nothing of the simulator reaches the instrument's work: its calibration, single wavelength table, queue statuses and
+  blank name are kept apart, and the instrument's come back after it. Leaving the simulator also forgets its
+  connection (Reconnect no longer goes back to it). Simulated tables and calibrations stay marked SIMULATED in their files.
+- No other instrument can be connected under a running time series or queue, also from outside. A series that did not
+  start no longer counts as running. Quit during a series ends it as Stop does.
 
 ## 0.8.14 (31 December 2026)
 

@@ -565,6 +565,19 @@ QJsonObject Workflow::state() const {
 bool Workflow::handle(const QJsonObject& r, QJsonObject* out) {
     QString cmd = r["cmd"].toString().toLower().trimmed();
     cmd.replace(' ', '_').replace('-', '_');
+    // No other instrument (nor the simulator) under a series or queue, also from outside: between its points nothing
+    // runs, so the session alone would allow a disconnect and a connect elsewhere. A reconnect (the workflow's own after
+    // a dropped connection too) goes back to the same connection, so it stays allowed, and so does a disconnect.
+    if (cmd == "connect" || cmd == "select") {
+        if (m_series.running || m_series.waitingToStart) {
+            *out = err("a time series is running: series_stop first");
+            return true;
+        }
+        if (m_queueRunning) {
+            *out = err("a queue is running: cancel all=true first");
+            return true;
+        }
+    }
     if (cmd == "workflow") *out = ok({{"workflow", state()}});
     else if (cmd == "measure") *out = cmdMeasure(r);
     else if (cmd == "blank") *out = cmdBlank(r);
@@ -668,6 +681,48 @@ bool Workflow::dropSimulatedBlank() {
     return true;
 }
 
+void Workflow::leaveSimulator() {
+    dropSimulatedBlank();
+    crossSimulation(false);
+    m_simBlankName.clear();
+    if (m_session->leaveSimulator()) emit changed();
+}
+
+// The simulator's work never mixes with the instrument's: a calibration, samples table or queue made with one is not
+// shown, extended or used with the other (simulated standards would give real samples a concentration).
+void Workflow::crossSimulation(bool sim) {
+    if (sim == m_workSim) return;
+    if (sim) {
+        m_realWork = {m_samples, m_samplesFile, m_cal, m_queue};
+        QVector<QueueItem> names;   // the same list, nothing of it done
+        for (const QueueItem& q : m_queue) names.append(QueueItem{q.name});
+        m_samples.clear();
+        m_samplesFile.clear();
+        m_cal = Calibration{};
+        m_queue = names;
+        m_session->log()->note("the simulator: the calibration, samples table and queue of the instrument are put aside");
+    } else {
+        m_samples = m_realWork.samples;
+        m_samplesFile = m_realWork.samplesFile;
+        m_cal = m_realWork.cal;
+        m_queue = m_realWork.queue;
+        m_realWork = {};
+        m_session->log()->note("back from the simulator: its calibration, samples table and queue were dropped");
+    }
+    m_queueIndex = -1;
+    m_workSim = sim;
+    emit changed();
+}
+
+QString Workflow::defaultBlankName() const {
+    return isSimulated() && !m_simBlankName.isEmpty() ? m_simBlankName : m_settings.lastBlankName();
+}
+
+void Workflow::rememberBlankName(const QString& name) {
+    if (isSimulated()) m_simBlankName = name;
+    else m_settings.setLastBlankName(name);
+}
+
 QString Workflow::connectionKey() const {
     return m_session->state()["connection_key"].toString();   // (the VWR's include the instrument itself)
 }
@@ -675,6 +730,7 @@ QString Workflow::connectionKey() const {
 void Workflow::onJobFinished(const QString& job, bool r, const QString& e) {
     // A blank belongs to one connection: never reuse a simulated blank on the instrument (Frankie, 2026-12-02), nor
     // one from another port, nor one from before a Photometer On (the instrument starts afresh).
+    if (job == "connect" && r) crossSimulation(m_session->isSimulated());
     if (job == "connect" && r && m_blank.valid) {
         const QJsonObject id = m_session->state()["identity"].toObject();
         const bool coldStart = id.contains("initialised_before") && !id["initialised_before"].toBool();
@@ -840,7 +896,7 @@ bool Workflow::startBlank(const QString& blankName0, EndFn end, QString* error) 
         if (error) *error = why;
         return false;
     }
-    QString blankName = blankName0.trimmed().isEmpty() ? m_settings.lastBlankName() : blankName0.trimmed();
+    QString blankName = blankName0.trimmed().isEmpty() ? defaultBlankName() : blankName0.trimmed();
     if (!m_blankOverride.isEmpty()) blankName = m_blankOverride;
     m_blankOverride.clear();
     m_blankSkipped.clear();
@@ -863,7 +919,7 @@ bool Workflow::startBlank(const QString& blankName0, EndFn end, QString* error) 
         b.time = now();
         b.autoZeroed = zero;
         m_blank = b;
-        m_settings.setLastBlankName(blankName);
+        rememberBlankName(blankName);
         QJsonObject side = sidecarBase("blank");
         side["blank_name"] = blankName;
         side["baseline_kind"] = caps.baselineKind;
@@ -888,7 +944,7 @@ bool Workflow::startReadBlank(const QVector<double>& nms, const QString& blankNa
         if (error) *error = why;
         return false;
     }
-    QString blankName = blankName0.trimmed().isEmpty() ? m_settings.lastBlankName() : blankName0.trimmed();
+    QString blankName = blankName0.trimmed().isEmpty() ? defaultBlankName() : blankName0.trimmed();
     if (!m_blankOverride.isEmpty()) blankName = m_blankOverride;
     m_blankOverride.clear();
     m_blankSkipped.clear();
@@ -908,7 +964,7 @@ bool Workflow::startReadBlank(const QVector<double>& nms, const QString& blankNa
         b.time = now();
         b.autoZeroed = zero;
         m_blank = b;
-        m_settings.setLastBlankName(blankName);
+        rememberBlankName(blankName);
         Spectrum sp;
         sp.instrument = m_session->kind();
         sp.time = now();
@@ -1021,12 +1077,15 @@ QJsonObject Workflow::withBlank(const QString& reason, const QString& sample, bo
     if (reason.isEmpty()) return then();
     if (!prompt)
         return err("a blank is needed first (" + reason + "): insert the blank and run blank, or use prompt=true");
-    const QString blankName = blankName0.isEmpty() ? m_settings.lastBlankName() : blankName0;
+    const QString blankName = blankName0.isEmpty() ? defaultBlankName() : blankName0;
     const QString text = QStringLiteral("Blank needed (%1). Insert the blank (%2) and press Enter.").arg(reason, blankName);
     setPrompt("blank", text, blankName, [this, blankName, sample, then, thenText, readNms] {
         QString e;
         EndFn after = [this, sample, then, thenText](bool good, const QString&) {
-            if (!good) return;
+            if (!good) {   // a series waiting for this blank does not start
+                endSeriesStart();
+                return;
+            }
             if (m_idleAfterBlank) {   // the operator decides when to measure (Frankie/Banshee, 2026-12-02)
                 m_session->log()->note("Blank done. Insert the sample and press Measure.");
                 emit changed();
@@ -1035,6 +1094,7 @@ QJsonObject Workflow::withBlank(const QString& reason, const QString& sample, bo
             setPrompt("sample", thenText, sample, then);
         };
         const bool r = readNms.isEmpty() ? startBlank(blankName, after, &e) : startReadBlank(readNms, blankName, after, &e);
+        if (!r) endSeriesStart();
         return r ? started("blank") : err(e);
     });
     if (skippable)   // a blank is best practice, not a requirement: the operator may scan without one
@@ -1315,6 +1375,7 @@ void Workflow::calPointDone(bool good, const QString& error, const QString& name
         if (!m_lastMeasurement["name"].toString().isEmpty()) p.name = m_lastMeasurement["name"].toString();
     }
     (standard ? m_cal.standards : m_cal.unknowns).append(p);
+    if (isSimulated()) m_cal.simulated = true;
     refitAndSaveCal();
     emit changed();
 }
@@ -1348,6 +1409,7 @@ void Workflow::refitAndSaveCal() {
                 " (Beer-Lambert: A = slope * c + intercept)\n";
     t += "# instrument: " + m_session->kind() + " (" + m_settings.nickname(m_session->kind()) +
          "), operator: " + m_settings.currentOperator() + "\n";
+    if (c.simulated) t += "# SIMULATED: not a measurement\n";
     t += QStringLiteral("# wavelength_nm: %1, path_cm: %2, unit: %3, through_zero: %4, by: %5\n")
              .arg(nmText(c.nm)).arg(c.pathCm).arg(c.unit, c.throughZero ? "yes" : "no", c.scan ? "scan" : "reading");
     t += QStringLiteral("# fit: slope %1 per %2, intercept %3, R2 %4, n %5, absorptivity %6 %7\n")
@@ -1418,7 +1480,7 @@ QJsonObject Workflow::cmdBlank(const QJsonObject& r) {
         return ok2 ? started("blank") : err(e);
     };
     if (r["prompt"].toBool(false)) {
-        const QString b = name.isEmpty() ? m_settings.lastBlankName() : name;
+        const QString b = name.isEmpty() ? defaultBlankName() : name;
         const QString text = QStringLiteral("New blank: insert the blank (%1) and press Enter.").arg(b);
         setPrompt("blank", text, b, [go, b] { return go(b); });
         return ok({{"waiting", "blank"}, {"prompt", text}});
@@ -1506,14 +1568,29 @@ QJsonObject Workflow::cmdSeriesStart(const QJsonObject& r) {
     const QString name = s.name;
     m_idleAfterBlank = false;   // a series starts by itself once the blank is done
     const QVector<double> readNms = s.fullScan ? QVector<double>{} : s.wavelengths;
-    return withBlank(s.fullScan ? blankReason() : readBlankReason(readNms), name, r["prompt"].toBool(true), r["blank"].toString(),
+    m_seriesBlankPending = true;   // a blank that fails now ends the waiting (withBlank)
+    QJsonObject out = withBlank(s.fullScan ? blankReason() : readBlankReason(readNms), name, r["prompt"].toBool(true), r["blank"].toString(),
                      [this] {
+                         m_seriesBlankPending = false;
                          if (!m_series.waitingToStart) return err("the series was cancelled");
                          beginSeries();
                          if (!m_series.running) return err(m_series.lastError);
                          return ok({{"series", seriesJson()}});
                      },
                      QStringLiteral("Blank done. Insert %1 and press Enter to start the series.").arg(name), false, readNms);
+    if (!out["ok"].toBool()) endSeriesStart();   // not started (no blank, prompt=false; or the blank refused)
+    return out;
+}
+
+// A series asked for that did not start (no blank: not taken, refused or failed): it waits no more, and nothing (Quit,
+// the instrument menu) takes it for a running one.
+void Workflow::endSeriesStart() {
+    if (!m_seriesBlankPending) return;
+    m_seriesBlankPending = false;
+    if (!m_series.waitingToStart || m_series.running) return;
+    m_series.waitingToStart = false;
+    m_session->log()->note("the time series did not start: no blank");
+    emit changed();
 }
 
 // A running (or waiting) series' interval and end, changed: the next point keeps its time, the ones after it follow
@@ -1866,11 +1943,11 @@ bool Workflow::writeSamplesCsv(const QString& path, QString* error) const {
         if (error) *error = "cannot write " + path;
         return false;
     }
-    bool conc = false;
-    for (const SampleRow& q : m_samples) conc = conc || std::isfinite(q.conc);
+    bool conc = false, sim = false;
+    for (const SampleRow& q : m_samples) conc = conc || std::isfinite(q.conc), sim = sim || q.simulated;
     QString t = "# LibreUVVis " LIBREUVVIS_VERSION " single wavelength samples\n";
     t += "# instrument: " + m_session->kind() + "\n# operator: " + m_settings.currentOperator() + "\n";
-    if (m_session->isSimulated()) t += "# SIMULATED: not a measurement\n";
+    if (sim) t += "# SIMULATED: not a measurement\n";   // (from the rows: also when written while not connected)
     QStringList cols{"sample", "A", "SD", "n", "time", "wavelength_nm", "blank", "read_s"};
     if (conc) cols << "conc_" + m_cal.unit << "conc_SE_" + m_cal.unit << "CI95_conc_" + m_cal.unit << "note";
     t += cols.join(',') + "\n";
@@ -1941,6 +2018,7 @@ bool Workflow::startSampleRead(double nm, double seconds, const QString& name0, 
         row.n = a.size();
         row.seconds = seconds;
         row.time = now();
+        row.simulated = isSimulated();
         concentrationFor(&row);
         if (replace >= 0 && replace < m_samples.size()) m_samples[replace] = row;
         else m_samples.append(row);
@@ -2075,7 +2153,7 @@ void Workflow::promptQueueItem() {
     const QVector<double> nms = m_queueNms;
     const QString reason = nms.isEmpty() ? blankReason() : readBlankReason(nms);
     if (!reason.isEmpty()) {
-        const QString b = m_settings.lastBlankName();
+        const QString b = defaultBlankName();
         if (!m_queue[i].status.startsWith("failed")) m_queue[i].status = "waiting";
         setPrompt("blank", QStringLiteral("Blank needed (%1). Insert the blank (%2) and press Enter.").arg(reason, b), b,
                   [this, b, nms] {
@@ -2178,6 +2256,7 @@ QJsonObject Workflow::cmdOperator(const QJsonObject& r) {
         m_samples.clear();
         m_samplesFile.clear();
         m_cal = Calibration{};
+        m_realWork = {};
     }
     m_settings.setCurrentOperator(name);
     emit changed();
@@ -2410,9 +2489,12 @@ bool Workflow::openSamples(const QString& path, QString* error) {
         if (t.columns[k].startsWith("conc_SE_")) cSe = k;
         else if (t.columns[k].startsWith("conc_")) cConc = k;
     }
+    bool sim = false;   // a simulated table stays marked when it is written again
+    for (const QString& h : t.header) sim = sim || h.startsWith("SIMULATED");
     QVector<SampleRow> rows;
     for (const QStringList& r : t.rows) {
         SampleRow q;
+        q.simulated = sim;
         q.name = r.value(col("sample"));
         q.a = num(r.value(col("A")));
         q.sd = num(r.value(col("SD")));
@@ -2460,6 +2542,7 @@ bool Workflow::openCalibration(const QString& path, QString* error) {
     if (!t.value("unit").isEmpty()) c.unit = t.value("unit");
     c.throughZero = t.value("through_zero") == "yes";
     c.scan = t.value("by") == "scan";
+    for (const QString& h : t.header) c.simulated = c.simulated || h.startsWith("SIMULATED");
     auto col = [&t](const QString& n) { return int(t.columns.indexOf(n)); };
     int cConc = -1;
     for (int k = 0; k < t.columns.size(); ++k)
