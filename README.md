@@ -22,15 +22,21 @@ To try the program without an instrument, choose *Help > Practice run*.
 
 ## Instruments
 
-All are connected by RS-232.
+All are connected by RS-232 (the UV-3100PC by USB).
 
 | Instrument | Measures | Also |
 |---|---|---|
 | PerkinElmer Lambda 750 (UV/Vis/NIR) | Scans in A, %T, %R and energy; single wavelengths | Integrating sphere, advanced settings |
 | Shimadzu UV-2101PC | Scans, single wavelengths | Opens the original software's `.SPC` files |
 | GBC UV/VIS 920 | Scans from 190 to 900 nm, single wavelengths | Cell changer (6 cells); opens `.UVD` files |
+| VWR UV-3100PC (USB) | Scans, single wavelengths | Needs the key file of the vendor program (see below) |
 
 The Lambda 900 shares the Lambda 750's firmware and may work; it has not been tried.
+
+The UV-3100PC links only with the key file of the vendor program (UV-Vis Analyst) installed on the same PC,
+`macroeasy.uva.key.uvs.ini` in its `config` folder. LibreUVVis looks for it in the usual places under Program Files
+and in `C:\UV-Vis Analyst`; if it is elsewhere, choose it in the connect dialog or in Settings. LibreUVVis keeps no
+key values of its own.
 
 ## Measure
 

@@ -1,6 +1,7 @@
 #include "gui/mainwindow.h"
 #include "gui/windowcommands.h"
 #include "core/gbc920.h"
+#include "core/vwr.h"
 #include "core/openfile.h"
 
 #include "gui/dialogs.h"
@@ -22,6 +23,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QInputDialog>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
@@ -172,13 +174,14 @@ static bool queueEditing(QWidget* table) {
 static QString instrumentModel(const QString& kind) {
     return kind == "lambda750" ? QStringLiteral("PerkinElmer Lambda 750")
            : kind == "uv2101pc" ? QStringLiteral("Shimadzu UV-2101PC")
-           : kind == "gbc920" ? QStringLiteral("GBC UV/VIS 920") : kind;
+           : kind == "gbc920" ? QStringLiteral("GBC UV/VIS 920") : kind == "uv3100pc" ? QStringLiteral("VWR UV-3100PC") : kind;
 }
 
 // the instrument switch in the header: short, unless a name was set in Settings
 static QString chipName(const QString& nick, const QString& kind) {
     if (nick != instrumentModel(kind)) return nick;
-    return kind == "lambda750" ? QStringLiteral("Lambda 750") : kind == "uv2101pc" ? QStringLiteral("UV-2101PC") : nick;
+    return kind == "lambda750" ? QStringLiteral("Lambda 750") : kind == "uv2101pc" ? QStringLiteral("UV-2101PC")
+           : kind == "uv3100pc" ? QStringLiteral("UV-3100PC") : nick;
 }
 
 static QString ago(const QDateTime& t, const QDateTime& now) {
@@ -236,8 +239,11 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     // No question before connecting (the operator asked): pressing Connect is the operator's OK, so the window's
     // own connect requests carry yes=true. Remote clients still need yes=true themselves (LibreUVVisCLI).
     m_session.setApprovedPorts(m_wf->settings().value("gui/approved_ports").toStringList());
-    connect(&m_session, &Session::jobFinished, this, [this](const QString& job, bool ok, const QString&) {
+    connect(&m_session, &Session::jobFinished, this, [this](const QString& job, bool ok, const QString& error) {
         if (job == "connect" && ok) m_wf->settings().setValue("gui/approved_ports", m_session.approvedPorts());
+        if (job == "connect" && ok && m_askVwrNumber) QTimer::singleShot(0, this, [this] { askVwrNumber(); });
+        // (kept when the connect stopped at a start-up question: the No connects again, and that link still asks)
+        if (job == "connect" && (ok || !error.startsWith(QLatin1String(vwr::kQuestion)))) m_askVwrNumber = false;
     });
     QString e;
     m_serverInfo = m_api.listen(serverName, &e) ? "Agent API: " + serverName : "Agent API off: " + e;
@@ -312,6 +318,10 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
     connect(&m_session, &Session::jobFinished, this, [this](const QString& job, bool ok, const QString& err) {
         if (!ok && job == "connect" && err.startsWith(kNotInitialised)) {
             QTimer::singleShot(0, this, [this] { offerInitialise(); });
+            return;
+        }
+        if (!ok && err.startsWith(QLatin1String(vwr::kQuestion))) {   // VWR: a question of the instrument
+            askInstrument(err, job == "connect");
             return;
         }
         if (ok && job == "connect" && m_session.needsInit()) QTimer::singleShot(0, this, [this] { offerInitialise(); });
@@ -2249,15 +2259,16 @@ void MainWindow::buildMenus() {
     help->addAction("About LibreUVVis", this, [this] {
         QMessageBox::about(this, "About LibreUVVis",
                            "<b>LibreUVVis " LIBREUVVIS_VERSION "</b><br>Open software for the PerkinElmer Lambda 750/900, "
-                           "the Shimadzu UV-2101PC and the GBC UV/VIS 920.<br><br>"
+                           "the Shimadzu UV-2101PC, the GBC UV/VIS 920 and the VWR UV-3100PC.<br><br>"
                            "Author: <b>C. André Ohlin</b>, Umeå University<br>"
                            "<a href='https://github.com/ohlincha/libreuvvis'>github.com/ohlincha/libreuvvis</a><br><br>"
                            "MIT licence. Fonts: Inter and JetBrains Mono (SIL OFL).<br><br>"
                            "Tested with: UV-2101PC (connection, initialisation, scan), Lambda 750 (connection, "
-                           "auto zero, scans) and UV/VIS 920 (connection, initialisation, readings, scans, cell changer).<br><br>"
+                           "auto zero, scans), UV/VIS 920 (connection, initialisation, readings, scans, cell changer) and "
+                           "UV-3100PC (connection, baseline, scans).<br><br>"
                            "Scripts and agents can control this session: <tt>LibreUVVisCLI --remote state</tt> "
                            "(see AGENTS.md).<br><br>" + m_serverInfo +
-                           "<br><br>Not affiliated with PerkinElmer, Shimadzu or GBC.");
+                           "<br><br>Not affiliated with PerkinElmer, Shimadzu, GBC or VWR.");
     });
 
 }
@@ -2635,6 +2646,9 @@ void MainWindow::connectDialog() {
     if (d.exec() != QDialog::Accepted) return;
     const bool yes = !m_commands || m_commands->consent(&d);
     QJsonObject r{{"cmd", "connect"}, {"instrument", d.instrument()}, {"port", d.port()}, {"dry_run", d.dryRun()}, {"yes", yes}};
+    if (d.vwrEntry() > 0) r["vwr_entry"] = d.vwrEntry();
+    if (d.vwrEntry() > 0 && !d.vwrSerial().isEmpty()) r["vwr_serial"] = d.vwrSerial();
+    m_askVwrNumber = d.instrument() == "uv3100pc" && !d.property("usedFromOutside").toBool();
     if (m_simCold && d.port().startsWith("sim")) r["sim_cold"] = true;
     if (d.port().startsWith("sim") && d.instrument() == "lambda750") r["sim_module"] = simModule();
     const QJsonObject answer = run(r);
@@ -2644,6 +2658,21 @@ void MainWindow::connectDialog() {
         m_wf->settings().setValue("gui/last_port", d.port());
     }
     showChanged(answer);
+}
+
+// VWR UV-3100PC: after the first link of an instrument whose number is not known here, ask once for the number written
+// on its front (kept in this computer's vwr-instruments.ini). Cancel: asked again at the next link.
+void MainWindow::askVwrNumber() {
+    const QJsonObject id = m_session.state()["identity"].toObject();
+    const QString serial = id["serial"].toString();
+    if (id["simulated"].toBool() || serial.isEmpty() || id.contains("instrument_number")) return;
+    bool ok = false;
+    const int n = QInputDialog::getInt(this, "Instrument number",
+                                       QStringLiteral("Linked to %1. Which number is written on the front of this instrument?").arg(serial),
+                                       1, 1, 999, 1, &ok);
+    if (!ok) return;
+    const QJsonObject r = run({{"cmd", "vwr_number"}, {"number", n}, {"serial", serial}});
+    if (r["ok"].toBool()) message(QStringLiteral("%1 is instrument %2 on this computer.").arg(serial).arg(n));
 }
 
 QString MainWindow::simKind() const {
@@ -3052,6 +3081,28 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 
 // ---------------------------------------------------------------- state -> widgets
 
+// VWR UV-3100PC: the instrument asks a start-up question (err: vwr::kQuestion, its number, ": ", the text). No and
+// Cancel; No answers it once: during connect by connecting again with answer_no, later with answer_no in place.
+void MainWindow::askInstrument(const QString& err, bool reconnect) {
+    if (m_askOpen) return;
+    m_askShown = err;
+    const QString q = err.mid(int(qstrlen(vwr::kQuestion)));
+    const int code = q.section(':', 0, 0).toInt();   // the question this No is for (7 or 14)
+    const int a = q.indexOf('"'), b = q.indexOf('"', a + 1);
+    m_askOpen = true;
+    QTimer::singleShot(0, this, [this, code, reconnect, q = a >= 0 && b > a ? q.mid(a + 1, b - a - 1) : q] {
+        QMessageBox box(QMessageBox::Question, "The instrument asks", q, QMessageBox::NoButton, this);
+        box.setInformativeText("LibreUVVis can answer only No.");
+        auto* no = box.addButton("No", QMessageBox::AcceptRole);
+        box.addButton(QMessageBox::Cancel);
+        box.exec();
+        m_askOpen = false;
+        if (box.clickedButton() != no || (code != 7 && code != 14)) return;
+        if (reconnect) run({{"cmd", "reconnect"}, {"answer_no", code}});
+        else run({{"cmd", "answer_no"}, {"question", code}});
+    });
+}
+
 void MainWindow::refresh() {
     {   // the shortest series interval follows the connection (the simulator runs faster than an instrument)
         const QString conn = QStringLiteral("%1|%2|%3").arg(m_session.isConnected()).arg(m_session.isSimulated()).arg(m_session.simTimeScale());
@@ -3075,6 +3126,14 @@ void MainWindow::refresh() {
     const QString kind = connected ? st["instrument"].toString() : m_kind;
     if (connected) m_kind = kind;   // also when connected from the local API: after a disconnect, the same instrument
     const QDateTime now = m_wf->now();
+    {   // VWR: a question the instrument asks after connecting arrives as the status error; asked once each time
+        const QString se = connected ? st["status_error"].toString() : QString();
+        if (se.startsWith(QLatin1String(vwr::kQuestion))) {
+            if (se != m_askShown && !busy) askInstrument(se, false);
+        } else {
+            m_askShown.clear();
+        }
+    }
     m_doorOpen = connected && st["status"].toObject()["extra"].toObject()["door_open"].toBool();
     m_doorBanner->setVisible(m_doorOpen);
 

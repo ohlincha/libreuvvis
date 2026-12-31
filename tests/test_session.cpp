@@ -3,6 +3,7 @@
 #include "core/api.h"
 #include "core/session.h"
 #include "core/lambda.h"
+#include "core/vwr.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -263,6 +264,28 @@ private slots:
         QCOMPARE(r["scans"].toArray().size(), 1);
         r = runCli({"spc", TEST_DATA "/synthetic.SPC", "--points", "false"});
         QCOMPARE(r["spectrum"].toObject()["points"].toInt(), 21);
+    }
+
+    // VWR from the CLI: answer_no waits for its job (its failure is its own result); a serial of digits stays text.
+    void remoteVwr() {
+        Session s;
+        s.setSimTimeScale(0.01);
+        ApiServer api(&s);
+        const QString name = QStringLiteral("libreuvvis-test-vwr-%1").arg(QCoreApplication::applicationPid());
+        QString e;
+        QVERIFY2(api.listen(name, &e), qPrintable(e));
+        QJsonObject r = runCli({"--server", name, "connect", "--instrument", "uv3100pc", "--port", "sim"});
+        QVERIFY2(r["ok"].toBool(), qPrintable(QJsonDocument(r).toJson()));
+        r = runCli({"--server", name, "answer_no", "--question", "7"});   // nothing asked: the job fails, and says so
+        QVERIFY2(!r["ok"].toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QVERIFY(!s.isBusy());
+        QTemporaryDir dir;
+        vwr::setNumbersFile(dir.filePath("vwr-instruments.ini"));
+        r = runCli({"--server", name, "vwr_number", "--number", "4", "--serial", "0012345"});
+        QVERIFY2(r["ok"].toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QCOMPARE(vwr::numberOf("0012345"), 4);
+        vwr::setNumbersFile(QString());
+        runCli({"--server", name, "disconnect"});
     }
 
     void remoteApi() {

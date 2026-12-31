@@ -5,9 +5,12 @@
 #include "core/workflow.h"
 
 #include <QCheckBox>
+#include "core/vwr.h"
+
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -31,7 +34,7 @@ static QLabel* muted(const QString& t) {
 }
 
 ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind, QWidget* parent)
-    : QDialog(parent), m_session(session) {
+    : QDialog(parent), m_session(session), m_wf(wf) {
     setWindowTitle("Connect");
     auto* v = new QVBoxLayout(this);
     v->setContentsMargins(24, 22, 24, 20);
@@ -56,7 +59,30 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     f->addRow("Instrument", m_instrument);
     f->addRow("Port", prow);
     m_instrument->setEnabled(false);   // chosen in the window's connect bar
+    QHBoxLayout* keyRow = nullptr;
+    if (kind == "uv3100pc") {   // which instrument: by the number on its front (key file entries)
+        m_number = new QComboBox;
+        m_number->setToolTip("The number written on the front of the instrument. Not numbered yet: choose its serial "
+                             "number (on the label at the back); the number is asked once after it links.");
+        m_number->setProperty("command", "connect.number");
+        f->addRow("Number", m_number);
+        m_form = f;
+        m_keyNote = muted(QString());
+        m_keyNote->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_chooseKey = new QPushButton("Choose key file…");
+        m_chooseKey->setToolTip("macroeasy.uva.key.uvs.ini, in the config folder of the vendor program (UV-Vis Analyst)");
+        connect(m_chooseKey, &QPushButton::clicked, this, [this] {
+            const QString p = QFileDialog::getOpenFileName(this, "UV-3100PC key file",
+                                                           QFileInfo(uvvis::vwr::keyIni()).absolutePath(), "INI (*.ini)");
+            if (!p.isEmpty()) useKeyFile(p);
+        });
+        keyRow = new QHBoxLayout;
+        keyRow->addWidget(m_keyNote, 1);
+        keyRow->addWidget(m_chooseKey, 0, Qt::AlignTop);
+        fillNumbers();
+    }
     v->addLayout(f);
+    if (keyRow) v->addLayout(keyRow);
     v->addWidget(muted("Close any other program that uses the port."));
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     bb->button(QDialogButtonBox::Ok)->setText("Connect");
@@ -72,7 +98,58 @@ ConnectDialog::ConnectDialog(Session* session, Workflow* wf, const QString& kind
     const int i = m_port->findData(last);
     if (i >= 0) m_port->setCurrentIndex(i);
     else if (!last.isEmpty()) m_port->setEditText(last);
+    if (m_number) {
+        pickRemembered();
+        connect(m_port, &QComboBox::currentTextChanged, this, &ConnectDialog::pickRemembered);
+    }
 }
+
+// VWR: the instruments of the key file (set, else found in the vendor program's folder); the file used, muted; the
+// button to choose one when there is none or it cannot be read.
+void ConnectDialog::fillNumbers() {
+    if (!m_number) return;
+    const QString ini = uvvis::vwr::usableKeyIni();
+    QVector<uvvis::vwr::KeyEntry> entries;
+    int index = 0;
+    QString e;
+    m_number->clear();
+    const bool ok = uvvis::vwr::keyEntries(ini, &entries, &index, &e) && !entries.isEmpty();
+    if (ok) {
+        for (const auto& c : uvvis::vwr::instrumentChoices(entries)) {
+            m_number->addItem(c.label, c.entry);
+            m_number->setItemData(m_number->count() - 1, c.serial, Qt::UserRole + 1);   // checked when linking
+        }
+        m_number->setCurrentIndex(0);   // the lowest number; the port's last instrument below (the file's Index is another PC's)
+        m_keyNote->setText("Key file: " + QDir::toNativeSeparators(ini));
+    } else if (ini.isEmpty()) {
+        m_keyNote->setText("No key file found. Choose macroeasy.uva.key.uvs.ini of the vendor program.");
+    } else {
+        m_keyNote->setText(e.isEmpty() ? QStringLiteral("The key file %1 lists no instruments.").arg(QDir::toNativeSeparators(ini)) : e);
+    }
+    m_form->setRowVisible(m_number, ok);
+    m_chooseKey->setVisible(!ok);
+}
+
+void ConnectDialog::useKeyFile(const QString& path) {
+    m_wf->settings().setValue("vwr/key_ini", path);
+    uvvis::vwr::setKeyFile(path);
+    fillNumbers();
+    pickRemembered();
+    adjustSize();
+}
+
+QString ConnectDialog::keyNote() const { return m_keyNote ? m_keyNote->text() : QString(); }
+bool ConnectDialog::chooseKeyShown() const { return m_chooseKey && !m_chooseKey->isHidden(); }
+
+void ConnectDialog::pickRemembered() {
+    if (!m_number) return;
+    const int e = uvvis::vwr::rememberedEntry(port());
+    const int i = e > 0 ? m_number->findData(e) : -1;
+    if (m_number->count()) m_number->setCurrentIndex(i >= 0 ? i : 0);   // a port without one: the first, as at the start
+}
+
+int ConnectDialog::vwrEntry() const { return m_number ? m_number->currentData().toInt() : 0; }
+QString ConnectDialog::vwrSerial() const { return m_number ? m_number->currentData(Qt::UserRole + 1).toString() : QString(); }
 
 void ConnectDialog::refresh() {
     const QString cur = m_port->currentData().toString();
@@ -196,6 +273,23 @@ SettingsDialog::SettingsDialog(Workflow* wf, QWidget* parent) : QDialog(parent),
     rr->addWidget(m_root, 1);
     rr->addWidget(browse);
     f->addRow("Data folder", rr);
+    // VWR UV-3100PC: the key file of the vendor program's installation, read when connecting
+    const auto fileRow = [this, f](const QString& label, const QString& now, const QString& filter, const QString& tip) {
+        auto* e = new QLineEdit(now);
+        e->setToolTip(tip);
+        auto* b = new QPushButton("Choose…");
+        connect(b, &QPushButton::clicked, this, [this, e, label, filter] {
+            const QString p = QFileDialog::getOpenFileName(this, label, e->text(), filter);
+            if (!p.isEmpty()) e->setText(p);
+        });
+        auto* row = new QHBoxLayout;
+        row->addWidget(e, 1);
+        row->addWidget(b);
+        f->addRow(label, row);
+        return e;
+    };
+    m_vwrKey = fileRow("UV-3100PC key file", s.value("vwr/key_ini").toString(), "INI (*.ini)",
+                       "macroeasy.uva.key.uvs.ini of the vendor program");
     m_age = new QSpinBox;
     m_age->setRange(0, 24 * 60);
     m_age->setSuffix(" min");
@@ -238,7 +332,8 @@ void SettingsDialog::accept() {
     QJsonObject out;
     m_wf->handle({{"cmd", "settings"}, {"operators", ops}, {"nickname_lambda750", m_nickLambda->text().trimmed()},
                   {"nickname_uv2101pc", m_nickShimadzu->text().trimmed()},
-                  {"nickname_gbc920", m_nickGbc->text().trimmed()}, {"data_root", m_root->text().trimmed()},
+                  {"nickname_gbc920", m_nickGbc->text().trimmed()},
+                  {"vwr_key_ini", m_vwrKey->text().trimmed()}, {"data_root", m_root->text().trimmed()},
                   {"blank_max_age_min", m_age->value()}, {"autozero_each", m_zero->isChecked()},
                   {"sign_in", m_signIn->isChecked()}, {"auto_signout_min", m_idle->value()}},
                  &out);

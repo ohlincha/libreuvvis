@@ -79,7 +79,7 @@ private slots:
         std::unique_ptr<MainWindow> w(window());
         QStringList keys;
         for (int i = 0; i < menu(*w)->count(); ++i) keys << menu(*w)->itemData(i).toString();
-        QCOMPARE(keys, (QStringList{"lambda750", "uv2101pc", "gbc920"}));
+        QCOMPARE(keys, (QStringList{"lambda750", "uv2101pc", "gbc920", "uv3100pc"}));
         QVERIFY(menu(*w)->none());
         QVERIFY(menu(*w)->currentIndex() == -1 && menu(*w)->currentText().isEmpty());
         QCOMPARE(menu(*w)->placeholderText(), QString("No instrument"));

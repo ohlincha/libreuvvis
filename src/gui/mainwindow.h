@@ -134,9 +134,14 @@ private:
     void onBigButton();
     void onEnter();
     void connectDialog();
+    void askVwrNumber();
     void offerInitialise();                    // UV-2101PC not initialised: the operator decides
+    void askInstrument(const QString& err, bool reconnect);   // VWR: a start-up question, No or Cancel
+    bool m_askOpen = false;
+    QString m_askShown;                        // the question last shown (status error), until it is gone
     void refreshInit(const QJsonObject& st);   // the Photometer On progress dialog
     QString simModule();                       // the simulated Lambda's detector module: "2d" or "sphere"
+    bool m_askVwrNumber = false;               // VWR: ask the front number after this connect (window's dialog)
     bool m_simCold = false;                    // simulator: a photometer that is not initialised
     class QDialog* m_initDlg = nullptr;
     QLabel *m_initHead = nullptr, *m_initSteps = nullptr, *m_initLeft = nullptr;

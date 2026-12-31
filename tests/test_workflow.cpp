@@ -87,6 +87,23 @@ struct Rig {
 class TestWorkflow : public QObject {
     Q_OBJECT
 private slots:
+    // A VWR measurement's record names its own hardware testing (not the Lambda's).
+    void vwrSidecarTesting() {
+        Rig rig("uv3100pc");
+        QVERIFY(rig.session.isConnected());
+        rig.h({{"cmd", "set"}, {"start", 520}, {"end", 480}, {"step", 2}});
+        rig.h({{"cmd", "operator_set"}, {"name", "Test Person"}});
+        rig.h({{"cmd", "sample"}, {"name", "dye"}});
+        QJsonObject r = rig.h({{"cmd", "measure"}});
+        QCOMPARE(r["waiting"].toString(), QStringLiteral("blank"));
+        r = rig.h({{"cmd", "continue"}, {"blank", "water"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        r = rig.h({{"cmd", "measure"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        const QJsonObject side = readJson(rig.folder() + "/dye_001.json");
+        QVERIFY2(side["hardware_testing"].toString().contains("UV-3100PC"), qPrintable(side["hardware_testing"].toString()));
+    }
+
     void calibrationStatistics() {
         // Miller & Miller's fluorescence example: b 1.93, a 1.52, s(y/x) 0.4329, s(b) 0.0409, s(a) 0.2950;
         // y0 2.9 -> x0 0.72 +- 0.26, y0 13.5 -> 6.21 +- 0.24 (one reading each)

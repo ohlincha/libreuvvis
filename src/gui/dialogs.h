@@ -8,6 +8,9 @@
 
 class QCheckBox;
 class QComboBox;
+class QFormLayout;
+class QLabel;
+class QPushButton;
 class QLineEdit;
 class QPlainTextEdit;
 class QSpinBox;
@@ -24,12 +27,25 @@ public:
     QString instrument() const;
     QString port() const;
     bool dryRun() const;
+    int vwrEntry() const;
+    QString vwrSerial() const;   // the serial number shown with that entry   // VWR UV-3100PC: the key file's entry chosen (0: none chosen)
+    // VWR: use this key file (stored in the settings, vwr/key_ini) and list its instruments at once
+    void useKeyFile(const QString& path);
+    QString keyNote() const;      // VWR: the line under the form (the key file used, or why there is none)
+    bool chooseKeyShown() const;  // VWR: "Choose key file…" offered
 
 private:
     void refresh();
+    void pickRemembered();   // VWR: the entry last linked on the port chosen
+    void fillNumbers();      // VWR: the instruments of the key file
     uvvis::Session* m_session;
+    uvvis::Workflow* m_wf;
+    QFormLayout* m_form = nullptr;
+    QLabel* m_keyNote = nullptr;
+    QPushButton* m_chooseKey = nullptr;
     QComboBox* m_instrument;
     QComboBox* m_port;
+    QComboBox* m_number = nullptr;
 };
 
 // Instrument settings (advanced): built from state.capabilities.settings; values() holds only what was changed.
@@ -55,7 +71,7 @@ public:
 private:
     uvvis::Workflow* m_wf;
     QPlainTextEdit* m_ops;
-    QLineEdit *m_nickLambda, *m_nickShimadzu, *m_nickGbc, *m_root;
+    QLineEdit *m_nickLambda, *m_nickShimadzu, *m_nickGbc, *m_root, *m_vwrKey;
     QSpinBox *m_age, *m_idle;
     QCheckBox *m_zero, *m_signIn;
 };

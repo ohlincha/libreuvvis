@@ -122,6 +122,8 @@ public:
     virtual bool baseline(const ScanParams& p, const ProgressFn& progress, const std::atomic_bool& stop, QString* error);
     // baselineKind "absorbance": the driver subtracts a baseline that the session keeps (the scan taken by baseline(),
     // as absorbance; empty: none). The session hands it over before each scan and reading.
+    // The instrument ended the link itself after connecting (the port still open): the session disconnects.
+    virtual bool linkEnded() const { return false; }
     virtual Spectrum baselineData() const { return {}; }
     virtual void setBaselineData(const Spectrum& s) { Q_UNUSED(s); }
     virtual bool gotoWavelength(double nm, QString* error);

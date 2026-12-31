@@ -1,6 +1,7 @@
 #include "core/workflow.h"
 #include "core/openfile.h"
 #include "core/gbc920.h"
+#include "core/vwr.h"
 
 #include "core/methods.h"
 
@@ -287,6 +288,8 @@ bool parseStartTime(const QString& text, const QDateTime& now, QDateTime* out) {
 
 // ======================================================================= settings
 
+WorkflowSettings::~WorkflowSettings() { vwr::clearKeyFileStore(this); }
+
 QString WorkflowSettings::defaultFile() {
     return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/settings.ini";
 }
@@ -294,6 +297,9 @@ QString WorkflowSettings::defaultFile() {
 WorkflowSettings::WorkflowSettings(const QString& file) {
     m_s = std::make_unique<QSettings>(file.isEmpty() ? defaultFile() : file, QSettings::IniFormat);
     gbc920::setLabConfirmed(m_s->value("gbc920/confirmed").toStringList());   // what the instrument test confirmed here
+    vwr::setKeyFile(m_s->value("vwr/key_ini").toString());
+    vwr::setKeyFileStore(this, [this](const QString& p) { put("vwr/key_ini", p); });   // a key file found by itself
+    vwr::setNumbersFile(QFileInfo(m_s->fileName()).absolutePath() + "/vwr-instruments.ini");   // this computer's own
     if (!m_s->contains("operators/names")) put("operators/names", QStringList{"Guest"});   // first run
     // operators.txt next to the settings: one name per line (# comments)
     QFile f(QFileInfo(m_s->fileName()).absolutePath() + "/operators.txt");
@@ -368,7 +374,7 @@ void WorkflowSettings::setCurrentOperator(const QString& name) {
 QString WorkflowSettings::nickname(const QString& kind) const {
     // the model by default (the user: no lab nicknames in the software); old default nicknames count as unset
     const QString def = kind == "lambda750" ? "PerkinElmer Lambda 750" : kind == "uv2101pc" ? "Shimadzu UV-2101PC"
-                      : kind == "gbc920" ? "GBC UV/VIS 920" : kind;
+                      : kind == "gbc920" ? "GBC UV/VIS 920" : kind == "uv3100pc" ? "VWR UV-3100PC" : kind;
     const QString v = m_s->value("nicknames/" + kind).toString().trimmed();
     return v.isEmpty() || v == "Banshee" || v == "Frankie" ? def : v;
 }
@@ -391,7 +397,8 @@ QJsonObject WorkflowSettings::toJson() const {
     return {{"file", file()}, {"operators", QJsonArray::fromStringList(operators())},
             {"operator", currentOperator()}, {"nicknames", nick}, {"data_root", dataRoot()},
             {"blank_max_age_min", blankMaxAgeMin()}, {"autozero_each", autoZeroEach()},
-            {"blank_name", lastBlankName()}, {"sign_in", signInEnabled()}, {"auto_signout_min", autoSignOutMin()}};
+            {"blank_name", lastBlankName()}, {"sign_in", signInEnabled()}, {"auto_signout_min", autoSignOutMin()},
+            {"vwr_key_ini", m_s->value("vwr/key_ini").toString()}};
 }
 
 // ======================================================================= workflow
@@ -474,7 +481,7 @@ QJsonObject Workflow::help() const {
         {"preset_set", "name=vis|uvvis|nir|uvvisnir|custom [start= end= step= slit= integration= speed=]"},
         {"presets", "the range presets"},
         {"export_day", "[date=] : all of the day's spectra as one sheet (wavelength + one column each)"},
-        {"settings", "[data_root=] [blank_max_age_min=] [autozero_each=] [nickname_lambda750=] [nickname_uv2101pc=]"},
+        {"settings", "[data_root=] [blank_max_age_min=] [autozero_each=] [nickname_lambda750=] [nickname_uv2101pc=] [vwr_key_ini=]"},
         {"workflow", "the workflow state (also in state.workflow)"},
         {"calib_set", "[nm=] [path_cm=1] [unit=mM|M|uM|mg/L] [through_zero=false] [by=reading|scan]: the calibration's set-up"},
         {"calib_standard", "conc=<concentration> [name=]: measure a standard (asks for the blank first if needed); sim_conc=true: the simulator holds that concentration"},
@@ -654,8 +661,7 @@ void Workflow::nextStep() {
 }
 
 QString Workflow::connectionKey() const {
-    const QJsonObject st = m_session->state();
-    return st["instrument"].toString() + "|" + st["port"].toString() + "|" + (st["simulated"].toBool() ? "sim" : "real");
+    return m_session->state()["connection_key"].toString();   // (the VWR's include the instrument itself)
 }
 
 void Workflow::onJobFinished(const QString& job, bool r, const QString& e) {
@@ -734,6 +740,7 @@ QJsonObject Workflow::sidecarBase(const QString& kind) const {
             {"blank", m_blank.toJson(now())}, {"saved", now().toString(Qt::ISODateWithMs)},
             {"untested_on_hardware", false}};
     o["hardware_testing"] = k == "uv2101pc" ? "UV-2101PC tested 2026-12-02: cold connect, self-test, one scan"
+                          : k == "uv3100pc" ? "VWR UV-3100PC tested in December 2026 on two instruments: link, baseline, scans, single wavelengths"
                           : k == "gbc920" ? "GBC UV/VIS 920 tested 2026-12-23: connect, initialise, readings and scans at 190 to 900 nm, stop, cell changer; "
                                              "the absorbance agrees with the original program within 0.4 %, not compared with a standard"
                                             : "Lambda 750 tested 2026-12-02: connect, 0 %T, scans";
@@ -2182,6 +2189,10 @@ QJsonObject Workflow::cmdSettings(const QJsonObject& r) {
         QStringList v;
         for (const QJsonValue& x : r["operators"].toArray()) v << x.toString();
         m_settings.setOperators(v);
+    }
+    if (r.contains("vwr_key_ini")) {   // VWR UV-3100PC: the key file of the vendor installation
+        m_settings.setValue("vwr/key_ini", r["vwr_key_ini"].toString());
+        vwr::setKeyFile(m_settings.value("vwr/key_ini").toString());
     }
     for (const QString& k : driverKinds())
         if (r.contains("nickname_" + k)) m_settings.setNickname(k, r["nickname_" + k].toString());

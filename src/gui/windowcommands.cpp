@@ -151,7 +151,7 @@ const QHash<QString, QString> kNames{
     {"left.queue", "left.narrow-mode-queue"}, {"left.calibrate", "left.narrow-mode-calibrate"},
     {"main.offset-second-value", "main.offset-height"}, {"main.angle-second-value", "main.waterfall-angle"},
     {"window.trafficlog.traffic-log", "window.traffic-log-text"},
-    {"settings.choose", "settings.choose-data-folder"}, {"report-a-problem.change", "report-a-problem.choose-folder"},
+    {"settings.choose", "settings.choose-data-folder"}, {"settings.choose-2", "settings.choose-key-file"}, {"report-a-problem.change", "report-a-problem.choose-folder"},
     {"report-a-problem.what-were-you-doing-when-it-went-wrong", "report-a-problem.description"},
     {"main.auto", "main.offset-auto"}, {"left.read", "left.absorbance-read"}, {"main.angle", "main.stacked-angle"},
     {"main.new", "main.samples-new"}, {"left.add", "left.queue-add"}, {"main.clear", "main.clear-plot"}};

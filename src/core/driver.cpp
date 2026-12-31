@@ -3,6 +3,7 @@
 #include "core/gbc920.h"
 #include "core/lambda.h"
 #include "core/shimadzu.h"
+#include "core/vwr.h"
 
 #include <QJsonArray>
 
@@ -134,7 +135,8 @@ bool Driver::applySettings(const QJsonObject&, QJsonObject*, QString* error) {
     return false;
 }
 
-QStringList driverKinds() { return {QStringLiteral("lambda750"), QStringLiteral("uv2101pc"), QStringLiteral("gbc920")}; }
+QStringList driverKinds() { return {QStringLiteral("lambda750"), QStringLiteral("uv2101pc"), QStringLiteral("gbc920"),
+                                     QStringLiteral("uv3100pc")}; }
 
 QString normalizeKind(const QString& k0) {
     const QString k = k0.toLower().remove('-').remove('_').remove(' ');
@@ -143,6 +145,7 @@ QString normalizeKind(const QString& k0) {
     if (k == "uv2101pc" || k == "uv2101" || k == "uv2100" || k == "shimadzu" || k == "uv2101pc")
         return QStringLiteral("uv2101pc");
     if (k == "gbc920" || k == "gbc" || k == "uvvis920" || k == "gbcuvvis920") return QStringLiteral("gbc920");
+    if (k == "uv3100pc" || k == "uv3100" || k == "vwr" || k == "vwr3100" || k == "vwruv3100pc") return QStringLiteral("uv3100pc");
     return {};
 }
 
@@ -151,6 +154,7 @@ std::unique_ptr<Driver> makeDriver(const QString& kind) {
     if (k == "lambda750") return std::make_unique<LambdaDriver>();
     if (k == "uv2101pc") return std::make_unique<ShimadzuDriver>();
     if (k == "gbc920") return std::make_unique<Gbc920Driver>();
+    if (k == "uv3100pc") return std::make_unique<VwrDriver>();
     return nullptr;
 }
 
@@ -159,6 +163,7 @@ std::unique_ptr<Simulator> makeSimulator(const QString& kind) {
     if (k == "lambda750") return std::make_unique<LambdaSimulator>();
     if (k == "uv2101pc") return std::make_unique<ShimadzuSimulator>();
     if (k == "gbc920") return std::make_unique<Gbc920Simulator>();
+    if (k == "uv3100pc") return std::make_unique<VwrSimulator>();
     return nullptr;
 }
 

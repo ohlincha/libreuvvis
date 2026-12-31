@@ -100,6 +100,9 @@ bool parseStartTime(const QString& text, const QDateTime& now, QDateTime* out);
 class WorkflowSettings {
 public:
     explicit WorkflowSettings(const QString& file = {});   // "" = the program's settings.ini
+    ~WorkflowSettings();
+    WorkflowSettings(const WorkflowSettings&) = delete;
+    WorkflowSettings& operator=(const WorkflowSettings&) = delete;
     static QString defaultFile();
     QString file() const;
     QStringList operators() const;                // never empty: seeded with "Guest"

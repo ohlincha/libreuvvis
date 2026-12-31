@@ -1,4 +1,5 @@
 #include "core/session.h"
+#include "core/vwr.h"
 
 #include "core/applog.h"
 
@@ -176,6 +177,7 @@ QJsonObject Session::state() const {
     o["simulated"] = m_simulated;
     o["dry_run"] = m_dryRun;
     o["identity"] = m_identity;
+    o["connection_key"] = connKey();   // what a blank belongs to
     QJsonObject st = m_status.toJson();
     if (m_statusTime > 0) st["age_s"] = std::round((nowEpoch() - m_statusTime) * 10) / 10;
     o["status"] = st;
@@ -233,10 +235,16 @@ QJsonObject Session::commandHelp() {
     const QList<QPair<QString, QString>> c = {
         {"help", "this list"},
         {"state", "everything at a glance: connection, instrument status, job, progress, parameters, capabilities"},
-        {"ports", "serial ports, plus sim:lambda750, sim:uv2101pc and sim:gbc920"},
+        {"ports", "serial ports, plus sim:lambda750, sim:uv2101pc, sim:gbc920 and sim:uv3100pc"},
         {"instruments", "the instrument types, their serial settings, capabilities and connect plans"},
         {"select", "instrument=...: the instrument to connect next, so that its settings are shown and checked (not connected)"},
-        {"connect", "instrument=lambda750|uv2101pc|gbc920 port=<name>|sim [dry_run=true] [yes=true]  (a job). A UV-2101PC "
+        {"connect", "instrument=lambda750|uv2101pc|gbc920|uv3100pc port=<name>|sim [dry_run=true] [yes=true]  (a job). "
+                    "UV-3100PC: [key_ini=<path>] the vendor program's key file (kept in the settings; none set: found in "
+                    "UV-Vis Analyst\\config under Program Files or C:\\); [vwr_number=N] the "
+                    "instrument number written on its front (see vwr_instruments), or [vwr_entry=N] the key file's entry "
+                    "[vwr_serial=S] (refused if that entry has another serial number by now); "
+                    "neither: the entry last linked on this port, else the file's own; one try per connect; [answer_no=7|14] answers No once to that start-up question of the instrument (7 recalibrate, "
+                    "14 initialise the file system), only when the operator chose it. A UV-2101PC "
                     "that is not initialised stops the connect (initialise.needed in state) [sim_cold=true simulates that]; "
                     "Lambda simulator: [sim_module=2d|sphere] the detector module fitted (state.identity.module)"},
         {"reset", "clear a scan left on the instrument (Lambda: SYST:STOP; UV-2101PC: nothing "
@@ -252,6 +260,14 @@ QJsonObject Session::commandHelp() {
         {"baseline", "UV-2101PC: the instrument's baseline (M); Lambda: a background scan kept here (a job)"},
         {"autozero", "auto zero (UV-2101PC X; Lambda 0%T calibration) (a job)"},
         {"goto", "nm=<wavelength>  (a job)"},
+        {"vwr_instruments", "[key_ini=<path>] [port=<name>] VWR UV-3100PC: the instruments in the key file (entry, serial "
+                            "number, the number written on the front if known here, label as in the connect list; no key_ini: the "
+                            "file set, else the one found as for connect), and the "
+                            "entry last linked on that port"},
+        {"vwr_number", "number=N serial=<serial number>  VWR UV-3100PC: the number written on that instrument's front (kept in "
+                       "a file of this computer; number=0 forgets it). The window asks for it after the first link of an instrument without one"},
+        {"answer_no", "question=7|14  (a job) VWR UV-3100PC: answers No once to that question when the instrument asks it after "
+                      "connecting (status_error starts with \"instrument question <number>:\"); only when the operator chose it"},
         {"lamp", "name=<key from state.capabilities.lamps> on=true|false  (a job; switching off: only when asked)"},
         {"instrument", "[key=value ...]  instrument settings (state.capabilities.settings lists them); without "
                        "values: the list and what was last sent. With values: a job that sends them"},
@@ -377,6 +393,46 @@ QJsonObject Session::handleCommand(const QJsonObject& r) {
         });
         return ok({{"job", "lamp"}, {"started", true}, {"name", name}, {"on", on}});
     }
+    if (cmd == "answer_no") {   // VWR UV-3100PC: the operator's No to a question the instrument asks after connecting
+        if (m_busy) return err("busy with " + m_job);
+        if (!isConnected()) return err("not connected");
+        const int q = r["question"].toInt();
+        if (!r["question"].isDouble() || (q != 7 && q != 14)) return err("answer_no question=7|14 (the question the instrument asks)");
+        startJob("answer_no", [this, q](QString* e) {
+            auto* v = dynamic_cast<VwrDriver*>(m_driver.get());
+            if (!v) {
+                *e = "only the VWR UV-3100PC asks start-up questions";
+                return false;
+            }
+            return v->answerNo(q, e);
+        });
+        return ok({{"job", "answer_no"}, {"started", true}, {"question", q}});
+    }
+    if (cmd == "vwr_instruments") {
+        const QString ini = r.contains("key_ini") ? r["key_ini"].toString() : vwr::usableKeyIni();   // set, else found
+        QVector<vwr::KeyEntry> entries;
+        int index = 0;
+        QString e;
+        if (!vwr::keyEntries(ini, &entries, &index, &e)) return err(e);
+        QJsonArray a;
+        for (const vwr::InstrumentChoice& c : vwr::instrumentChoices(entries)) {
+            QJsonObject o{{"entry", c.entry}, {"serial", c.serial}, {"label", c.label}};
+            if (c.number) o["number"] = c.number;
+            a.append(o);
+        }
+        QJsonObject out{{"instruments", a}, {"key_ini", ini}, {"file_index", index}, {"numbers_file", vwr::numbersFile()}};
+        if (r.contains("port")) out["last_entry"] = vwr::rememberedEntry(r["port"].toString());
+        return ok(out);
+    }
+    if (cmd == "vwr_number") {
+        const double n = r["number"].toDouble(-1);
+        if (!r["number"].isDouble() || n != std::floor(n) || n < 0 || !r["serial"].isString())
+            return err("vwr_number number=N serial=<serial number> (N whole, 0 forgets it; the serial as text)");
+        QString e;
+        if (!vwr::setInstrumentNumber(r["number"].toInt(), r["serial"].toString(), &e)) return err(e);
+        m_log.note(QStringLiteral("VWR instrument number %1 = %2").arg(r["number"].toInt()).arg(r["serial"].toString()));
+        return ok({{"number", r["number"].toInt()}, {"serial", r["serial"].toString()}});
+    }
     if (cmd == "sim") return cmdSim(r);
     if (cmd == "poll") {
         setPollInterval(r["interval_ms"].toInt(1500));
@@ -415,7 +471,7 @@ QJsonObject Session::cmdPlan(const QJsonObject& r) {
     QString k = normalizeKind(r["instrument"].toString());
     if (k.isEmpty()) k = kind();
     auto d = makeDriver(k);
-    if (!d) return err("which instrument? instrument=lambda750|uv2101pc|gbc920");
+    if (!d) return err("which instrument? instrument=" + driverKinds().join("|"));
     const QString action = r["action"].toString("scan");
     if (action == "connect")
         return ok({{"instrument", k}, {"serial_settings", d->serialSettings().describe()},
@@ -466,7 +522,14 @@ QString blankMisfit(const Blank& b, const Blank& now) {
     return {};
 }
 
-QString Session::connKey() const { return m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real"); }
+// The connection a blank belongs to; for the VWR UV-3100PC also the instrument itself (serial number and key entry):
+// another instrument on the same port never uses its blank.
+QString Session::connKey() const {
+    QString k = m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real");
+    if (m_kind == "uv3100pc")
+        k += "|" + m_identity["serial"].toString() + "|" + QString::number(m_identity["key_entry"].toInt());
+    return k;
+}
 
 Blank Session::blankFor(const ScanParams& p, const QVector<double>& nms) const {
     static std::atomic_int n{0};
@@ -573,10 +636,13 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     }
     const QString kind = normalizeKind(r["instrument"].toString());
     auto probe = makeDriver(kind);
-    if (!probe) return err("instrument=lambda750 (PerkinElmer Lambda 750/900), uv2101pc (Shimadzu UV-2101PC) or gbc920 (GBC UV/VIS 920)");
+    if (!probe) return err("instrument=lambda750 (PerkinElmer Lambda 750/900), uv2101pc (Shimadzu UV-2101PC), gbc920 (GBC UV/VIS 920) "
+                           "or uv3100pc (VWR UV-3100PC)");
     QString port = r["port"].toString();
     for (const char* k : {"dry_run", "yes", "initialise", "sim_cold"})   // 1 or "true" would read as false
         if (r.contains(k) && !r[k].isBool()) return err(QString(k) + "=true|false");
+    if (r.contains("answer_no") && !(r["answer_no"].isDouble() && (r["answer_no"].toInt() == 7 || r["answer_no"].toInt() == 14)))
+        return err("answer_no=7|14 (the question the instrument asked)");
     const bool dryRun = r["dry_run"].toBool(false);
     const bool sim = dryRun || port == "sim" || port.startsWith("sim:");
     if (!sim && port.isEmpty()) return err("port=<serial port> (see ports), or port=sim");
@@ -605,6 +671,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     m_lastConnect = r;
     m_lastConnect.remove("yes");
     m_lastConnect.remove("initialise");   // a reconnect never initialises by itself
+    m_lastConnect.remove("answer_no");    // nor answers a question of the instrument
+    const int answerNo = r["answer_no"].toInt(0);
     const bool initialise = r["initialise"].toBool(false);
     if (sim) port = dryRun ? QStringLiteral("dry-run") : "sim:" + kind;
     if (!m_logDir.isEmpty()) {
@@ -675,8 +743,36 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     }
     const bool simCold = sim && r["sim_cold"].toBool(false);
     const QString simModule = sim ? r["sim_module"].toString() : QString();   // lambda750: 2d (default) or sphere
-    startJob("connect", [this, kind, port, sim, dryRun, scale, initialise, simCold, simModule](QString* e) {
+    // VWR UV-3100PC: the vendor's key file, chosen here (kept in the settings, as one chosen in the window)
+    if (kind == "uv3100pc" && r.contains("key_ini")) vwr::chooseKeyFile(r["key_ini"].toString());
+    // VWR UV-3100PC: the key file's entry of the instrument on this port (one entry, one try), and the serial number
+    // it must still have when linking (the file read when connecting is the one the choice was made from)
+    int vwrEntry = 0;
+    QString vwrSerial, vwrIni;
+    if (kind == "uv3100pc") {
+        vwrIni = vwr::usableKeyIni();   // none set: the vendor program's own, if found (here, not on the worker thread)
+        const auto whole = [&r](const char* k) {
+            return r[k].isDouble() && r[k].toDouble() == std::floor(r[k].toDouble()) && r[k].toDouble() >= 1;
+        };
+        if (r.contains("vwr_entry") && !whole("vwr_entry")) return err("vwr_entry=N (the key file's entry, from 1)");
+        if (r.contains("vwr_number") && !whole("vwr_number")) return err("vwr_number=N (the number written on the instrument)");
+        if (r.contains("vwr_serial") && !r["vwr_serial"].isString()) return err("vwr_serial=<serial number> (text)");
+        QString ve;
+        vwrEntry = vwr::connectEntry(r["vwr_entry"].toInt(), r["vwr_number"].toInt(), sim, port, vwrIni, &vwrSerial, &ve);
+        if (vwrEntry < 0) return err(ve);
+        if (r.contains("vwr_entry")) vwrSerial = r["vwr_serial"].toString();
+    }
+    const ScanParams params = m_params;
+    startJob("connect", [this, kind, port, sim, dryRun, scale, initialise, simCold, simModule, answerNo, params, vwrEntry,
+                         vwrSerial, vwrIni](QString* e) {
         auto driver = makeDriver(kind);
+        if (auto* v = dynamic_cast<VwrDriver*>(driver.get())) {
+            v->setAnswerNo(answerNo);
+            v->setScanSettings(params);
+            v->setKeyEntry(vwrEntry);
+            v->setExpectedSerial(vwrSerial);
+            if (!sim) v->setKeyFile(vwrIni);   // the file the choice was made from (the simulator links with its own texts)
+        }
         driver->setAllowInitialise(initialise);
         driver->setInitProgress([this](int step, int total, const QString& text) {
             {
@@ -752,6 +848,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             // readings: the GBC 920's were taken with a zero that the new connection does not know
             if (m_readBlank.valid && (m_readBlank.connection != connKey() || cold || m_kind == "gbc920")) m_readBlank = {};
         }
+        if (!sim && kind == "uv3100pc" && id["key_entry"].toInt() > 0) vwr::rememberEntry(port, id["key_entry"].toInt());
         m_log.note("connected");
         m_log.event({{"kind", "identity"}, {"identity", id}, {"transport", m_io->describe()}});
         {
@@ -1255,6 +1352,7 @@ QJsonObject Session::cmdReconnect(const QJsonObject& r) {
     c["reconnect"] = true;
     if (r.contains("yes")) c["yes"] = r["yes"];
     if (r["initialise"].toBool()) c["initialise"] = true;
+    if (r.contains("answer_no")) c["answer_no"] = r["answer_no"];
     if (r.contains("sim_cold")) c["sim_cold"] = r["sim_cold"];
     m_log.note(r["initialise"].toBool() ? "initialising (the operator asked)" : "reconnecting");
     return cmdConnect(c);
@@ -1297,15 +1395,18 @@ void Session::pollStatus() {   // worker thread
 }
 
 QString Session::lostMessage() const {
-    return QStringLiteral("The serial adapter was unplugged. Plug it in and connect again.")
+    return (m_linkEndedDrop ? QStringLiteral("The instrument ended the link (it may have left PC mode). Connect again.")
+                            : QStringLiteral("The serial adapter was unplugged. Plug it in and connect again."))
            + (m_lampLeftOn ? QStringLiteral(" The deuterium lamp may still be on; it is switched off when you connect.") : QString());
 }
 
 // worker thread: if the port itself has gone (adapter unplugged), close everything so Connect works again
 bool Session::dropIfLost() {
-    if (!m_io || !m_io->lost()) return false;
+    if (!m_io) return false;
+    m_linkEndedDrop = !m_io->lost() && m_driver && m_driver->linkEnded();   // (VWR: it left PC mode)
+    if (!m_io->lost() && !m_linkEndedDrop) return false;
     m_pollTimer->stop();
-    m_io->note("the port has gone (adapter unplugged): disconnected");
+    m_io->note(m_linkEndedDrop ? "the instrument ended the link: disconnected" : "the port has gone (adapter unplugged): disconnected");
     m_io->close();
     m_lampLeftOn = m_driver && m_driver->lampMayBeOn();
     m_driver.reset();
@@ -1316,7 +1417,7 @@ bool Session::dropIfLost() {
         m_status = {};
         m_transportDesc.clear();
     }
-    m_log.note("disconnected: the adapter was unplugged");
+    m_log.note(m_linkEndedDrop ? "disconnected: the instrument ended the link" : "disconnected: the adapter was unplugged");
     return true;
 }
 

@@ -2,6 +2,20 @@
 
 Newest first.
 
+## Unreleased
+
+- New instrument: VWR UV-3100PC over USB (scans, single wavelengths, baseline, kinetics). It links with the key file of the vendor
+  program. Checked on two instruments.
+- VWR UV-3100PC: the vendor program's key file is found by itself in its usual place (UV-Vis Analyst\config under
+  Program Files, or C:\UV-Vis Analyst\config). The connect dialog shows which file is used.
+- VWR UV-3100PC: with no key file found, the connect dialog offers **Choose key file…**; the instruments are listed at once.
+- VWR UV-3100PC: a refused link lists the possible causes (another instrument chosen, an A-102 constant-temperature
+  unit switched off) instead of blaming the key file.
+- VWR UV-3100PC: a reading at one wavelength after a baseline is corrected by that baseline. A blank is used only on
+  the instrument it was taken on. An instrument that leaves PC mode is disconnected, with a message.
+- VWR UV-3100PC: a key file given with `connect key_ini=…` is kept for the next time. If the key file has changed
+  since the instrument was chosen, connect stops and asks to choose it again.
+
 ## 0.8.13 (30 December 2026)
 
 - The window always opens fully on a screen. It could open with its top bar above the screen on some desktops; now it is moved onto the screen it mostly lies on and made smaller if it does not fit.

@@ -29,7 +29,7 @@ struct Blank {
     bool valid = false;
     QString id;
     QString instrument;      // driver kind
-    QString connection;      // instrument, port and simulated/real
+    QString connection;      // instrument, port and simulated/real (VWR: also the serial number and key entry)
     ScanParams params;
     QVector<double> nms;
     double lowNm = NAN, highNm = NAN;   // a scan: where its points really end (NaN: as params)
@@ -138,6 +138,7 @@ private:
     bool dropIfLost();
     QString lostMessage() const;
     std::atomic_bool m_lampLeftOn{false};       // GBC 920: the deuterium lamp was on when the connection was lost
+    std::atomic_bool m_linkEndedDrop{false};    // the last drop: the instrument ended the link (not the port gone)
     void finishJob(const QString& job, bool ok, const QString& error);
     void setProgress(int done, int total, const Spectrum& partial);
 

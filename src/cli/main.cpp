@@ -57,7 +57,7 @@ static int fail(const QString& m, int code = 1) {
     return code;
 }
 
-static const char* kUsage = R"(LibreUVVisCLI )" LIBREUVVIS_VERSION R"( - UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC). C. André Ohlin, Umeå University
+static const char* kUsage = R"(LibreUVVisCLI )" LIBREUVVIS_VERSION R"( - UV/Vis spectrophotometers (PerkinElmer Lambda 750/900, Shimadzu UV-2101PC, GBC UV/VIS 920, VWR UV-3100PC). C. André Ohlin, Umeå University
 Output: one JSON object per line.
 
   help                         this text, and the session commands (JSON)
@@ -126,7 +126,8 @@ static QJsonObject parseArgs(const QStringList& a, int from, QStringList* positi
                 o[key.mid(3)] = false;
                 continue;
             }
-            if (i + 1 < a.size() && !a[i + 1].startsWith("--")) o[key] = parseValue(a[++i]);
+            static const QSet<QString> kText = {"serial", "vwr_serial"};   // serial numbers stay text (leading zeros)
+            if (i + 1 < a.size() && !a[i + 1].startsWith("--")) o[key] = kText.contains(key) ? QJsonValue(a[++i]) : parseValue(a[++i]);
             else o[key] = true;
         } else if (positional) {
             positional->append(a[i]);
@@ -136,7 +137,7 @@ static QJsonObject parseArgs(const QStringList& a, int from, QStringList* positi
 }
 
 static const QSet<QString> kJobs = {"connect", "scan", "baseline", "autozero", "goto", "read_at", "reconnect", "instrument", "lamp",
-                                    "measure", "blank", "read", "continue", "next", "queue_next", "skip_blank",
+                                    "answer_no", "measure", "blank", "read", "continue", "next", "queue_next", "skip_blank",
                                     "calib_standard", "calib_unknown"};
 
 // The measuring workflow (autosave, blanks, series, queue) on a session; --settings FILE and --data-root DIR
