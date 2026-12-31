@@ -208,6 +208,10 @@ void VwrSimulator::advance() {
                     sendAt(code(frame(kFromInstrument, 0x3F, reading(m_scanNm, true)), m_table), m_nextPoint);
                 else
                     sendAt(code(frame(kFromInstrument, 0x38), m_table), m_nextPoint);
+                if (m_scanEndMode == "unlink") {   // the link ends with the end frame (02 at the same time)
+                    sendAt(code(frame(kFromInstrument, 0x02), m_table), m_nextPoint);
+                    m_linked = false;
+                }
                 if (m_scanEndMode == "extra")   // points after the end, which must not count
                     for (int k = 1; k <= 2; ++k)
                         sendAt(code(frame(kFromInstrument, 0x3F, reading(m_scanEnd, true)), m_table), m_nextPoint + 0.001 * k);
@@ -278,6 +282,10 @@ bool VwrSimulator::setOption(const QString& key, const QJsonValue& v, QString* e
     else if (key == "goto") m_gotoMode = v.toString();
     else if (key == "lamp_reply") m_lampReply = v.toString();
     else if (key == "refuse_link") m_refuse = v.toBool();
+    else if (key == "instrument_table") {   // frames coded as the instrument codes them (playing it for the vendor program)
+        m_table = v.toBool() ? instrumentTable() : simulatorTable();
+        m_parser.setTable(m_table);
+    }
     else if (key == "off") m_off = v.toBool();
     else if (key == "no_ff") m_noFf = v.toBool();
     else if (key == "key_texts") {

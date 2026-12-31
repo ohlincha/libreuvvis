@@ -49,7 +49,7 @@ read in the code; *likely* = one step of interpretation; *guess* = open.
 | cmd | data | meaning | reply |
 |---|---|---|---|
 | 09 | 31 bytes, or none | link | `09 r` |
-| 0A | - | text (model or version) | text, NUL-ended |
+| 0A | - | the instrument's serial number | 10 characters as on the rear label (letters, then digits), then a zero byte; seen on four instruments. LibreUVVis compares it with the serial of the key entry chosen only when it looks like one |
 | 05 | - | what is fitted | 4 bytes: low nibble of byte 2 = channels (1 or 2); the whole as "PROM version" |
 | 07 | - | text (date or version) | text |
 | 10 | - | status | `10 item value` frames (section 5) |

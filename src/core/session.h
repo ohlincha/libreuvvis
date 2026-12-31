@@ -79,7 +79,8 @@ public:
 
     TrafficLog* log() { return &m_log; }
     // Listen only on an open transport (set listen-only): logs each chunk with its monotonic time and the gap before
-    // it, VWR frames as text, until stop or seconds (0: until stop). false if the port went. (The "listen" job.)
+    // it, VWR frames as text, until stop or seconds (0: until stop). false if the port went or the adapter sent garbage
+    // (the rest would not be logged). (The "listen" job.)
     static bool listenLoop(Transport* io, const QString& kind, bool sim, double seconds, const std::atomic_bool& stop,
                            QString* error);
     QJsonObject state() const;
@@ -161,6 +162,7 @@ private:
     bool m_simulated = false, m_dryRun = false;
     void markSimulated(Spectrum* s) const;   // caller holds m_mutex
     QJsonObject m_identity;
+    QJsonObject m_listening;   // while listening only: instrument, port, simulated (state "listening"); m_kind etc. stay
     InstrumentStatus m_status;
     double m_statusTime = 0;
     QString m_statusError;

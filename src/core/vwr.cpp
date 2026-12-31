@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QRegularExpression>
 #include <QThread>
 #include <QtEndian>
 #include <algorithm>
@@ -414,9 +415,14 @@ bool keyEntries(const QString& iniPath, QVector<KeyEntry>* entries, int* index, 
 
 QString plainSerialOf(const QString& s) { return plainSerial(s); }
 
+bool looksLikeSerial(const QString& reported) {
+    static const QRegularExpression re(QStringLiteral("^[A-Z]+[0-9]{3,}$"));
+    return re.match(plainSerial(reported)).hasMatch();
+}
+
 QString serialMatch(const QString& selected, const QString& reported) {
     const QString a = plainSerial(selected), b = plainSerial(reported);
-    if (a.isEmpty() || b.isEmpty()) return QStringLiteral("unknown");
+    if (a.isEmpty() || b.isEmpty() || !looksLikeSerial(reported)) return QStringLiteral("unknown");
     return a == b ? QStringLiteral("match") : QStringLiteral("mismatch");
 }
 
@@ -959,8 +965,7 @@ bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
     listen(scaled(300));   // anything still on its way (a link asked for and given here counts)
     const QString noAnswer = QStringLiteral("No answer from the instrument. Check that it is switched on and in PC mode "
                                             "(System Utility, Connect to PC), and that the right port is chosen.");
-    if (m_linkReply != 1) {
-        m_linkReply = -1;
+    if (m_linkReply < 0) {   // (a refusal already received there is the answer: the link data are not sent after it)
         if (!sendCmd(0x09, linkData(texts.value(0), texts.value(1), texts.value(2)), error)) return false;
     }
     // the answer: 01 linked, 00 refused, FF answered at once by handle() (wait again), or a start-up question.
@@ -1052,7 +1057,7 @@ bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
 }
 
 QJsonObject VwrDriver::liveIdentity() const {
-    QJsonObject id{{"text_0a", m_text0A}, {"reported_serial", m_text0A},
+    QJsonObject id{{"text_0a", m_text0A}, {"reported_serial", looksLikeSerial(m_text0A) ? m_text0A : QString()},
                    {"serial_match", serialMatch(m_selectedSerial, m_text0A)}};
     if (!m_selectedSerial.isEmpty()) id["selected_serial"] = m_selectedSerial;
     if (m_versionSeen)
@@ -1341,6 +1346,8 @@ bool VwrDriver::setLamp(const QString& key, bool on, QJsonObject* state, QString
 // What a live reading at nm is corrected by: the baseline scan there (the session keeps it only when it is the blank
 // it names), else the auto zero, else nothing.
 double VwrDriver::zeroAt(double nm) const {
+    if (m_zeroMode == Zero::None) return 0;
+    if (m_zeroMode == Zero::Baseline) return std::isfinite(nm) ? baselineAt(nm) : NAN;
     // an auto zero taken after the baseline scan is the newer blank at its wavelength (within 0.1 nm)
     if (m_zeroNewer && std::isfinite(m_zero) && std::isfinite(nm) && std::abs(nm - m_zeroNm) <= 0.1 + 1e-9) return m_zero;
     const double b = std::isfinite(nm) ? baselineAt(nm) : NAN;
@@ -1445,6 +1452,11 @@ bool VwrDriver::rawScan(const ScanParams& p, bool isBaseline, Spectrum* out, con
             end();
             return linkLost(error);
         }
+    }
+    // the end frame and the end of the link (or of the port) in one batch: the link is lost all the same
+    if (!lostAtEnd && !endedAtEnd) {
+        if (m_io->lost()) lostAtEnd = true;
+        else if (m_linkEnded) endedAtEnd = true;
     }
     end();
     // where the grating is now: at the last point of a whole scan; unknown after a stop (until it reports)

@@ -2677,6 +2677,11 @@ void MainWindow::askVwrNumber() {
                                        linked + " Which number is written on the front of this instrument?",
                                        1, 1, 999, 1, &ok);
     if (!ok) return;
+    {   // the dialog was open a while: still connected to that instrument, and no other serial reported meanwhile
+        const QJsonObject st2 = m_session.state(), id2 = st2["identity"].toObject();
+        if (!st2["connected"].toBool() || id2["serial"].toString() != serial || id2["key_entry"] != id["key_entry"]) return;
+        if (id2["serial_match"].toString() == "mismatch") return message(st2["identity_warning"].toString(), true);
+    }
     const QJsonObject r = run({{"cmd", "vwr_number"}, {"number", n}, {"serial", serial}});
     if (r["ok"].toBool()) message(QStringLiteral("%1 is instrument %2 on this computer.").arg(serial).arg(n));
 }

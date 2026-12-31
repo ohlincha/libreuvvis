@@ -127,8 +127,11 @@ bool keyEntries(const QString& iniPath, QVector<KeyEntry>* entries, int* index, 
 bool readKeyFile(const QString& iniPath, QByteArray* bytes, QString* error);
 void keyEntriesOf(const QMap<QString, QMap<QString, QString>>& ini, QVector<KeyEntry>* entries, int* index);
 QString plainSerialOf(const QString& serial);   // letters and digits, upper case (as the serials are compared)
+// The instrument's answer to 0A is its serial number (as on the rear label, letters then digits). Text that does not
+// look like one (a model name, nothing) says nothing about which instrument it is.
+bool looksLikeSerial(const QString& reported);
 // The serial number chosen (from the key file) against the one the instrument reported (0A): "match", "mismatch",
-// or "unknown" when either is empty. Compared as plainSerialOf.
+// or "unknown" when either is empty or the reply does not look like a serial. Compared as plainSerialOf.
 QString serialMatch(const QString& selected, const QString& reported);
 // The warning for a mismatch (non-blocking): "Serial mismatch: selected X, instrument reported Y. ..."
 QString serialMismatchText(const QString& selected, const QString& reported);
@@ -189,7 +192,7 @@ public:
     bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error) override;
     void pump() override { receive(0); }
     bool linkEnded() const override { return m_linkEnded; }   // left PC mode after connecting
-    // text_0a and reported_serial (the 0A reply, "" if none yet), selected_serial (the key file's serial chosen, if
+    // text_0a (the 0A reply, "" if none yet) and reported_serial (the same if it looks like a serial, else ""), selected_serial (the key file's serial chosen, if
     // any), serial_match, prom (once 05 was answered)
     QJsonObject liveIdentity() const override;
 
@@ -219,6 +222,11 @@ public:
     void setRequireVendorFiles(bool on) { m_requireVendor = on; }   // tests: the simulator, but with the vendor files
     int channels() const { return m_channels; }
     double zero() const { return m_zero; }
+    // What corrects the live readings: Newest (the auto zero where it was taken when newer than the baseline scan, else
+    // the baseline scan there, else the auto zero), Baseline (the baseline scan only: a reading against a named blank;
+    // NaN where it has none), None (an uncorrected reading). Set by the session for one job.
+    enum class Zero { Newest, Baseline, None };
+    void setReadingZero(Zero z) { m_zeroMode = z; }
 
 private:
     friend class ::TestVwr;
@@ -243,7 +251,7 @@ private:
                  const std::atomic_bool& stop, QString* error);
     double baselineAt(double nm) const;
     // a live reading's correction: the auto zero within 0.1 nm of where it was taken (when newer than the baseline
-    // scan), else the baseline there, else the auto zero, else 0
+    // scan), else the baseline there, else the auto zero, else 0 (as m_zeroMode says: see setReadingZero)
     double zeroAt(double nm) const;
     void fill(InstrumentStatus* st) const;
     QJsonObject lampState() const;
@@ -286,6 +294,7 @@ private:
     qint64 m_liveCount = 0;
     QElapsedTimer m_liveAge;         // since the last live reading
     double m_zero = NAN, m_zeroNm = NAN;
+    Zero m_zeroMode = Zero::Newest;
     bool m_zeroNewer = false;        // the auto zero was taken after the last baseline scan
     // scan
     bool m_scanning = false, m_scanStarted = false, m_scanEnded = false;
@@ -302,12 +311,13 @@ private:
 // way when asked 10), "relink" (an unsolicited 09 01 now), "unlink" (02 now), "live_nm" (false: one-channel live readings without
 // wavelength), "question" (7 or 14: the
 // start-up stops at that question; a list [7, 14]: one after the other, each after an F2), "refuse_link" (09 00),
-// "text_0a" (the answer to 0A, default "UV-3100PC"; "": no answer), "send_0a" (an unsolicited 0A with this text now),
+// "text_0a" (the answer to 0A: the serial, default "XYZ0000001"; "": no answer), "send_0a" (an unsolicited 0A with this text now),
 // "late_link" (seconds: a start-up step at once, then the link's answer this late, nothing in between),
 // "link_reply" (this answer to the link data, e.g. 255: then 09 without data links), "ask_link" (00 once the port is
 // open), "mute_after_no" (silent after an F2), "warnings" (status
 // 0A and 0B with the value 0), "lamp_reply" ("none", "wrong"), "scan_end" ("point", "extra"),
-// "point_nm" (false: scan points without wavelength), "goto" ("ff_only", "wrong_stop"), "channels" (2: the two-channel
+// "instrument_table" (true: the instrument's own table both ways, for the vendor program), "scan_end" also "unlink"
+// (02 with the end frame), "point_nm" (false: scan points without wavelength), "goto" ("ff_only", "wrong_stop"), "channels" (2: the two-channel
 // layout), "off" (no answer), "key_texts" (three texts: the link data must be made from these), "no_ff" (goto never
 // reports arrival).
 class VwrSimulator : public Simulator {
@@ -345,7 +355,7 @@ private:
     int m_channels = 1;
     QString m_gotoMode;         // "ff_only": FF 17 without positions; "wrong_stop": 5 nm off
     QStringList m_keyTexts;
-    QString m_text0A = QStringLiteral("UV-3100PC");
+    QString m_text0A = QStringLiteral("XYZ0000001");   // synthetic, as entry 1 of the tests' key files
     double m_lateLink = 0;
     int m_nm = 5000, m_target = -1;   // nm x 10
     int m_d2 = 1, m_w = 1;

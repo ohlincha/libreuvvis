@@ -5,6 +5,7 @@
 #include "core/vwrlink.h"
 
 #include <QJsonDocument>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QtEndian>
 #include <QtTest>
@@ -41,6 +42,61 @@ struct Rig {
         return c;
     }
 };
+
+// A port that gives back what was written (a loopback, or an adapter that echoes), in pieces of `piece` bytes.
+struct LoopTransport : Transport {
+    QByteArray buf;
+    int piece = 7;
+    bool open(QString*) override { return true; }
+    void close() override {}
+    bool isOpen() const override { return true; }
+    QString describe() const override { return QStringLiteral("loopback"); }
+    bool writeRaw(const QByteArray& b) override {
+        buf += b;
+        return true;
+    }
+    QByteArray readRaw(int) override {
+        const QByteArray b = buf.left(piece);
+        buf.remove(0, b.size());
+        return b;
+    }
+};
+
+// A port whose adapter sends garbage after the first chunk (as SerialTransport's check reports it).
+struct GarbageTransport : Transport {
+    int reads = 0;
+    bool open(QString*) override { return true; }
+    void close() override {}
+    bool isOpen() const override { return true; }
+    QString describe() const override { return QStringLiteral("faulty adapter"); }
+    bool writeRaw(const QByteArray&) override { return false; }
+    QByteArray readRaw(int) override {
+        if (++reads == 2) m_fault = QStringLiteral("The USB-serial adapter is sending garbage.");
+        return reads <= 2 ? QByteArray(8, '\0') : QByteArray();
+    }
+};
+
+#ifdef Q_OS_LINUX
+// LibreUVVisCLI simulate: the VWR simulator behind a pseudo-terminal (a real port for the session); controls on its input.
+struct PtySim {
+    QProcess p;
+    QString port;
+    PtySim() {
+        // (not much faster than real time: a port carries 3840 bytes/s, more counts as an adapter sending garbage)
+        p.start(CLI_PATH, {"simulate", "--instrument", "vwr", "--time-scale", "0.5"});
+        if (p.waitForReadyRead(5000)) port = QJsonDocument::fromJson(p.readLine()).object()["port"].toString();
+    }
+    ~PtySim() {
+        p.kill();
+        p.waitForFinished();
+    }
+    bool option(const QString& key, const QJsonValue& v) {
+        p.write(QJsonDocument(QJsonObject{{"key", key}, {"value", v}}).toJson(QJsonDocument::Compact) + "\n");
+        if (!p.waitForReadyRead(5000)) return false;
+        return QJsonDocument::fromJson(p.readLine()).object()["ok"].toBool();
+    }
+};
+#endif
 
 static Table generatedInvolution() {   // random pairs swapped
     Table t{};
@@ -361,7 +417,7 @@ private slots:
         const Frame set = r.sim->commands()[5];   // the session's scan settings (here the default, 800 to 400 nm)
         QCOMPARE(qFromBigEndian<quint32>(set.data.constData()), quint32(8000));
         QCOMPARE(id["channels"].toInt(), 1);
-        QCOMPARE(id["text_0a"].toString(), QStringLiteral("UV-3100PC"));
+        QCOMPARE(id["text_0a"].toString(), QStringLiteral("XYZ0000001"));
         InstrumentStatus st;
         QVERIFY(r.d.status(&st, &r.e));
         QVERIFY(st.ready);
@@ -1333,6 +1389,21 @@ private slots:
             QCOMPARE(r.d.liveIdentity()["serial_match"].toString(), QStringLiteral("unknown"));
             QVERIFY(!r.d.liveIdentity().contains("selected_serial"));
         }
+        {   // a reply that is no serial (a model name): kept as text, not compared
+            QCOMPARE(serialMatch("XYZ0000001", "UV-3100PC"), QStringLiteral("unknown"));
+            QVERIFY(looksLikeSerial("ABC0000001") && looksLikeSerial("abc-0000001"));
+            QVERIFY(!looksLikeSerial("UV-3100PC") && !looksLikeSerial("") && !looksLikeSerial("1234567890"));
+            Rig r;
+            rig(r, "UV-3100PC");
+            QJsonObject id;
+            QVERIFY2(r.d.connectInstrument(&id, &r.e), qPrintable(r.e));
+            QCOMPARE(id["text_0a"].toString(), QStringLiteral("UV-3100PC"));
+            QCOMPARE(id["reported_serial"].toString(), QString());
+            QCOMPARE(id["serial_match"].toString(), QStringLiteral("unknown"));
+            InstrumentStatus st;
+            QVERIFY(r.d.status(&st, &r.e));
+            QVERIFY(!st.extra.contains("warnings"));
+        }
         {   // another: mismatch at connect, warned in the log
             Rig r;
             rig(r, "XYZ0000009");
@@ -1349,7 +1420,7 @@ private slots:
         for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
         QVERIFY(s.isConnected());
         QJsonObject idn = s.state()["identity"].toObject();
-        QCOMPARE(idn["reported_serial"].toString(), QStringLiteral("UV-3100PC"));
+        QCOMPARE(idn["reported_serial"].toString(), QStringLiteral("XYZ0000001"));
         QCOMPARE(idn["serial_match"].toString(), QStringLiteral("unknown"));   // the simulator: no serial chosen
         QVERIFY(s.handle({{"cmd", "sim"}, {"key", "send_0a"}, {"value", "SIM0000042"}})["ok"].toBool());
         s.handle({{"cmd", "poll"}, {"interval_ms", 50}});
@@ -1374,6 +1445,15 @@ private slots:
                                      "start-up to finish. For a fresh test, switch both units off, disconnect the A-102 "
                                      "cable, then restart the spectrophotometer."));
         QCOMPARE(r.sent().count(0x09), 1);
+        // refused while the port was still being listened to (the instrument asked for the link, the answer 09 without
+        // data was refused): that is the answer; the link data are not sent after it
+        Rig a;
+        a.sim->setOption("ask_link", true, nullptr);
+        a.sim->setOption("refuse_link", true, nullptr);
+        QVERIFY(!a.connect());
+        QVERIFY2(a.e.startsWith("The instrument refused the PC link (09 00)."), qPrintable(a.e));
+        QCOMPARE(a.sent(), QList<int>{0x09});
+        QVERIFY(a.sim->commands()[0].data.isEmpty());
     }
 
     // The link's answer late in the start-up, after a long quiet time: waited for (to 60 s in all); a silent
@@ -1432,10 +1512,16 @@ private slots:
 
         // the session: connect listen=SECONDS ends by itself; listen=1 until stop; no connection, nothing sent
         Session s;
+        QVERIFY(s.handle({{"cmd", "select"}, {"instrument", "lambda750"}})["ok"].toBool());   // the last connection's
         QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"listen", 1.5}})["ok"].toBool());
         QCOMPARE(s.state()["job"].toString(), QStringLiteral("listen"));
+        const QJsonObject listening = s.state()["listening"].toObject();   // what is listened to, apart from it
+        QCOMPARE(listening["instrument"].toString(), QStringLiteral("uv3100pc"));
+        QCOMPARE(listening["port"].toString(), QStringLiteral("sim:uv3100pc"));
+        QVERIFY(listening["simulated"].toBool());
         for (int i = 0; i < 400 && s.isBusy(); ++i) QTest::qWait(10);
         QVERIFY(!s.isBusy());
+        QVERIFY(!s.state().contains("listening"));
         QVERIFY(s.state()["last_ok"].toBool());
         QVERIFY(!s.isConnected());
         QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"listen", 1}})["ok"].toBool());
@@ -1549,7 +1635,223 @@ private slots:
         QVERIFY2(a.connect(), qPrintable(a.e));
         QVERIFY(logText(a.log).contains(QString::fromLatin1(code(frame(kFromPc, 0x09), simulatorTable()).toHex())));
         QVERIFY(leak(logText(a.log)).isEmpty());
+        // an echo of the link (a loopback, or an adapter that repeats it), split across reads: not in the log, the
+        // memory or the file; what follows is logged as it is
+        LoopTransport lp;
+        TrafficLog ll;
+        QVERIFY(ll.setFile(dir.path() + "/echo/events.jsonl"));
+        lp.setLog(&ll);
+        const QByteArray wire = code(plain, instrumentTable());
+        QVERIFY(lp.sendHidden(wire, "command 09 (link), 31 data bytes"));
+        lp.buf += QByteArray::fromHex("fe00010001");   // and something else after it
+        QByteArray back;
+        for (int i = 0; i < 20; ++i) back += lp.receive(0);
+        QCOMPARE(back, wire + QByteArray::fromHex("fe00010001"));   // the driver gets every byte
+        const QString echoed = logText(ll) + readAll(dir.path() + "/echo/events.jsonl");
+        QVERIFY2(leak(echoed).isEmpty(), qPrintable("leaked: " + leak(echoed)));
+        QVERIFY(echoed.contains("36 bytes came back as sent (an echo of a hidden command), data hidden"));
+        bool after = false;
+        for (const TrafficEntry& e : ll.tail(1000)) after = after || (e.kind == "in" && e.bytes == QByteArray::fromHex("fe00010001"));
+        QVERIFY2(after, qPrintable(echoed));
     }
+
+    // A reading against a named blank uses that blank, not a newer auto zero; an uncorrected one uses neither.
+    void namedBlankAndUncorrected() {
+        Session s;
+        const auto run = [&s](QJsonObject o) {
+            const QJsonObject a = s.handle(o);
+            if (!a["ok"].toBool()) return a["error"].toString();
+            for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
+            if (s.isBusy()) return QStringLiteral("still busy ");
+            return s.state()["last_ok"].toBool() ? QString() : s.state()["last_error"].toString() + " ";
+        };
+        const auto a450 = [&s] { return s.state()["readings"].toArray()[0].toObject(); };
+        VwrSimulator ref;   // the simulator's sample without noise
+        ref.setOption("sample", true, nullptr);
+        const double total = ref.absorbanceAt(450), net = total - ref.emptyAt(450);
+        QCOMPARE(run({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"time_scale", 0.01}}), QString());
+        QCOMPARE(run({{"cmd", "set"}, {"start", 460}, {"end", 440}, {"step", 1}}), QString());
+        QCOMPARE(run({{"cmd", "baseline"}}), QString());   // the empty beam
+        const QString b = s.scanBlank().id;
+        QVERIFY(!b.isEmpty());
+        QVERIFY(s.handle({{"cmd", "sim"}, {"key", "sample"}, {"value", true}})["ok"].toBool());
+        QCOMPARE(run({{"cmd", "goto"}, {"nm", 450}}), QString());
+        QCOMPARE(run({{"cmd", "autozero"}}), QString());   // with the sample in the beam: zero = its absorbance
+        QCOMPARE(run({{"cmd", "read_at"}, {"nm", 450}, {"blank_id", b}}), QString());
+        QCOMPARE(a450()["blank_id"].toString(), b);
+        QVERIFY2(std::abs(a450()["A"].toDouble() - net) < 0.02, qPrintable(QJsonDocument(a450()).toJson()));
+        QCOMPARE(run({{"cmd", "read_at"}, {"nm", 450}, {"no_baseline", true}}), QString());
+        QVERIFY(a450()["uncorrected"].toBool());
+        QVERIFY2(std::abs(a450()["A"].toDouble() - total) < 0.02, qPrintable(QJsonDocument(a450()).toJson()));
+        QCOMPARE(run({{"cmd", "read_at"}, {"nm", 450}}), QString());   // no blank named: the newest (the auto zero)
+        QVERIFY2(std::abs(a450()["A"].toDouble()) < 0.02, qPrintable(QJsonDocument(a450()).toJson()));
+        QCOMPARE(run({{"cmd", "disconnect"}}), QString());
+    }
+
+    // The instrument's end frame and the end of the link in one batch: the link's end is reported, the points kept.
+    void linkEndsWithScanEnd() {
+        Rig r;
+        r.sim->setOption("scan_end", "unlink", nullptr);
+        QVERIFY(r.connect());
+        ScanParams p;
+        p.startNm = 504;
+        p.endNm = 500;
+        p.stepNm = 1;
+        Spectrum s;
+        QVERIFY(!r.d.scan(p, &s, {}, r.stop, &r.e));
+        QVERIFY2(r.e.contains("ended the link"), qPrintable(r.e));
+        QCOMPARE(s.size(), 5);
+    }
+
+    // Listen only: an adapter sending garbage ends the capture as incomplete (the rest would be dropped unlogged).
+    void listenGarbage() {
+        GarbageTransport g;
+        TrafficLog log;
+        g.setLog(&log);
+        g.setListenOnly(true);
+        std::atomic_bool stop{false};
+        QString e;
+        QElapsedTimer t;
+        t.start();
+        QVERIFY(!Session::listenLoop(&g, "uv3100pc", false, 0, stop, &e));   // until stopped: ends all the same
+        QVERIFY2(e.contains("garbage") && e.contains("capture ended"), qPrintable(e));
+        QVERIFY(t.elapsed() < 5000);
+    }
+
+    // The emulator plays the instrument for the vendor program: frames coded with the instrument's table both ways.
+    void simulatorWithInstrumentTable() {
+        VwrSimulator sim;
+        sim.setTimeScale(0.001);
+        QVERIFY(sim.setOption("instrument_table", true, nullptr));
+        sim.feed(code(frame(kFromPc, 0x09, linkData("SOMEKEY001", "SOMEK002", "SOME03")), instrumentTable()));
+        Parser in(instrumentTable(), kFromInstrument, instrumentCodes());
+        QVector<Frame> got;
+        for (int i = 0; i < 20 && got.isEmpty(); ++i) got = in.feed(sim.take(50));
+        QVERIFY(!got.isEmpty());   // the link's answer first (live readings follow)
+        QCOMPARE(int(got[0].cmd), 0x09);
+        QCOMPARE(got[0].data, QByteArray(1, '\1'));
+    }
+
+    // The command line: Ctrl+C (or terminate) ends listen=1 and prints what was captured.
+    void listenStoppedFromCommandLine() {
+#ifdef Q_OS_UNIX
+        QProcess p;
+        p.start(CLI_PATH, {"connect", "--instrument", "vwr", "--port", "sim", "--listen", "1", "--time-scale", "0.01"});
+        QVERIFY(p.waitForStarted(5000));
+        QTest::qWait(1500);
+        QCOMPARE(p.state(), QProcess::Running);   // not ended by a time limit
+        p.terminate();
+        QVERIFY(p.waitForFinished(10000));
+        const QString out = QString::fromUtf8(p.readAllStandardOutput());
+        QVERIFY2(out.contains("(stopped)") && out.contains("listen: port closed"), qPrintable(out));
+        QCOMPARE(p.exitCode(), 0);
+#endif
+    }
+
+#ifdef Q_OS_LINUX
+    // A real port (a pseudo-terminal): listening needs the operator's approval as connecting does, but gives none for
+    // connecting; opened for reading only, without flow control and without setting RTS/DTR.
+    void listenOnRealPort() {
+        PtySim sim;
+        QVERIFY(!sim.port.isEmpty());
+        Session s;
+        QJsonObject r = s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", sim.port}, {"listen", 1}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY2(r["error"].toString().contains("yes=true"), qPrintable(r["error"].toString()));
+        r = s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", sim.port}, {"listen", 1}, {"yes", true}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QTest::qWait(300);
+        QVERIFY(s.isBusy());
+        s.handle({{"cmd", "stop"}});
+        QVERIFY(s.waitIdle(10000));
+        QVERIFY2(s.state()["last_ok"].toBool(), qPrintable(s.state()["last_error"].toString()));
+        QString all;
+        for (const TrafficEntry& x : s.log()->tail(100000)) {
+            QVERIFY(x.kind != "out");
+            all += x.text + "\n";
+        }
+        QVERIFY2(all.contains("for reading only") && all.contains("RTS and DTR not set"), qPrintable(all));
+        QVERIFY2(all.contains("flow control none, RTS "), qPrintable(all));
+        QVERIFY(s.approvedPorts().isEmpty());
+        r = s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", sim.port}});   // connecting: asked again
+        QVERIFY(!r["ok"].toBool());
+    }
+
+    // The instrument reports another serial than the one chosen (at connect, or later): the blanks kept are not used.
+    // The live instrument number follows the file when the number is given to another serial.
+    void mismatchDropsBlanks() {
+        PtySim sim;
+        QVERIFY(!sim.port.isEmpty());
+        QTemporaryDir dir;
+        QFile f(dir.path() + "/key.ini");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("[Instrument]\r\nIndex=0\r\n[Instrument 1]\r\nSN1=XYZ0000001\r\nPASS1=FIRSTKEY01\r\nPASS2=FIRST002\r\nPASS3=FIRS03\r\n");
+        f.close();
+        struct Cleanup {
+            ~Cleanup() {
+                setKeyFile(QString());
+                setNumbersFile(QString());
+            }
+        } cleanup;
+        setNumbersFile(dir.path() + "/vwr-instruments.ini");
+        Session s;
+        s.setPollInterval(0);
+        const auto run = [&s](QJsonObject o) {
+            const QJsonObject a = s.handle(o);
+            if (!a["ok"].toBool()) return a["error"].toString();
+            if (!s.waitIdle(60000)) return QStringLiteral("still busy ");
+            return s.state()["last_ok"].toBool() ? QString() : s.state()["last_error"].toString() + " ";
+        };
+        const QJsonObject conn{{"cmd", "connect"}, {"instrument", "vwr"}, {"port", sim.port}, {"key_ini", f.fileName()},
+                               {"vwr_entry", 1}, {"yes", true}};
+        const auto identity = [&s] { return s.state()["identity"].toObject(); };
+        QCOMPARE(run(conn), QString());
+        QCOMPARE(identity()["serial_match"].toString(), QStringLiteral("match"));
+        // the number follows the file: given to this instrument, then to another
+        QCOMPARE(run({{"cmd", "vwr_number"}, {"number", 3}, {"serial", "XYZ0000001"}}), QString());
+        QCOMPARE(identity()["instrument_number"].toInt(), 3);
+        QCOMPARE(run({{"cmd", "vwr_number"}, {"number", 3}, {"serial", "XYZ0000005"}}), QString());
+        QVERIFY(!identity().contains("instrument_number"));
+        QCOMPARE(run({{"cmd", "set"}, {"start", 520}, {"end", 480}, {"step", 2}}), QString());
+        QCOMPARE(run({{"cmd", "baseline"}}), QString());
+        const QString old = s.scanBlank().id;
+        QVERIFY(!old.isEmpty());
+        QCOMPARE(run({{"cmd", "disconnect"}}), QString());
+        // the same port and entry, another instrument behind it
+        QVERIFY(sim.option("text_0a", "XYZ0000009"));
+        QCOMPARE(run(conn), QString());
+        QCOMPARE(identity()["serial_match"].toString(), QStringLiteral("mismatch"));
+        QVERIFY(!s.scanBlank().valid);
+        QVERIFY(s.background().isEmpty());
+        QVERIFY(s.handle({{"cmd", "read_at"}, {"nm", 500}, {"blank_id", old}})["error"].toString().contains("not kept"));
+        QCOMPARE(run({{"cmd", "read_at"}, {"nm", 500}}), QString());
+        QVERIFY(!s.state()["readings"].toArray()[0].toObject().contains("blank_id"));
+        // a blank taken on it is its own: not used for the instrument chosen
+        QCOMPARE(run({{"cmd", "baseline"}}), QString());
+        QCOMPARE(run({{"cmd", "disconnect"}}), QString());
+        QVERIFY(sim.option("text_0a", "XYZ0000001"));
+        QCOMPARE(run(conn), QString());
+        QVERIFY(!s.scanBlank().valid);
+        QCOMPARE(run({{"cmd", "disconnect"}}), QString());
+        // late: nothing reported at connect, a blank taken, then another serial reported
+        QVERIFY(sim.option("text_0a", ""));
+        QCOMPARE(run(conn), QString());
+        QCOMPARE(identity()["serial_match"].toString(), QStringLiteral("unknown"));
+        QCOMPARE(run({{"cmd", "baseline"}}), QString());
+        QVERIFY(s.scanBlank().valid);
+        QVERIFY(sim.option("send_0a", "XYZ0000009"));
+        s.setPollInterval(50);
+        for (int i = 0; i < 500 && identity()["serial_match"].toString() != "mismatch"; ++i) QTest::qWait(10);
+        QCOMPARE(identity()["serial_match"].toString(), QStringLiteral("mismatch"));
+        QVERIFY(!s.scanBlank().valid);
+        QVERIFY(s.background().isEmpty());
+        bool noted = false;
+        for (const TrafficEntry& x : s.log()->tail(100000)) noted = noted || x.text.contains("take a new blank");
+        QVERIFY(noted);
+        s.setPollInterval(0);
+        QCOMPARE(run({{"cmd", "disconnect"}}), QString());
+    }
+#endif
 };
 
 QTEST_GUILESS_MAIN(TestVwr)

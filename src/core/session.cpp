@@ -177,6 +177,7 @@ QJsonObject Session::state() const {
     o["simulated"] = m_simulated;
     o["dry_run"] = m_dryRun;
     o["identity"] = m_identity;
+    if (!m_listening.isEmpty()) o["listening"] = m_listening;   // what is listened to now (the fields above: the last connection)
     if (m_identity.value("serial_match").toString() == "mismatch")   // (VWR) also in the status warnings
         o["identity_warning"] = vwr::serialMismatchText(m_identity["selected_serial"].toString(), m_identity["reported_serial"].toString());
     o["connection_key"] = connKey();   // what a blank belongs to
@@ -435,11 +436,11 @@ QJsonObject Session::handleCommand(const QJsonObject& r) {
         QString e;
         if (!vwr::setInstrumentNumber(r["number"].toInt(), r["serial"].toString(), &e)) return err(e);
         m_log.note(QStringLiteral("VWR instrument number %1 = %2").arg(r["number"].toInt()).arg(r["serial"].toString()));
-        {   // the instrument connected now, if it is that one: its number shows at once
+        {   // the instrument connected now: its number as the file has it now (it may have been given to another)
             QMutexLocker l(&m_mutex);
             const QString sel = m_identity.value("serial").toString();
-            if (m_kind == "uv3100pc" && !sel.isEmpty() && vwr::plainSerialOf(sel) == vwr::plainSerialOf(r["serial"].toString())) {
-                if (r["number"].toInt() > 0) m_identity["instrument_number"] = r["number"].toInt();
+            if (m_kind == "uv3100pc" && !sel.isEmpty()) {
+                if (const int now = vwr::numberOf(sel)) m_identity["instrument_number"] = now;
                 else m_identity.remove("instrument_number");
             }
         }
@@ -535,12 +536,16 @@ QString blankMisfit(const Blank& b, const Blank& now) {
     return {};
 }
 
-// The connection a blank belongs to; for the VWR UV-3100PC also the instrument itself (serial number and key entry):
-// another instrument on the same port never uses its blank.
+// The connection a blank belongs to; for the VWR UV-3100PC also the instrument itself (serial number and key entry,
+// and the serial it reported when that is another): another instrument on the same port never uses its blank.
 QString Session::connKey() const {
     QString k = m_kind + "|" + m_port + "|" + (m_simulated ? "sim" : "real");
-    if (m_kind == "uv3100pc")
+    if (m_kind == "uv3100pc") {
         k += "|" + m_identity["serial"].toString() + "|" + QString::number(m_identity["key_entry"].toInt());
+        // another instrument than the one chosen: its blanks are its own (never those of the instrument chosen)
+        if (m_identity["serial_match"].toString() == "mismatch")
+            k += "|reported " + vwr::plainSerialOf(m_identity["reported_serial"].toString());
+    }
     return k;
 }
 
@@ -698,19 +703,28 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         }
     }
     // asked once per instrument and port; the GUI keeps the approvals across restarts (approvedPorts)
+    // Listening opens the port too (for reading only, nothing sent): asked as a connect is, but its approval is not one
+    // for connecting.
     const bool preApproved = m_approvedPorts.contains(kind + "|" + port);
-    if (!sim && !preApproved && !listenOnly) {   // (listening sends nothing)
+    if (!sim && !preApproved) {
         // a plain question first; the bytes after the "\n---\n" go under Details in the GUI
         const QString text =
-            QStringLiteral("Close any other program that uses this port and shut the sample compartment.\n---\n"
-                           "Port %1 (%2). It will send:\n\n• %3%4")
-                .arg(port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "),
-                     kind == "gbc920" ? QString() : QStringLiteral("\n\nNone of these commands switches a lamp."));
+            listenOnly
+                ? QStringLiteral("The port is opened for reading only; nothing is sent.\n---\n"
+                                 "Port %1 (%2 %3%4%5, no flow control, RTS and DTR left as they are).")
+                      .arg(port).arg(probe->serialSettings().baud).arg(probe->serialSettings().dataBits)
+                      .arg(QChar(probe->serialSettings().parity)).arg(probe->serialSettings().stopBits)
+                : QStringLiteral("Close any other program that uses this port and shut the sample compartment.\n---\n"
+                                 "Port %1 (%2). It will send:\n\n• %3%4")
+                      .arg(port, probe->serialSettings().describe(), probe->connectPlan().join("\n• "),
+                           kind == "gbc920" ? QString() : QStringLiteral("\n\nNone of these commands switches a lamp."));
+        const QString title = listenOnly ? QStringLiteral("Listen on the %1's port?").arg(probe->displayName())
+                                         : QStringLiteral("Connect to the %1?").arg(probe->displayName());
         bool approved = false;
-        if (m_confirm) approved = m_confirm(QStringLiteral("Connect to the %1?").arg(probe->displayName()), text);
+        if (m_confirm) approved = m_confirm(title, text);
         else approved = r["yes"].toBool(false);
         if (!approved) {
-            m_log.note("connection to " + port + " not approved; nothing sent");
+            m_log.note((listenOnly ? "listening on " : "connection to ") + port + " not approved; the port was not opened");
             return err(m_confirm ? "the operator did not approve the connection"
                                  : "a real instrument: pass yes=true once the operator has agreed (nothing was sent). "
                                    "Try dry_run=true to see what would be sent.");
@@ -882,6 +896,13 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             }
             // readings: the GBC 920's were taken with a zero that the new connection does not know
             if (m_readBlank.valid && (m_readBlank.connection != connKey() || cold || m_kind == "gbc920")) m_readBlank = {};
+            // VWR: the instrument reported another serial than the one chosen: no blank kept is used, a new one is needed
+            if (id["serial_match"].toString() == "mismatch" && (m_scanBlank.valid || m_readBlank.valid || !m_background.isEmpty())) {
+                m_background = {};
+                m_scanBlank = m_readBlank = {};
+                m_blankReadings.clear();
+                m_log.note("serial mismatch: the blanks kept were dropped; take a new blank");
+            }
         }
         if (!sim && kind == "uv3100pc" && id["key_entry"].toInt() > 0) vwr::rememberEntry(port, id["key_entry"].toInt());
         m_log.note("connected");
@@ -914,6 +935,11 @@ static void clearReported(QJsonObject* id) {
 // queued input kept; every chunk received logged with its time since the port was opened (monotonic) and the gap
 // before it, VWR frames as text, and the port's opening, closing and errors. Until stop, or for seconds.
 QJsonObject Session::startListen(const QString& kind, const QString& port, bool sim, double scale, double seconds) {
+    {
+        QMutexLocker l(&m_mutex);
+        m_listening = {{"instrument", kind}, {"port", port}, {"simulated", sim}, {"dry_run", false},
+                       {"listen_s", seconds > 0 ? QJsonValue(seconds) : QJsonValue("until stopped")}};
+    }
     startJob("listen", [this, kind, port, sim, scale, seconds](QString* e) {
         auto driver = makeDriver(kind);   // (only its serial settings)
         std::unique_ptr<Transport> io;
@@ -960,6 +986,12 @@ bool Session::listenLoop(Transport* io, const QString& kind, bool sim, double se
         if (io->lost()) {
             *e = QStringLiteral("The port has gone (adapter unplugged).");
             if (io->log()) io->log()->error("listen: " + *e);
+            return false;
+        }
+        if (!io->fault().isEmpty()) {   // the rest would be dropped unlogged: the capture is incomplete
+            *e = io->fault() + QStringLiteral(" The capture ended there (%1 bytes logged).").arg(bytes + b.size());
+            if (io->log()) io->log()->error("listen: " + *e);
+            if (!b.isEmpty()) io->note(QStringLiteral("listen +%1 s: %2 bytes").arg(secs(clock.nsecsElapsed() / 1e9)).arg(b.size()));
             return false;
         }
         if (b.isEmpty()) continue;
@@ -1146,8 +1178,18 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                        ". Take a new one, or read uncorrected with no_baseline=true.");
         const QString used = fromRead ? onRead.id : fromScan ? onScan.id : QString();
         const int cell = asBlank ? p.blankCell : p.sampleCell;
-        startJob(job, [this, nms, asBlank, zero, forS, fromRead, fromScan, used, taken, p, cell](QString* e) {
+        const bool named = !want.isEmpty();
+        startJob(job, [this, nms, asBlank, zero, forS, fromRead, fromScan, used, taken, p, cell, bare, named](QString* e) {
             if (!fromScan) m_driver->setBaselineData({});
+            // VWR UV-3100PC: the correction is the one recorded with the result: the baseline named, or none for a
+            // reading said to be uncorrected (not a newer auto zero); the usual one again after the job
+            struct ZeroFor {
+                VwrDriver* d;
+                ~ZeroFor() { if (d) d->setReadingZero(VwrDriver::Zero::Newest); }
+            } zeroFor{dynamic_cast<VwrDriver*>(m_driver.get())};
+            if (zeroFor.d)
+                zeroFor.d->setReadingZero(bare ? VwrDriver::Zero::None
+                                          : fromScan && named ? VwrDriver::Zero::Baseline : VwrDriver::Zero::Newest);
             if (!toCell(cell, e)) return false;
             QJsonArray out;
             QVector<QPair<double, double>> blanks;
@@ -1411,6 +1453,7 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
         if (job == "connect" && !r) {
             m_connected = false;
         }
+        if (job == "listen") m_listening = {};
         if (job == "clear" && r) m_scanArmed = false;
         else if (!r && e.startsWith(kScanArmed)) m_scanArmed = true;
         else if (r && (job == "scan" || job == "baseline")) m_scanArmed = false;
@@ -1488,6 +1531,7 @@ void Session::pollStatus() {   // worker thread
     const bool r = m_driver->status(&st, &e);
     const QJsonObject live = m_driver->liveIdentity();
     QJsonObject changedId;
+    bool dropped = false;
     {
         QMutexLocker l(&m_mutex);
         if (r) {
@@ -1498,6 +1542,15 @@ void Session::pollStatus() {   // worker thread
             m_statusError = e;
         }
         bool changed = false;   // a late reply (VWR: 0A after connecting) updates the identity
+        // VWR: another serial reported now than the one chosen: no blank kept is used any more (a new one is needed)
+        if (m_connected && live.value("serial_match").toString() == "mismatch" &&
+            m_identity.value("serial_match").toString() != "mismatch") {
+            m_background = {};
+            m_scanBlank = m_readBlank = {};
+            m_blankReadings.clear();
+            m_driver->setBaselineData({});
+            dropped = true;
+        }
         for (auto it = live.begin(); it != live.end(); ++it)
             if (m_identity.value(it.key()) != it.value()) {
                 m_identity[it.key()] = it.value();
@@ -1512,6 +1565,7 @@ void Session::pollStatus() {   // worker thread
                    " (" + changedId["serial_match"].toString() + ")");
         if (changedId["serial_match"].toString() == "mismatch")
             m_log.note(vwr::serialMismatchText(changedId["selected_serial"].toString(), changedId["reported_serial"].toString()));
+        if (dropped) m_log.note("serial mismatch: the blanks kept were dropped; take a new blank");
         m_log.event({{"kind", "identity"}, {"identity", changedId}, {"update", true}});
     }
     if (!r && dropIfLost()) {

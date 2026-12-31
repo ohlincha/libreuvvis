@@ -75,7 +75,8 @@ Output: one JSON object per line.
                                play the instrument for its vendor program (null-modem cable, or a pty for Wine);
                                prints every command it sends, known=false for ones LibreUVVis does not know yet
   simulate --instrument K [--time-scale X]
-                               (Linux/macOS) a simulated instrument behind a pseudo-terminal; prints its path
+                               (Linux/macOS) a simulated instrument behind a pseudo-terminal; prints its path;
+                               simulation controls on standard input, one {"key": K, "value": V} per line
 
   gbc-test --port /dev/ttyUSB0|sim:gbc920 [--log DIR] [--time-scale X] [COMMAND ...]
                                GBC UV/VIS 920: try what the driver has not yet been seen to do, one step at a time,
@@ -90,7 +91,7 @@ Measuring (autosaved to ~/LibreUVVis/<date>/<operator>/<name>_NNN.csv, with a da
   log today     operator set --name NAME     preset set --name vis|uvvis     export day
 
 Listening only (sends nothing; every frame and gap logged):
-  connect --instrument vwr --port /dev/ttyUSB0 --listen 30 [--log-file FILE]     (--listen 1: until Ctrl+C)
+  connect --instrument vwr --port /dev/ttyUSB0 --listen 30 --yes [--log-file FILE]     (--listen 1: until Ctrl+C)
 
 Session commands (state, connect, set, scan, baseline, autozero, goto, stop, wait, spectrum, save, open, log,
 plan, sim, ...; "help" lists them) run
@@ -151,6 +152,13 @@ static std::unique_ptr<Workflow> attachWorkflow(Session* s, const QJsonObject& a
     return w;
 }
 
+// Listening only: Ctrl+C (or a terminate) stops the capture, which then ends as a stop does (the log is printed).
+static volatile std::sig_atomic_t s_listenStop = 0;
+static void listenSignal(int sig) {
+    s_listenStop = 1;
+    std::signal(sig, listenSignal);   // (Windows resets it)
+}
+
 // ---- local session: connect if asked, run the command, wait, save
 static int runLocal(const QString& cmd, QJsonObject args) {
     Session s;
@@ -158,10 +166,31 @@ static int runLocal(const QString& cmd, QJsonObject args) {
     auto wf = attachWorkflow(&s, args);
     if (args.contains("time_scale")) s.setSimTimeScale(args["time_scale"].toDouble(1));
     if (args.contains("log_dir")) s.setLogDir(args["log_dir"].toString());
-    if (args.contains("log_file")) s.handle({{"cmd", "log_file"}, {"path", args["log_file"]}});
+    if (args.contains("log_file")) {
+        const QJsonObject lf = s.handle({{"cmd", "log_file"}, {"path", args["log_file"]}});
+        if (!lf["ok"].toBool()) {
+            print({{"cmd", cmd}, {"ok", false}, {"error", lf["error"]}});
+            return 1;
+        }
+    }
     bool allOk = true;
     auto run = [&](QJsonObject req) {
         QJsonObject r = s.handle(req);
+        if (r.value("ok").toBool() && r.value("started").toBool() && r.value("job").toString() == "listen") {
+            // until it ends by itself (listen=SECONDS) or Ctrl+C, however long
+            s_listenStop = 0;
+            const auto oldInt = std::signal(SIGINT, listenSignal);
+            const auto oldTerm = std::signal(SIGTERM, listenSignal);
+            while (s.isBusy()) {
+                s.waitIdle(200);
+                if (s_listenStop) {
+                    s_listenStop = 0;
+                    s.handle({{"cmd", "stop"}});
+                }
+            }
+            std::signal(SIGINT, oldInt);
+            std::signal(SIGTERM, oldTerm);
+        }
         if (r.value("ok").toBool() && r.value("started").toBool()) {
             const QJsonObject w = s.handle({{"cmd", "wait"}, {"timeout", args["timeout"].toDouble(3600)}});
             r["ok"] = w["ok"];
@@ -314,6 +343,10 @@ static int simulatePty(const QJsonObject& a) {
     auto sim = makeSimulator(kind);
     if (!sim) return fail("--instrument lambda750|uv2101pc", 2);
     sim->setTimeScale(a["time_scale"].toDouble(1));
+    if (kind == "uv3100pc") {   // behind a port, LibreUVVis codes as for the instrument: so does the simulator
+        QString te;
+        if (!sim->setOption("instrument_table", true, &te)) return fail(te);
+    }
     const int master = posix_openpt(O_RDWR | O_NOCTTY);
     if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) return fail("no pseudo-terminal");
     const QString slave = QString::fromLocal8Bit(ptsname(master));
@@ -332,6 +365,27 @@ static int simulatePty(const QJsonObject& a) {
         char buf[4096];
         const ssize_t r = ::read(master, buf, sizeof buf);
         if (r > 0) sp->feed(QByteArray(buf, int(r)));
+    });
+    // simulation controls while it runs: one {"key": ..., "value": ...} per line on standard input (as the sim command)
+    QSocketNotifier in(0, QSocketNotifier::Read);
+    QByteArray pending;
+    QObject::connect(&in, &QSocketNotifier::activated, [sp, &pending, &in] {
+        char buf[4096];
+        const ssize_t r = ::read(0, buf, sizeof buf);
+        if (r <= 0) {
+            in.setEnabled(false);
+            return;
+        }
+        pending += QByteArray(buf, int(r));
+        int nl;
+        while ((nl = pending.indexOf('\n')) >= 0) {
+            const QJsonObject o = QJsonDocument::fromJson(pending.left(nl)).object();
+            pending.remove(0, nl + 1);
+            if (o.isEmpty()) continue;
+            QString e;
+            const bool ok = sp->setOption(o["key"].toString(), o["value"], &e);
+            print(ok ? QJsonObject{{"ok", true}, {"sim", o["key"]}} : QJsonObject{{"ok", false}, {"error", e}});
+        }
     });
     QTimer t;
     QObject::connect(&t, &QTimer::timeout, [sp, master] {
@@ -439,8 +493,11 @@ static int emulate(const QJsonObject& a) {
     em.sim = makeSimulator(em.kind);
     em.drv = makeDriver(em.kind);
     if (!em.sim || !em.drv) return fail("--instrument lambda750|uv2101pc", 2);
-    if (em.kind == "uv3100pc")   // the vendor program codes its frames with the instrument's table
+    if (em.kind == "uv3100pc") {   // the vendor program codes its frames with the instrument's table: so does the simulator
         em.vwrParser = std::make_unique<vwr::Parser>(vwr::instrumentTable(), vwr::kFromPc, vwr::pcCodes());
+        QString te;
+        if (!em.sim->setOption("instrument_table", true, &te)) return fail(te);
+    }
     const QString port = a["port"].toString();
     if (port.isEmpty()) return fail("--port COM3|/dev/ttyUSB0|pty", 2);
     for (const QString& k : {QStringLiteral("cold"), QStringLiteral("sample"), QStringLiteral("self_test_s"), QStringLiteral("answer")})
