@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.8.15 (31 December 2026)
 
 - The instrument menu has **Simulator** again, as its last entry; Help > Practice run is gone. The panel at the left chooses
   the instrument it plays. The simulator is never chosen by itself at the start, also when it was used last.
