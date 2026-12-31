@@ -86,7 +86,7 @@ void VwrSimulator::handle(const Frame& f) {
                 }
                 m_cold = false;
             }
-        } else if (ok && m_waiting) {   // linked again while waiting at a question: asked again
+        } else if (ok && m_waiting && !m_questions.isEmpty()) {   // linked again while waiting at a question: asked again
             reply(0x06, QByteArray(1, char(m_questions.first())), 0.05);
         }
         return;
@@ -98,7 +98,7 @@ void VwrSimulator::handle(const Frame& f) {
         return;
     }
     if (f.cmd == 0xF2 && m_waiting) {   // "No": the start-up goes on, to the next question if there is one
-        m_questions.removeFirst();
+        if (!m_questions.isEmpty()) m_questions.removeFirst();
         if (m_muteAfterNo) m_off = true;
         reply(0x06, QByteArray(1, char(13)), 0.1);
         if (!m_questions.isEmpty()) {
@@ -244,6 +244,7 @@ bool VwrSimulator::setOption(const QString& key, const QJsonValue& v, QString* e
         m_questions.clear();
         for (const QJsonValue& x : v.isArray() ? v.toArray() : QJsonArray{v})
             if (x.toInt() == 7 || x.toInt() == 14) m_questions << x.toInt();
+        if (m_questions.isEmpty()) m_waiting = false;   // cleared: nothing is asked any more
     } else if (key == "step_s") m_stepS = std::clamp(v.toDouble(0.2), 0.01, 60.0);
     else if (key == "ask") {   // a question now, after connecting (7 or 14); waits for F2
         const int q = v.toInt();

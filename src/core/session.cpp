@@ -648,6 +648,37 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     if (!sim && port.isEmpty()) return err("port=<serial port> (see ports), or port=sim");
     if (sim && port.startsWith("sim:") && normalizeKind(port.mid(4)) != kind)
         return err("the simulator " + port + " is for another instrument");
+    // VWR UV-3100PC, checked before anything is kept or asked: the key file (key_ini), the key file's entry of the
+    // instrument on this port (one entry, one try), and the serial number it must still have when linking (the file
+    // read when connecting is the one the choice was made from). The simulator links with its own texts: no key file,
+    // no serial; an entry given only tells simulated instruments apart.
+    int vwrEntry = 0;
+    QString vwrSerial, vwrIni;
+    if (kind == "uv3100pc") {
+        const auto whole = [&r](const char* k) {
+            return r[k].isDouble() && r[k].toDouble() == std::floor(r[k].toDouble()) && r[k].toDouble() >= 1;
+        };
+        if (r.contains("key_ini") && (!r["key_ini"].isString() || r["key_ini"].toString().isEmpty()))
+            return err("key_ini=<the vendor's key file>");
+        if (r.contains("vwr_entry") && !whole("vwr_entry")) return err("vwr_entry=N (the key file's entry, from 1)");
+        if (r.contains("vwr_number") && !whole("vwr_number")) return err("vwr_number=N (the number written on the instrument)");
+        if (r.contains("vwr_serial") && !r["vwr_serial"].isString()) return err("vwr_serial=<serial number> (text)");
+        if (sim) {
+            vwrEntry = r["vwr_entry"].toInt();
+        } else {
+            // the file given, else the one set, else the vendor program's own if found (here, not on the worker thread)
+            vwrIni = r.contains("key_ini") ? r["key_ini"].toString() : vwr::usableKeyIni();
+            QString ve;
+            vwrEntry = vwr::connectEntry(r["vwr_entry"].toInt(), r["vwr_number"].toInt(), false, port, vwrIni, &vwrSerial, &ve);
+            if (vwrEntry < 0) return err(ve);
+            if (r.contains("vwr_serial")) {
+                const QString given = r["vwr_serial"].toString();
+                if (r.contains("vwr_number") && !r.contains("vwr_entry") && !vwrSerial.isEmpty() && given != vwrSerial)
+                    return err(QStringLiteral("vwr_serial is not the serial number of instrument %1").arg(r["vwr_number"].toInt()));
+                vwrSerial = given;
+            }
+        }
+    }
     // asked once per instrument and port; the GUI keeps the approvals across restarts (approvedPorts)
     const bool preApproved = m_approvedPorts.contains(kind + "|" + port);
     if (!sim && !preApproved) {
@@ -668,6 +699,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         }
     }
     if (!sim) m_approvedPorts.insert(kind + "|" + port);
+    // VWR UV-3100PC on a real port: the key file chosen here is kept in the settings, as one chosen in the window
+    if (kind == "uv3100pc" && !sim && r.contains("key_ini")) vwr::chooseKeyFile(vwrIni);
     m_lastConnect = r;
     m_lastConnect.remove("yes");
     m_lastConnect.remove("initialise");   // a reconnect never initialises by itself
@@ -743,25 +776,6 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     }
     const bool simCold = sim && r["sim_cold"].toBool(false);
     const QString simModule = sim ? r["sim_module"].toString() : QString();   // lambda750: 2d (default) or sphere
-    // VWR UV-3100PC: the vendor's key file, chosen here (kept in the settings, as one chosen in the window)
-    if (kind == "uv3100pc" && r.contains("key_ini")) vwr::chooseKeyFile(r["key_ini"].toString());
-    // VWR UV-3100PC: the key file's entry of the instrument on this port (one entry, one try), and the serial number
-    // it must still have when linking (the file read when connecting is the one the choice was made from)
-    int vwrEntry = 0;
-    QString vwrSerial, vwrIni;
-    if (kind == "uv3100pc") {
-        vwrIni = vwr::usableKeyIni();   // none set: the vendor program's own, if found (here, not on the worker thread)
-        const auto whole = [&r](const char* k) {
-            return r[k].isDouble() && r[k].toDouble() == std::floor(r[k].toDouble()) && r[k].toDouble() >= 1;
-        };
-        if (r.contains("vwr_entry") && !whole("vwr_entry")) return err("vwr_entry=N (the key file's entry, from 1)");
-        if (r.contains("vwr_number") && !whole("vwr_number")) return err("vwr_number=N (the number written on the instrument)");
-        if (r.contains("vwr_serial") && !r["vwr_serial"].isString()) return err("vwr_serial=<serial number> (text)");
-        QString ve;
-        vwrEntry = vwr::connectEntry(r["vwr_entry"].toInt(), r["vwr_number"].toInt(), sim, port, vwrIni, &vwrSerial, &ve);
-        if (vwrEntry < 0) return err(ve);
-        if (r.contains("vwr_entry")) vwrSerial = r["vwr_serial"].toString();
-    }
     const ScanParams params = m_params;
     startJob("connect", [this, kind, port, sim, dryRun, scale, initialise, simCold, simModule, answerNo, params, vwrEntry,
                          vwrSerial, vwrIni](QString* e) {

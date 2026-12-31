@@ -211,12 +211,26 @@ private slots:
         QVERIFY(list["ok"].toBool());
         QCOMPARE(list["instruments"].toArray().size(), 3);
         QCOMPARE(list["last_entry"].toInt(), 3);
-        QVERIFY(!s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"vwr_number", 9}})["ok"].toBool());
+        // the simulator: no key file, no serial number of a real instrument
         QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"vwr_number", 5}, {"time_scale", 0.01}})["ok"].toBool());
         for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
         QVERIFY(!s.isBusy());
         QVERIFY2(s.isConnected(), qPrintable(s.state()["last_error"].toString()));
-        QCOMPARE(s.state()["identity"].toObject()["key_entry"].toInt(), 3);
+        QVERIFY(!s.state()["identity"].toObject().contains("serial"));
+        s.handle({{"cmd", "disconnect"}});
+        for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
+        // a real port: the number and the serial number checked before anything is kept (the last connect stays)
+        const QString none = dir.path() + "/no-such-port";
+        QJsonObject a = s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", none}, {"vwr_number", 9}, {"yes", true}});
+        QVERIFY(!a["ok"].toBool());
+        QVERIFY2(a["error"].toString().contains("not known"), qPrintable(a["error"].toString()));
+        a = s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", none}, {"vwr_number", 5}, {"vwr_serial", "XYZ0000009"},
+                      {"yes", true}});
+        QVERIFY(!a["ok"].toBool());
+        QVERIFY2(a["error"].toString().contains("not the serial number of instrument 5"), qPrintable(a["error"].toString()));
+        QVERIFY(s.handle({{"cmd", "reconnect"}})["ok"].toBool());
+        for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
+        QVERIFY2(s.isConnected() && s.state()["simulated"].toBool(), qPrintable(s.state()["last_error"].toString()));
         s.handle({{"cmd", "disconnect"}});
         for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
         QVERIFY(s.handle({{"cmd", "vwr_number"}, {"number", 0}, {"serial", "XYZ0000003"}})["ok"].toBool());
@@ -273,15 +287,20 @@ private slots:
         QCOMPARE(stored, QDir::toNativeSeparators(direct));
         QVERIFY(QFile::remove(direct));   // a file set is kept, even when gone; nothing else is looked for
         QCOMPARE(usableKeyIni(), QDir::toNativeSeparators(direct));
-        // connect looks for it too when none is set
+        // connect to a real port looks for it too when none is set (the simulator does not)
         setKeyFile(QString());
         stored.clear();
         QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"time_scale", 0.01}})["ok"].toBool());
+        for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
+        QVERIFY(keyIni().isEmpty() && stored.isEmpty());
+        s.handle({{"cmd", "disconnect"}});
+        for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
+        QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", root.path() + "/no-such-port"}, {"vwr_entry", 1},
+                          {"yes", true}})["ok"].toBool());   // the port fails to open afterwards
         QCOMPARE(keyIni(), QDir::toNativeSeparators(deep));
         QCOMPARE(stored, QDir::toNativeSeparators(deep));
         for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
-        s.handle({{"cmd", "disconnect"}});
-        for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
+        QVERIFY(!s.isConnected());
         clearKeyFileStore(&stored);   // not the owner: kept
         setKeyFile(QString());
         stored.clear();
@@ -809,6 +828,26 @@ private slots:
         w.sim->setOption("lamp_reply", "wrong", nullptr);
         QVERIFY(!w.d.setLamp("w", false, &st, &w.e));
         QVERIFY2(w.e.contains("tungsten lamp on"), qPrintable(w.e));
+        // the deuterium lamp reported off after "on": nothing to wait for
+        Rig o(0.1);
+        QVERIFY(o.connect());
+        o.sim->setOption("lamp_reply", "wrong", nullptr);
+        QVERIFY(!o.d.setLamp("d2", true, &st, &o.e));
+        QVERIFY2(o.e.contains("deuterium lamp off"), qPrintable(o.e));
+        QVERIFY(o.d.status(&is, &o.e));
+        QVERIFY2(is.ready, qPrintable(is.phase));
+        // not linked, or a question asked: refused, nothing sent
+        Rig u;
+        QVERIFY(!u.d.setLamp("w", true, &st, &u.e));
+        QVERIFY2(u.e.contains("not linked"), qPrintable(u.e));
+        QVERIFY(!u.sent().contains(0x11));
+        Rig q;
+        QVERIFY(q.connect());
+        QVERIFY(q.sim->setOption("ask", 7, nullptr));
+        QVERIFY(!q.d.status(&is, &q.e) || !q.d.status(&is, &q.e));
+        QVERIFY(!q.d.setLamp("w", true, &st, &q.e));
+        QVERIFY2(q.e.startsWith(QString(kQuestion) + "7: "), qPrintable(q.e));
+        QVERIFY(!q.sent().contains(0x11));
     }
 
     void statusWarnings() {
@@ -982,12 +1021,22 @@ private slots:
         QVERIFY(keyIni().isEmpty() && stored.isEmpty());
         s.handle({{"cmd", "disconnect"}});
         QVERIFY(s.waitIdle(30000));
+        // the simulator links with its own texts: the file is not kept
         QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"key_ini", file}, {"time_scale", 0.01}})["ok"].toBool());
         QVERIFY(s.waitIdle(30000));
-        QCOMPARE(keyIni(), file);
-        QCOMPARE(stored, file);
+        QVERIFY(keyIni().isEmpty() && stored.isEmpty());
         s.handle({{"cmd", "disconnect"}});
         QVERIFY(s.waitIdle(30000));
+        // a real port (here one that does not exist: the connection fails afterwards): kept
+        QVERIFY(!s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", dir.path() + "/no-such-port"}, {"key_ini", ""},
+                           {"yes", true}})["ok"].toBool());   // an empty name: refused, nothing kept
+        QVERIFY(keyIni().isEmpty() && stored.isEmpty());
+        QVERIFY(s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", dir.path() + "/no-such-port"}, {"key_ini", file},
+                          {"vwr_entry", 1}, {"yes", true}})["ok"].toBool());
+        QVERIFY(s.waitIdle(30000));
+        QVERIFY(!s.isConnected());
+        QCOMPARE(keyIni(), file);
+        QCOMPARE(stored, file);
     }
 
     // The instrument ends the link after connecting (leaves PC mode, the adapter still there): status fails, a wait
@@ -1055,6 +1104,154 @@ private slots:
         QVERIFY(!ok);
         QVERIFY2(r.e.contains("connection was lost"), qPrintable(r.e));
         QCOMPARE(s.size(), 5);
+    }
+
+    // Where the grating is after a scan: at its low end after a whole scan, unknown after a stop.
+    void positionAfterScan() {
+        Rig r;
+        r.sim->setOption("live_nm", false, nullptr);   // readings without their wavelength: only the scan tells
+        QVERIFY(r.connect());
+        ScanParams p;
+        p.startNm = 420;
+        p.endNm = 400;
+        p.stepNm = 1;
+        Spectrum s;
+        QVERIFY2(r.d.scan(p, &s, {}, r.stop, &r.e), qPrintable(r.e));
+        InstrumentStatus st;
+        QVERIFY(r.d.status(&st, &r.e));
+        QCOMPARE(st.wavelengthNm, 400.0);
+        const int before = int(r.sim->commands().size());
+        QVERIFY2(r.d.scan(p, &s, {}, r.stop, &r.e), qPrintable(r.e));   // the next scan drives to 420 first
+        const QList<int> next = r.sent().mid(before);
+        QVERIFY(next.contains(0x17) && next.contains(0x33));
+        QVERIFY(next.indexOf(0x17) < next.indexOf(0x33));
+        QCOMPARE(s.x.first(), 420.0);
+        Rig h(0.05);   // stopped: unknown
+        h.sim->setOption("live_nm", false, nullptr);
+        QVERIFY(h.connect());
+        p.startNm = 900;
+        p.endNm = 300;
+        QVERIFY(!h.d.scan(p, &s, [&h](int done, int, const Spectrum&) { if (done > 20) h.stop = true; }, h.stop, &h.e));
+        QVERIFY2(h.e.startsWith("stopped after"), qPrintable(h.e));
+        h.stop = false;
+        QVERIFY(h.d.status(&st, &h.e));
+        QVERIFY(std::isnan(st.wavelengthNm));
+    }
+
+    // The blank of a time series is that of a single reading: the baseline scan, or a newer auto zero where it was taken.
+    void blanksOfReadings() {
+        Rig r;
+        QVERIFY(r.connect());
+        ScanParams p;
+        p.startNm = 460;
+        p.endNm = 440;
+        p.stepNm = 1;
+        QVERIFY2(r.d.baseline(p, {}, r.stop, &r.e), qPrintable(r.e));   // the empty beam
+        r.sim->setOption("sample", true, nullptr);
+        QVERIFY(r.d.gotoWavelength(450, &r.e));
+        const double net = r.sim->absorbanceAt(450) - r.sim->emptyAt(450);
+        Spectrum k;
+        QVERIFY2(r.d.kinetics(1, 3, &k, {}, r.stop, &r.e), qPrintable(r.e));
+        QCOMPARE(k.size(), 3);
+        for (double y : k.y) QVERIFY2(std::abs(y - net) < 0.01, qPrintable(QString::number(y)));
+        // an auto zero after the baseline: the newer blank at its wavelength, the baseline elsewhere
+        QVERIFY(r.d.autoZero(&r.e));
+        InstrumentStatus st;
+        QVERIFY(r.d.readValue(&st, &r.e));
+        QVERIFY2(std::abs(st.reading) < 0.01, qPrintable(QString::number(st.reading)));
+        QVERIFY(r.d.gotoWavelength(445, &r.e));
+        QVERIFY(r.d.readValue(&st, &r.e));
+        const double net445 = r.sim->absorbanceAt(445) - r.sim->emptyAt(445);
+        QVERIFY2(std::abs(st.reading - net445) < 0.01, qPrintable(QString::number(st.reading)));
+        // a baseline after the auto zero: the baseline again
+        r.sim->setOption("sample", false, nullptr);
+        QVERIFY(r.d.baseline(p, {}, r.stop, &r.e));
+        r.sim->setOption("sample", true, nullptr);
+        QVERIFY(r.d.gotoWavelength(450, &r.e));
+        QVERIFY(r.d.readValue(&st, &r.e));
+        QVERIFY2(std::abs(st.reading - net) < 0.01, qPrintable(QString::number(st.reading)));
+        // a baseline given upward (a loaded one) counts, up to its ends
+        Spectrum b;
+        for (int nm = 440; nm <= 460; ++nm) {
+            b.x.append(nm);
+            b.y.append(0.3);
+        }
+        r.d.setBaselineData(b);
+        QVERIFY(r.d.readValue(&st, &r.e));
+        QVERIFY2(std::abs(st.reading - (r.sim->absorbanceAt(450) - 0.3)) < 0.01, qPrintable(QString::number(st.reading)));
+        QVERIFY(r.d.gotoWavelength(460, &r.e));
+        QVERIFY(r.d.readValue(&st, &r.e));
+        QVERIFY2(std::abs(st.reading - (r.sim->absorbanceAt(460) - 0.3)) < 0.01, qPrintable(QString::number(st.reading)));
+        Spectrum s;   // a scan against it: every point corrected
+        QVERIFY2(r.d.scan(p, &s, {}, r.stop, &r.e), qPrintable(r.e));
+        QCOMPARE(s.meta["zero"].toString(), QStringLiteral("baseline"));
+        for (int i = 0; i < s.size(); ++i)
+            QVERIFY2(std::abs(s.y[i] - (r.sim->absorbanceAt(s.x[i]) - 0.3)) < 0.01, qPrintable(QString::number(s.x[i])));
+    }
+
+    // The instrument leaves PC mode during a scan, or before its end frame: the link's end, at once.
+    void linkEndedInScan() {
+        Rig r(0.05);
+        QVERIFY(r.connect());
+        ScanParams p;
+        p.startNm = 900;
+        p.endNm = 300;
+        p.stepNm = 1;
+        Spectrum s;
+        QElapsedTimer t;
+        t.start();
+        QVERIFY(!r.d.scan(p, &s, [&r](int done, int, const Spectrum&) {
+            if (done > 20) r.sim->setOption("unlink", true, nullptr);
+        }, r.stop, &r.e));
+        QVERIFY2(r.e.contains("ended the link"), qPrintable(r.e));
+        QVERIFY(t.elapsed() < 5000);   // not the 15 s without points
+        Rig a(1.0);
+        QVERIFY(a.connect());
+        p.startNm = 504;
+        p.endNm = 500;
+        QVERIFY(!a.d.scan(p, &s, [&a](int done, int total, const Spectrum&) {
+            if (done == total) a.sim->setOption("unlink", true, nullptr);   // 02 instead of 38
+        }, a.stop, &a.e));
+        QVERIFY2(a.e.contains("ended the link"), qPrintable(a.e));
+        QCOMPARE(s.size(), 5);
+    }
+
+    // Nothing of an earlier link counts after disconnecting or connecting again.
+    void stateReset() {
+        Rig r(0.1);
+        QVERIFY(r.connect());
+        QVERIFY(r.d.autoZero(&r.e));
+        r.d.setBaselineData(Spectrum{{440, 460}, {0.1, 0.1}});
+        QJsonObject lamps;
+        QVERIFY(r.d.setLamp("d2", true, &lamps, &r.e));   // warming up
+        r.d.disconnect();
+        QVERIFY(std::isnan(r.d.zero()));
+        QVERIFY(r.d.baselineData().isEmpty());
+        QVERIFY2(r.d.connectInstrument(&lamps, &r.e), qPrintable(r.e));
+        InstrumentStatus st;
+        QVERIFY(r.d.status(&st, &r.e));
+        QVERIFY2(st.ready, qPrintable(st.phase));   // no warm-up left over
+        // the link ended, then connect again without disconnecting
+        r.sim->setOption("unlink", true, nullptr);
+        QTRY_VERIFY((r.d.pump(), r.d.linkEnded()));
+        QVERIFY2(r.d.connectInstrument(&lamps, &r.e), qPrintable(r.e));
+        QVERIFY(!r.d.linkEnded());
+        QVERIFY(r.d.status(&st, &r.e));
+        QVERIFY(st.ready);
+    }
+
+    // A key file that starts with a UTF-8 mark (Windows editors): its first section is read.
+    void keyFileMark() {
+        QTemporaryDir dir;
+        QFile f(dir.path() + "/key.ini");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("\xEF\xBB\xBF[Instrument]\r\nIndex=1\r\n[Instrument 1]\r\nPASS1=WRONG\r\n[Instrument 2]\r\n"
+                "PASS1=ALPHABETA1\r\nPASS2=GAMMA002\r\nPASS3=DELTA3\r\n");
+        f.close();
+        QStringList texts;
+        QString e;
+        QVERIFY2(readKeyTexts(f.fileName(), 0, &texts, &e), qPrintable(e));
+        QCOMPARE(texts, (QStringList{"ALPHABETA1", "GAMMA002", "DELTA3"}));
     }
 
     void inTheSession() {

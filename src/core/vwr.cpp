@@ -1279,22 +1279,21 @@ bool VwrDriver::setLamp(const QString& key, bool on, QJsonObject* state, QString
     const int lamp = d2 ? 0 : 1;
     int& now = d2 ? m_d2 : m_w;
     const qint64 seen = m_lampSeq[lamp];
-    QElapsedTimer sent;   // measuring waits 30 s from the switch-on command (vendor program), once the lamp reports on
-    sent.start();
     if (!sendCmd(0x11, QByteArray(1, char(lamp)) + char(on ? 1 : 0), error)) return false;   // the state known stays
     now = -1;
+    if (d2) {   // measuring waits 30 s from the switch-on command (vendor program); without an answer the lamp may be on
+        if (on) m_d2On.start();
+        else m_d2On.invalidate();
+    }
     if (!waitFor([this, lamp, seen] { return m_lampSeq[lamp] > seen; }, scaled(3000), error,
                  QStringLiteral("The instrument did not report the lamp's state.")))
         return false;
+    if (d2 && now == 0) m_d2On.invalidate();   // reported off: nothing to wait for
     if (now != (on ? 1 : 0)) {
         if (error) *error = QStringLiteral("The instrument reports the %1 lamp %2.")
                                 .arg(d2 ? QStringLiteral("deuterium") : QStringLiteral("tungsten"),
                                      now ? QStringLiteral("on") : QStringLiteral("off"));
         return false;
-    }
-    if (d2) {   // confirmed: on starts the wait, off ends it
-        if (on) m_d2On = sent;
-        else m_d2On.invalidate();
     }
     if (state) *state = lampState();
     return true;
