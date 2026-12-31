@@ -2,38 +2,20 @@
 
 Newest first.
 
-## Unreleased
+## 0.8.14 (31 December 2026)
 
-- New instrument: VWR UV-3100PC over USB (scans, single wavelengths, baseline, kinetics). It links with the key file of the vendor
-  program. Checked on two instruments.
-- VWR UV-3100PC: the vendor program's key file is found by itself in its usual place (UV-Vis Analyst\config under
-  Program Files, or C:\UV-Vis Analyst\config). The connect dialog shows which file is used.
-- VWR UV-3100PC: with no key file found, the connect dialog offers **Choose key file…**; the instruments are listed at once.
-- VWR UV-3100PC: a refused link says what to check (the selected instrument, start-up finished) and how to start
-  afresh, instead of blaming the key file. It is not retried.
-- VWR UV-3100PC: a reading at one wavelength after a baseline is corrected by that baseline. A blank is used only on
-  the instrument it was taken on. An instrument that leaves PC mode is disconnected, with a message.
-- VWR UV-3100PC: a key file given with `connect key_ini=…` is kept for the next time. If the key file has changed
-  since the instrument was chosen, connect stops and asks to choose it again.
-- VWR UV-3100PC: a time series is corrected like a single reading. An auto zero taken after a baseline is used at its
-  wavelength. A key file saved with a UTF-8 mark is read.
-- VWR UV-3100PC: a lamp reported off does not start the 30 s warm-up. The simulator never uses the key file or an
-  instrument's serial number.
-- VWR UV-3100PC: the link data from the key file never appear in a log, the command-line output or a file; the log
-  shows only that the link was sent, when, its length and the answer.
-- VWR UV-3100PC: the serial number the instrument reports is shown beside the one selected, with the front number and
-  PROM (hover over the connection state). If they differ, a warning says so; a serial reported late is picked up.
-  If they differ, the blanks kept are not used: take a new blank. A reply that is not a serial number (a model name)
-  is not compared.
-- VWR UV-3100PC: a reading against a named blank uses that blank, and an uncorrected reading uses neither the baseline
-  nor the auto zero.
-- VWR UV-3100PC: connecting waits up to 60 s for the link while the instrument is still starting up.
-- Listen only: `connect … listen=1` (or `listen=SECONDS`) opens the port for reading only and sends nothing;
-  everything received is logged with its time. A real port is opened only once the operator agrees, without flow
-  control, RTS and DTR left as they are. Ctrl+C in the command line ends it and prints the log. The instrument's
-  answer to the link is shown. A value between 0 and 1 is refused (`listen=1` until stopped, or 1 s and more).
-- VWR UV-3100PC: a serial mismatch is shown in the status bar also for an instrument whose front number is known; it
-  also drops the auto zero taken before.
+- New instrument: VWR UV-3100PC over USB: scans, single wavelengths, baseline, auto zero and time series. Checked on
+  two instruments.
+- It links with the key file of the vendor program, found by itself in its usual place (UV-Vis Analyst\config) or
+  chosen in the connect dialog (**Choose key file…**). The link data from the key file never appear in a log, the
+  command-line output or a file.
+- A refused link says what to check (the selected instrument, start-up finished, an A-102 unit) and is not retried.
+  Connecting waits up to 60 s while the instrument is still starting up.
+- The serial number the instrument reports is shown beside the one selected, with the front number and PROM (hover
+  over the connection state). If they differ, a warning says so and the blanks kept are not used.
+- A blank is used only on the instrument it was taken on; a reading against a named blank uses that blank.
+- Command line: `connect … listen=1` (or a number of seconds) only listens: nothing is sent, and every frame, gap and
+  the line settings in use are logged. On a real port it needs the same approval as a connect.
 
 ## 0.8.13 (30 December 2026)
 

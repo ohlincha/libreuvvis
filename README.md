@@ -71,6 +71,7 @@ Users, methods and logs: [docs/files-and-users.md](docs/files-and-users.md).
 | Lambda 750 | Connect, 0 %T, scans | Advanced settings, switching the UV lamp, lamp hours, the standard detector module |
 | UV-2101PC | Connect after power-on, self-test, one scan | Everything else |
 | GBC UV/VIS 920 | Connect, readings, scans from 190 to 900 nm, stop, cell changer | A certified absorbance standard, a series of samples over the cells |
+| UV-3100PC | Connect, baseline, scans, single wavelengths (two instruments) | Time series, auto zero |
 
 Above about 850 nm the GBC UV/VIS 920 gives little light: use a wide slit. The Windows 7 version has not been tried on a real Windows 7 PC.
 
@@ -96,7 +97,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build &
 ```
 
 [What is new](CHANGELOG.md) · Protocols: [Lambda 750](protocols/perkinelmer-lambda-750.md),
-[UV-2101PC](protocols/shimadzu-uv-2101pc.md), [GBC UV/VIS 920](protocols/gbc-920.md)
+[UV-2101PC](protocols/shimadzu-uv-2101pc.md), [GBC UV/VIS 920](protocols/gbc-920.md),
+[UV-3100PC](protocols/vwr-uv-3100pc.md)
 
 C. André Ohlin, Umeå University. MIT licence. The bundled fonts (Inter, JetBrains Mono) are under the SIL Open Font License 1.1.
 
