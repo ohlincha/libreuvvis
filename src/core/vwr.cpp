@@ -919,7 +919,7 @@ bool VwrDriver::connectInstrument(QJsonObject* identity, QString* error) {
 
 bool VwrDriver::connectLink(QJsonObject* identity, QString* error) {
     // The simulator links with texts of its own; the key file only when a test asks for it (chosen or required), so
-    // that no practice run puts the user's link data into a traffic log.
+    // that no simulator run puts the user's link data into a traffic log.
     const bool sim = m_io->isSimulated() && !m_requireVendor;
     const bool useFiles = !m_io->isSimulated() || m_requireVendor || m_ownFiles;
     const QString ini = !useFiles ? QString() : m_ownFiles ? m_ini : vwr::keyIni();

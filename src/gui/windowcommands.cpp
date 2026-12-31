@@ -136,13 +136,13 @@ QStringList columns(const QAbstractItemModel* m) {
     for (int i = 0; i < m->columnCount(); ++i) c << caption(m->headerData(i, Qt::Horizontal).toString()).simplified();
     return c;
 }
-const QStringList kGeneral{"commands", "window", "answer", "picture", "practice"};
+const QStringList kGeneral{"commands", "window", "answer", "picture", "simulator"};
 const QStringList kHelp{
     "commands [TEXT]: all commands of the window (or those with TEXT in the name), with their values and choices",
-    "window: mode shown, message, practice run, open question (state: the instrument and the data)",
+    "window: mode shown, message, simulator, open question (state: the instrument and the data)",
     "answer CHOICE | FILE | TEXT | close: answers the open question or dialog",
     "picture FILE.png [--replace]: picture of the window or of the dialog that is open",
-    "practice [on|off]: the simulator (Help > Practice run)"};
+    "simulator on|off: the instrument menu: Simulator, or back to the instrument chosen before"};
 // Names of controls whose own caption says too little (an arrow, a second field, the same button twice)
 const QHash<QString, QString> kNames{
     {"left.set-to-defaults", "left.method-menu"},
@@ -333,6 +333,7 @@ QJsonObject WindowCommands::describe(QObject* o) const {
 }
 
 QString WindowCommands::refusal(QObject* o) const {
+    if (o == m_w->m_instSelect) if (const QString why = m_w->changeRefusal(); !why.isEmpty()) return why;   // (the reason, not "not available")
     if (auto* a = qobject_cast<QAction*>(o)) return a->isEnabled() && a->isVisible() ? QString() : u("Not available now.");
     auto* w = static_cast<QWidget*>(o);
     for (QWidget* p = w; p && !p->isWindow(); p = p->parentWidget()) {
@@ -373,7 +374,8 @@ QJsonObject WindowCommands::state() {
     for (const QPushButton* b : m_w->m_modeButtons) if (in && b->isChecked()) s["mode"] = caption(b->text());
     if (!in) s["mode"] = u("Sign in");
     s["instrument"] = m_w->m_instSelect->currentText();
-    s["practice_run"] = m_w->m_instSelect->simulator();
+    s["simulator"] = m_w->m_instSelect->simulator();
+    if (m_w->m_instSelect->simulator()) s["simulated_instrument"] = m_w->m_simKind->currentText();
     s["connected"] = m_w->session()->isConnected(), s["busy"] = m_w->session()->isActive();
     s["message"] = m_w->m_message->isHidden() ? QString() : plain(m_w->m_message->text());
     if (const QJsonObject q = question(); !q.isEmpty()) s["question"] = q;
@@ -722,8 +724,28 @@ void WindowCommands::run(const QJsonObject& q, const Reply& reply) {
     }
     QObject* o = nullptr;
     std::function<void()> later;
-    if (m_name == "practice") {
-        o = find("help.practice-run");
+    if (m_name == "simulator") {   // the instrument menu, as if chosen there; a refusal when it runs is reported (begin)
+        if (text != "on" && text != "off") return finish(no(u("On or off?"), {"simulator on", "simulator off"}));
+        InstrumentMenu* menu = m_w->m_instSelect;
+        if (menu->simulator() == (text == "on")) return finish(ok(state()));
+        if (popup || modal) {
+            QJsonObject e = no(u("A question is open. Answer it first."));
+            e["question"] = question(), e["choices"] = question()["choices"], e["next"] = "answer CHOICE";
+            return finish(e);
+        }
+        if (const QString why = m_w->changeRefusal(); !why.isEmpty()) return finish(no(why));
+        m_w->session()->log()->note(u("From outside: simulator ") + text);
+        if (text == "on") {
+            const int k = menu->findData(InstrumentMenu::simulatorKey());
+            begin([menu = QPointer<InstrumentMenu>(menu), k] {
+                if (!menu) return;
+                menu->setCurrentIndex(k);
+                emit menu->activated(k);
+            });
+        } else {
+            begin([w = QPointer<MainWindow>(m_w)] { if (w) w->leaveSimulator(); });
+        }
+        return;
     } else o = find(m_name);
     if (!o) return finish(no(u("No command ") + (m_name.size() > 60 ? m_name.left(60) + u("…") : m_name) + u("."), names()));
     auto* w = qobject_cast<QWidget*>(o);

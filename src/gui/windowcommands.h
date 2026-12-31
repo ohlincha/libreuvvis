@@ -6,7 +6,7 @@
 //
 // A real instrument is only connected with the consent of the operator, as with the session's own connect: --yes after
 // asking, a port approved before, or a hand at the window (consent()). The question before the automatic sign-out is
-// answered at the window only, except in a practice run. GUI thread only.
+// answered at the window only, except with the simulator. GUI thread only.
 #include <QJsonObject>
 #include <QObject>
 #include <QWidget>
@@ -65,7 +65,7 @@ private:
     QPointer<QObject> m_answered;                       // a dialog that is closing
     Reply m_reply;
     QTimer* m_timer;
-    bool onlyAtTheWindow(const QWidget* w) const;       // the question before the automatic sign-out, except in a practice run
+    bool onlyAtTheWindow(const QWidget* w) const;       // the question before the automatic sign-out, except with the simulator
     const QEvent* m_own = nullptr;
     QPointer<QWidget> m_in;                             // the dialog that was open when the command came
 };

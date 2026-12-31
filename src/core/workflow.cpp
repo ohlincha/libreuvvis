@@ -660,6 +660,14 @@ void Workflow::nextStep() {
     }
 }
 
+bool Workflow::dropSimulatedBlank() {
+    if (!m_blank.valid || m_blank.connection.section('|', 2, 2) != QLatin1String("sim")) return false;   // (connKey: kind|port|sim)
+    m_session->log()->note("the blank (" + m_blank.name + ") was dropped: taken with the simulator");
+    m_blank = {};
+    emit changed();
+    return true;
+}
+
 QString Workflow::connectionKey() const {
     return m_session->state()["connection_key"].toString();   // (the VWR's include the instrument itself)
 }

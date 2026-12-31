@@ -187,6 +187,8 @@ public:
     void setSampleName(const QString& n);
     int nextNumber() const;
     BlankInfo blank() const { return m_blank; }
+    // Leaving the simulator: its blank is dropped now, not only at the next connect (true: one was dropped).
+    bool dropSimulatedBlank();
     QString blankReason() const;   // "" if the blank is still good
     QString readBlankReason(const QVector<double>& nms) const;   // the same, for readings at these wavelengths
     // Why the blank does not fit a scan (nms empty) or readings, whatever its age ("": it fits, or was skipped).

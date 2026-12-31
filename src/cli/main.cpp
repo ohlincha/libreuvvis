@@ -99,7 +99,7 @@ plan, sim, ...; "help" lists them) run
                     (--instrument/--port connect first; jobs are waited for; --out saves the spectrum;
                      a real port needs --yes: only once the operator has agreed; --dry-run shows what would be sent)
   the window:       LibreUVVisCLI --remote commands [TEXT]      every button, field and menu entry has a command
-                    LibreUVVisCLI --remote panel.measure        (also: window, answer CHOICE, picture FILE.png, practice on)
+                    LibreUVVisCLI --remote panel.measure        (also: window, answer CHOICE, picture FILE.png, simulator on)
   in the program:   LibreUVVisCLI --remote scan --start 800 --end 400      (jobs wait unless --no-wait)
   several at once:  LibreUVVisCLI batch FILE|-     (a JSON array of {"cmd": ...} objects)
 Options: --pretty (indented JSON), --server NAME (default )" "libreuvvis-<user>" R"()
@@ -696,7 +696,7 @@ int main(int argc, char** argv) {
         return a.isEmpty() ? 2 : 0;
     }
     if (remote) {   // the window's own commands: the words as they are
-        static const QStringList window{"commands", "window", "answer", "picture", "practice"};
+        static const QStringList window{"commands", "window", "answer", "picture", "simulator"};
         const QString name = a[0].toLower();
         if (window.contains(name) || name.contains('.')) {
             QJsonObject r;

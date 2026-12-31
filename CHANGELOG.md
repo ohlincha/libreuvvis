@@ -2,6 +2,13 @@
 
 Newest first.
 
+## Unreleased
+
+- The instrument menu has **Simulator** again, as its last entry; Help > Practice run is gone. The panel at the left chooses
+  the instrument it plays. The simulator is never chosen by itself at the start, also when it was used last.
+- Switching is refused while something measures, with the reason. Quit asks while something runs and says when it is
+  simulated. Command line: `simulator on` and `simulator off` replace `practice`; `window` says `simulator`.
+
 ## 0.8.14 (31 December 2026)
 
 - New instrument: VWR UV-3100PC over USB: scans, single wavelengths, baseline, auto zero and time series. Checked on

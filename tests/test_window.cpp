@@ -19,6 +19,7 @@
 #include <QScreen>
 #include <climits>
 #include <QSettings>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QLineEdit>
 #include <QTimer>
@@ -39,10 +40,7 @@ class TestWindow : public QObject {
         return w;
     }
     static InstrumentMenu* menu(MainWindow& w) { return static_cast<InstrumentMenu*>(w.findChild<QComboBox*>("instrumentMenu")); }
-    static QAction* practice(MainWindow& w) {
-        for (QAction* a : w.findChildren<QAction*>()) if (a->text() == "&Practice run") return a;
-        return nullptr;
-    }
+    static void chooseSimulator(MainWindow& w) { menu(w)->choose(InstrumentMenu::simulatorKey()); }   // as the user does
     static QPushButton* connectButton(MainWindow& w) { return w.findChild<QPushButton*>("connectButton"); }
 
 private slots:
@@ -79,7 +77,9 @@ private slots:
         std::unique_ptr<MainWindow> w(window());
         QStringList keys;
         for (int i = 0; i < menu(*w)->count(); ++i) keys << menu(*w)->itemData(i).toString();
-        QCOMPARE(keys, (QStringList{"lambda750", "uv2101pc", "gbc920", "uv3100pc"}));
+        QCOMPARE(keys, (QStringList{"lambda750", "uv2101pc", "gbc920", "uv3100pc", "simulator"}));
+        QCOMPARE(menu(*w)->itemText(menu(*w)->count() - 1), QString("Simulator"));
+        for (QAction* a : w->findChildren<QAction*>()) QVERIFY2(!a->text().contains("Practice"), qPrintable(a->text()));
         QVERIFY(menu(*w)->none());
         QVERIFY(menu(*w)->currentIndex() == -1 && menu(*w)->currentText().isEmpty());
         QCOMPARE(menu(*w)->placeholderText(), QString("No instrument"));
@@ -211,9 +211,10 @@ private slots:
             QJsonObject r;
             if (r = ask("window"); !r["ok"].toBool() || r["mode"] != "Measure") return text(r);
             if (r = ask("left.no-such-thing"); r["ok"].toBool()) return text(r);
-            if (r = ask("practice", {"on"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("simulator", {"maybe"}); r["ok"].toBool()) return "maybe " + text(r);
+            if (r = ask("simulator", {"on"}); !r["ok"].toBool()) return text(r);
             if (r = ask("wait"); !r["ok"].toBool()) return text(r);
-            if (r = ask("window"); !r["practice_run"].toBool() || !r["connected"].toBool()) return text(r);
+            if (r = ask("window"); !r["simulator"].toBool() || !r["connected"].toBool() || r["instrument"] != "Simulator") return text(r);
             if (r = ask("left.mode-series", {"on"}); !r["ok"].toBool()) return text(r);
             if (r = ask("window"); r["mode"] != "Series") return text(r);
             if (r = ask("left.mode-measure", {"on"}); !r["ok"].toBool()) return text(r);
@@ -224,14 +225,16 @@ private slots:
             if (r = ask("panel.new-blank"); !r["ok"].toBool()) return text(r);
             if (r = ask("main.continue"); !r["ok"].toBool()) return text(r);   // the blank is in
             if (const QJsonObject s = ask("window"); !s["busy"].toBool()) return "no blank " + text(r) + text(s);
-            if (r = ask("practice", {"off"}); r["ok"].toBool()) return "ended while it measures " + text(r);
+            if (r = ask("simulator", {"off"}); r["ok"].toBool()) return "ended while it measures " + text(r);
+            if (!r["error"].toString().contains("simulated")) return "no reason " + text(r);
+            if (r = ask("top.instrument", {"UV-2101PC"}); r["ok"].toBool() || !r["error"].toString().contains("simulated")) return "menu " + text(r);
             if (r = ask("stop"); !r["ok"].toBool()) return text(r);
             ask("wait");
             return {};
         }));
         QVERIFY(QFile::exists(png));
-        QTRY_VERIFY(practice(*w)->isEnabled());
-        QVERIFY(outside([] { const QJsonObject r = ask("practice", {"off"}); return r["ok"].toBool() ? QString() : text(r); }));
+        QTRY_VERIFY(menu(*w)->isEnabled());
+        QVERIFY(outside([] { const QJsonObject r = ask("simulator", {"off"}); return r["ok"].toBool() && !r["simulator"].toBool() ? QString() : text(r); }));
         QVERIFY(!w->session()->isConnected() && !menu(*w)->simulator());
     }
     // A real port (one that does not exist here): nothing is opened from outside without the operator's consent, by no way
@@ -352,7 +355,7 @@ private slots:
                 if (r = ask("answer", {a}); r["ok"].toBool()) return "answered " + text(r);
             for (const QJsonValue& c : ask("window")["question"].toObject()["choices"].toArray())
                 if (c != "close") if (r = ask(c.toString()); r["ok"].toBool()) return "pressed " + text(r);
-            if (r = ask("practice", {"on"}); r["ok"].toBool()) return "practice " + text(r);
+            if (r = ask("simulator", {"on"}); r["ok"].toBool()) return "simulator " + text(r);
             if (r = ask("window"); !r.contains("question")) return "gone " + text(r);
             return {};
         }));
@@ -402,7 +405,7 @@ private slots:
         QStringList titles, wrong;
         QVERIFY(outside([&]() -> QString {
             QJsonObject r;
-            if (r = ask("practice", {"on"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("simulator", {"on"}); !r["ok"].toBool()) return text(r);
             ask("wait");
             QSet<QString> done;
             for (const char* mode : {"measure", "series", "queue", "calibrate"}) {
@@ -462,24 +465,28 @@ private slots:
     void theSimulatorMeasures() {
         std::unique_ptr<MainWindow> w(window());
         w->session()->setSimTimeScale(0.02);
-        w->setPractice(true);
+        chooseSimulator(*w);
         QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
-        QTRY_VERIFY(practice(*w)->isEnabled());
-        QVERIFY(menu(*w)->simulator() && practice(*w)->isChecked());
-        QVERIFY(!menu(*w)->isEnabled());   // it names the simulated instrument
-        QCOMPARE(menu(*w)->currentData().toString(), w->session()->kind());
+        QTRY_VERIFY(menu(*w)->isEnabled());   // (Simulator stays chosen: leaving it is choosing another entry)
+        QVERIFY(menu(*w)->simulator() && w->session()->isSimulated());
+        QCOMPARE(menu(*w)->currentText(), QString("Simulator"));
+        QVERIFY(w->findChild<QComboBox*>("simKind")->isVisible());   // which instrument it plays
+        QCOMPARE(w->findChild<QComboBox*>("simKind")->currentData().toString(), w->session()->kind());
         QVERIFY(!connectButton(*w)->isVisible());
         w->session()->handle({{"cmd", "blank"}, {"name", "water"}});
         QVERIFY(w->session()->isActive());
-        w->setPractice(false);   // refused while it measures
-        QVERIFY(menu(*w)->simulator());
-        QTRY_VERIFY(!practice(*w)->isEnabled());
+        menu(*w)->choose("uv2101pc");   // refused while it measures, with the reason; the menu still shows the simulator
+        QVERIFY(menu(*w)->simulator() && w->session()->isConnected());
+        QCOMPARE(menu(*w)->currentText(), QString("Simulator"));
+        QVERIFY(w->changeRefusal().contains("simulated"));
+        QVERIFY2(w->statusBar()->currentMessage().contains("simulated"), qPrintable(w->statusBar()->currentMessage()));
+        QTRY_VERIFY(!menu(*w)->isEnabled());
         w->session()->waitIdle(60000);
         w->session()->handle({{"cmd", "measure"}});
         w->session()->waitIdle(60000);
         QVERIFY(w->session()->handle({{"cmd", "spectrum"}})["ok"].toBool());
-        QTRY_VERIFY(practice(*w)->isEnabled());
-        w->setPractice(false);
+        QTRY_VERIFY(menu(*w)->isEnabled());
+        w->leaveSimulator();
         QVERIFY(!w->session()->isConnected() && !menu(*w)->simulator() && menu(*w)->isEnabled());
         menu(*w)->choose("uv2101pc");
         QCOMPARE(menu(*w)->key(), QString("uv2101pc"));
@@ -531,7 +538,7 @@ private slots:
     }
     void disconnectDuringAMeasurement() {
         std::unique_ptr<MainWindow> w(window());
-        w->setPractice(true);
+        chooseSimulator(*w);
         QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
         w->session()->handle({{"cmd", "blank"}, {"name", "water"}});
         QVERIFY(w->session()->isActive());
@@ -544,7 +551,7 @@ private slots:
     }
     void disconnectDuringAQueue() {   // it goes no further and does not connect again
         std::unique_ptr<MainWindow> w(window());
-        w->setPractice(true);
+        chooseSimulator(*w);
         QVERIFY(menu(*w)->simulator());   // at once, not only when connected
         QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
         QVERIFY(menu(*w)->simulator());
@@ -573,6 +580,74 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!w->session()->isActive(), 30000);
         w->session()->handle({{"cmd", "disconnect"}});
         QTRY_VERIFY(menu(*w)->none());
+    }
+    // Back to the instrument by the menu: nothing of the simulator stays (connection, blank, marks, saved choice), and the
+    // next start is on the instrument, never on the simulator
+    void backToTheInstrumentLeavesNothingOfTheSimulator() {
+        const QString ini = m_dir.filePath("back.ini");
+        QSettings(ini, QSettings::IniFormat).setValue("users/sign_in", false);
+        const QString api = QStringLiteral("libreuvvis-test-back-%1").arg(QCoreApplication::applicationPid());
+        {
+            MainWindow w(api, ini, m_dir.filePath("data"));
+            w.show();
+            w.session()->setSimTimeScale(0.02);
+            menu(w)->choose("uv2101pc");
+            chooseSimulator(w);
+            QVERIFY(menu(w)->simulator());
+            QTRY_VERIFY_WITH_TIMEOUT(w.session()->isConnected() && !w.session()->isActive(), 30000);
+            QVERIFY(w.session()->isSimulated());
+            QTRY_VERIFY(w.windowTitle().contains("SIMULATOR"));
+            w.session()->handle({{"cmd", "blank"}, {"name", "water"}});
+            w.session()->waitIdle(60000);
+            QTRY_VERIFY(w.workflow()->blank().valid && !w.session()->isActive());
+            QTRY_VERIFY(menu(w)->isEnabled());
+            menu(w)->choose("uv2101pc");   // back, by the menu itself
+            QVERIFY(!w.session()->isConnected() && !w.session()->isSimulated() && !menu(w)->simulator());
+            QCOMPARE(menu(w)->key(), QString("uv2101pc"));
+            QCOMPARE(menu(w)->currentData().toString(), QString("uv2101pc"));
+            QVERIFY(!w.workflow()->blank().valid);   // the simulated blank is gone, not only at the next connect
+            QVERIFY(connectButton(w)->isVisible());
+            QCOMPARE(w.windowTitle(), QString("LibreUVVis"));
+            QVERIFY(!w.findChild<QComboBox*>("simKind")->isVisible());
+        }
+        {
+            QSettings s(ini, QSettings::IniFormat);
+            QCOMPARE(s.value("gui/instrument_menu").toString(), QString("uv2101pc"));
+            QCOMPARE(s.value("gui/last_instrument").toString(), QString("uv2101pc"));
+        }
+        MainWindow w(api, ini, m_dir.filePath("data"));   // the next start: on the instrument chosen, nothing connected
+        w.show();
+        QCOMPARE(menu(w)->key(), QString("uv2101pc"));
+        QVERIFY(!menu(w)->simulator() && !w.session()->isConnected() && !w.session()->isActive());
+    }
+    // Quit asks while the simulator measures and says that it is simulated; No keeps the window and the measurement
+    void quitAsksWhileTheSimulatorMeasures() {
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        chooseSimulator(*w);
+        QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
+        QVERIFY(w->quitQuestion().isEmpty());
+        w->session()->setSimTimeScale(1);   // (long enough to stay active through the question)
+        QVERIFY(w->session()->handle({{"cmd", "blank"}, {"name", "water"}})["ok"].toBool());
+        QVERIFY(w->session()->isActive());
+        const QString q = w->quitQuestion();
+        QCOMPARE(q, QString("Quit? The simulated measurement in progress stops."));
+        QString asked;
+        QTimer box;
+        connect(&box, &QTimer::timeout, qApp, [&asked] {
+            auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!m || !asked.isEmpty()) return;
+            asked = m->text();
+            m->button(QMessageBox::No)->click();
+        });
+        box.start(20);
+        QVERIFY(!w->close());
+        box.stop();
+        QCOMPARE(asked, q);
+        QVERIFY(w->isVisible() && w->session()->isActive());
+        w->session()->handle({{"cmd", "stop"}});
+        w->session()->waitIdle(60000);
+        QTRY_VERIFY(w->quitQuestion().isEmpty());
     }
 
 private:
@@ -609,8 +684,8 @@ private:
         return nullptr;
     }
     bool simulate(MainWindow& w, const QString& kind) {   // as the user does: the simulator, then which one
-        if (!menu(w)->simulator()) w.setPractice(true);
-        if (!QTest::qWaitFor([&] { return w.session()->isConnected() && !w.session()->isActive() && practice(w)->isEnabled(); }, 30000)) return false;
+        if (!menu(w)->simulator()) chooseSimulator(w);
+        if (!QTest::qWaitFor([&] { return w.session()->isConnected() && !w.session()->isActive() && menu(w)->isEnabled(); }, 30000)) return false;
         auto* k = w.findChild<QComboBox*>("simKind");
         if (!k->isVisible()) return false;
         if (w.session()->kind() != kind) pick(k, kind);

@@ -412,7 +412,6 @@ QWidget* MainWindow::buildHeader() {
     fillInstSelect();
     m_instSelect->chosen = [this](const QString& to, const QString&) { return onInstrumentChosen(to); };
     m_instSelect->remember = [this](const QString& key) { m_wf->settings().setValue(QStringLiteral("gui/instrument_menu"), key); };
-    m_instSelect->setPracticeKind(simKind());
     m_instSelect->restore(m_wf->settings().value(QStringLiteral("gui/instrument_menu")).toString());
     if (!m_instSelect->none()) m_kind = m_instSelect->key();
     row->addWidget(m_instSelect);
@@ -2198,7 +2197,7 @@ void MainWindow::buildMenus() {
     raw->setToolTip("The light reaching the detector, not the sample's spectrum");
     connect(raw, &QAction::toggled, this, [this](bool on) { m_plot->setShowRaw(on); });
     // the simulated Lambda's detector module (read at the next connect to the simulator)
-    auto* sphere = inst->addAction("Practice run: integrating sphere fitted");
+    auto* sphere = inst->addAction("Simulator: integrating sphere fitted");
     m_simSphere = sphere;
     sphere->setCheckable(true);
     sphere->setChecked(simModule() == "sphere");
@@ -2208,10 +2207,10 @@ void MainWindow::buildMenus() {
         m_wf->settings().setValue("gui/sim_module", on ? "sphere" : "2d");
     });
     // the simulated GBC 920: its compartment, and a start from switched off
-    m_simDoor = inst->addAction("Practice run: sample compartment open");
+    m_simDoor = inst->addAction("Simulator: sample compartment open");
     m_simDoor->setCheckable(true);
     connect(m_simDoor, &QAction::triggered, this, [this](bool on) { run({{"cmd", "sim"}, {"key", "door_open"}, {"value", on}}); });
-    m_simColdAct = inst->addAction("Practice run: switch the instrument off and on",
+    m_simColdAct = inst->addAction("Simulator: switch the instrument off and on",
                                    this, [this] { run({{"cmd", "reconnect"}, {"sim_cold", true}}); });
     auto* hide = inst->addAction("Hide idle polling in the log");
     hide->setCheckable(true);
@@ -2249,10 +2248,6 @@ void MainWindow::buildMenus() {
     auto* help = menuBar()->addMenu("&Help");
     help->addAction("&Instructions", QKeySequence::HelpContents, this, [this] { showHelp("instructions", "Instructions"); });
     help->addAction("&Methods and references", this, [this] { showHelp("methods", "Methods and references"); });
-    help->addSeparator();
-    m_practiceAct = help->addAction("&Practice run", this, [this](bool on) { setPractice(on); });
-    m_practiceAct->setCheckable(true);
-    m_practiceAct->setToolTip("The simulator in place of the instrument");
     help->addSeparator();
     help->addAction("Report a problem…", this, &MainWindow::reportProblem);
     help->addSeparator();
@@ -2903,25 +2898,62 @@ void MainWindow::nameControls() {
     }
 }
 
-// Help > Practice run: the simulator in place of the instrument, connected at once and with the same steps shown.
-void MainWindow::setPractice(bool on) {
-    if (on != m_instSelect->simulator()) {
-        const QString to = on ? InstrumentMenu::simulatorKey() : m_instSelect->before();
+// Why the instrument menu (or the simulated instrument) cannot change now ("": it can). The simulator is named as such.
+QString MainWindow::changeRefusal() const {
+    const bool sim = m_instSelect->simulator() || m_session.isSimulated();
+    if (m_disconnectWhenIdle) return QStringLiteral("Disconnecting. Choose again when it has stopped.");
+    if (m_wf->series().running || m_wf->series().waitingToStart)
+        return sim ? QStringLiteral("A simulated time series is running. Stop it first.") : QStringLiteral("A time series is running. Stop it first.");
+    if (m_wf->queueRunning())
+        return sim ? QStringLiteral("A simulated queue is running. Stop it first.") : QStringLiteral("A queue is running. Stop it first.");
+    if (m_session.isActive()) {
+        if (!m_session.isConnected())   // connecting, or initialising before the connection
+            return sim ? QStringLiteral("The simulator is starting. Wait until it is ready.") : QStringLiteral("Connecting. Press Cancel first.");
+        return sim ? QStringLiteral("A simulated measurement is running. Stop it first.") : QStringLiteral("A measurement is running. Stop it first.");
+    }
+    return {};
+}
+
+// What quitting now would stop, as a question ("": nothing runs). The simulator's activities are named as simulated.
+QString MainWindow::quitQuestion() const {
+    const bool sim = m_instSelect->simulator() || m_session.isSimulated();
+    if (m_wf->series().running || m_wf->series().waitingToStart)
+        return sim ? QStringLiteral("Quit? The simulated time series stops; the points so far are saved.")
+                   : QStringLiteral("Quit? The time series stops; the points so far are saved.");
+    if (m_wf->queueRunning())
+        return sim ? QStringLiteral("Quit? The simulated queue stops.") : QStringLiteral("Quit? The queue stops.");
+    if (m_session.isActive()) {
+        if (!m_session.isConnected())
+            return sim ? QStringLiteral("Quit? The simulator is starting.") : QStringLiteral("Quit? The instrument is being connected.");
+        return sim ? QStringLiteral("Quit? The simulated measurement in progress stops.")
+                   : QStringLiteral("Quit? The measurement in progress stops.");
+    }
+    return {};
+}
+
+// Back from the simulator to the instrument chosen before it (none: no instrument), not connected. Refused (and said) while
+// something runs. The command line's "simulator off".
+void MainWindow::leaveSimulator() {
+    if (m_instSelect->simulator()) {
+        const QString to = m_instSelect->before();
         if (onInstrumentChosen(to)) m_instSelect->select(to);
     }
     refresh();
 }
 
-// The instrument menu: an instrument just ends the connection there is (Connect connects), the practice run
-// (the instrument chosen in the left panel) starts at once. Refused while anything runs (refresh() disables the menu then).
+// The instrument menu: an instrument just ends the connection there is (Connect connects), the simulator (it plays the
+// instrument chosen in the left panel) starts at once. Refused while anything runs, with the reason.
 bool MainWindow::onInstrumentChosen(const QString& to) {
-    if (m_session.isActive() || m_wf->series().running || m_wf->series().waitingToStart || m_wf->queueRunning()) return false;
+    if (const QString why = changeRefusal(); !why.isEmpty()) {
+        message(why, true);
+        return false;
+    }
     if (m_wf->hasPrompt()) run({{"cmd", "cancel"}});   // a question about the old instrument's blank or sample
     const QScopedValueRollback<bool> switching(m_switching, true);   // (the disconnect refreshes the window too)
     if (m_session.isConnected()) run({{"cmd", "disconnect"}});
+    m_wf->dropSimulatedBlank();   // (a simulated blank is never shown nor used for another connection)
     if (to == InstrumentMenu::simulatorKey()) {
         m_kind = simKind();
-        m_instSelect->setPracticeKind(m_kind);
         QJsonObject r{{"cmd", "connect"}, {"instrument", m_kind}, {"port", "sim:" + m_kind}, {"yes", true}};
         if (m_kind == "lambda750") r["sim_module"] = simModule();
         if (m_simCold) r["sim_cold"] = true;
@@ -2930,6 +2962,8 @@ bool MainWindow::onInstrumentChosen(const QString& to) {
         m_kind = to;
         m_wf->settings().setValue("gui/last_instrument", m_kind);
         selectInstrument(m_kind);
+    } else {   // no instrument (back from the simulator): the instrument chosen last, not the simulated one
+        m_kind = m_wf->settings().value("gui/last_instrument", "lambda750").toString();
     }
     refresh();
     return true;
@@ -3079,8 +3113,7 @@ void MainWindow::resizeEvent(QResizeEvent* e) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {
-    if (m_wf->series().running &&
-        QMessageBox::question(this, "Quit", "Quit? The time series stops; the points so far are saved.") != QMessageBox::Yes) {
+    if (const QString q = quitQuestion(); !q.isEmpty() && QMessageBox::question(this, "Quit", q) != QMessageBox::Yes) {
         e->ignore();
         return;
     }
@@ -3187,9 +3220,9 @@ void MainWindow::refresh() {
     const bool simulated = connected && st["simulated"].toBool();
     // "simulated" is the red banner right next to the pill
     m_simBanner->setVisible(simulated);
-    m_simBanner->setText(st["dry_run"].toBool() ? "DRY RUN · SIMULATED" : "PRACTICE RUN · SIMULATED");
+    m_simBanner->setText(st["dry_run"].toBool() ? "DRY RUN · SIMULATED" : "SIMULATOR · SIMULATED");
     m_simBanner->setToolTip("Simulated spectra, not measurements. Files are marked SIMULATED.");
-    setWindowTitle(simulated ? "LibreUVVis — PRACTICE RUN (simulated instrument)" : "LibreUVVis");
+    setWindowTitle(simulated ? "LibreUVVis — SIMULATOR (simulated instrument)" : "LibreUVVis");
     m_dot->setColor(connected ? th.green : busy ? th.accent : th.faint);   // the connection state
     refreshInit(st);
     m_pillName->setText(connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"));
@@ -3222,7 +3255,6 @@ void MainWindow::refresh() {
     // the menu shows what is connected (also from the local API); a simulator that has gone is no instrument again
     const QString shown = connected ? (simulated ? InstrumentMenu::simulatorKey() : kind)
                           : m_instSelect->simulator() && !busy && !m_switching ? m_instSelect->before() : m_instSelect->key();
-    if (connected && simulated) m_instSelect->setPracticeKind(kind);
     if (shown != m_instSelect->key()) m_instSelect->select(shown);
     m_simBox->setVisible(m_instSelect->simulator());
     if (m_simBox->isVisibleTo(this)) m_simKind->setCurrentIndex(std::max(0, m_simKind->findData(kind)));
@@ -3235,10 +3267,8 @@ void MainWindow::refresh() {
     m_simColdAct->setVisible(gbc && simulated);
     const bool files = m_instSelect->none(), instrument = !files && !m_instSelect->simulator();
     const bool idle = !busy && !m_disconnectWhenIdle && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning();
-    m_instSelect->setEnabled(idle && !m_instSelect->simulator());
-    m_instSelect->setToolTip(m_instSelect->simulator() ? "Practice run: this instrument is simulated. Help > Practice run ends it." : "The instrument to connect to");
-    m_practiceAct->setChecked(m_instSelect->simulator());
-    m_practiceAct->setEnabled(idle);
+    m_instSelect->setEnabled(idle);
+    m_instSelect->setToolTip(m_instSelect->simulator() ? "Simulator: the instrument chosen at the left is simulated" : "The instrument to connect to");
     m_simKind->setEnabled(idle);
     m_simDoor->setEnabled(idle);
     m_simColdAct->setEnabled(idle && !m_wf->hasPrompt());

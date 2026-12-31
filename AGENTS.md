@@ -15,7 +15,7 @@ instrument as a first test, and say so.
    `yes=true`, which means "the operator has agreed": only pass it after asking them in so many words, and tell them
    what will be sent (`plan action=connect`).
 2. Try things with a **simulator** (`port=sim`) or a **dry run** (`dry_run=true`) first. Simulated spectra are marked
-   `SIMULATED` in every file (CSV comment, JCAMP `##$SIMULATED`, sidecar) and the GUI shows PRACTICE RUN.
+   `SIMULATED` in every file (CSV comment, JCAMP `##$SIMULATED`, sidecar) and the GUI shows SIMULATOR.
 3. LibreUVVis sends only command forms the vendor software was seen to send; everything else is refused before it
    reaches the port (and logged). Don't try to work around this. Lamps are switched only on the operator's explicit request (`lamp`); never on your own.
 4. Before a scan on a real instrument, the operator should confirm the sample compartment is closed and the vendor
@@ -41,8 +41,8 @@ LibreUVVisCLI --remote stop
 
 ```
 LibreUVVisCLI --remote commands series             # the commands with "series" in the name: value, unit, limits, choices
-LibreUVVisCLI --remote window                      # mode shown, message, practice run, open question
-LibreUVVisCLI --remote practice on                 # Help > Practice run: the simulator
+LibreUVVisCLI --remote window                      # mode shown, message, simulator, open question
+LibreUVVisCLI --remote simulator on                # the instrument menu's Simulator (off: back)
 LibreUVVisCLI --remote left.mode-series on         # what is a switch takes on or off; without an argument: its value
 LibreUVVisCLI --remote panel.sample-name caffeine
 LibreUVVisCLI --remote answer CHOICE               # a dialog that opened: the reply says "question" and its choices

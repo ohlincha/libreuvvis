@@ -70,14 +70,17 @@ public:
     class WindowCommands* commands() const { return m_commands; }
     bool eventFilter(QObject* o, QEvent* e) override;
 
-    void setPractice(bool on);   // Help > Practice run: the simulator, with the same start steps
+    // The instrument menu's Simulator: why it (or the instrument) cannot be chosen now, "" when it can; back from the
+    // simulator to the instrument chosen before (refused and said while something runs); what quitting would stop.
+    QString changeRefusal() const;
+    void leaveSimulator();
+    QString quitQuestion() const;
 
 private:
     friend class WindowCommands;
     class WindowCommands* m_commands = nullptr;   // the window driven from outside
     void nameControls();
     int m_errorCount = 0;                         // messages that refused something
-    class QAction* m_practiceAct = nullptr;
 
 protected:
     void closeEvent(QCloseEvent* e) override;

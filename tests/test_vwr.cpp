@@ -1031,7 +1031,7 @@ private slots:
         QVERIFY2(g.connect(), qPrintable(g.e));
     }
 
-    // A practice run never links with the user's key file: the simulator's own texts (unless a test chooses the file).
+    // The simulator never links with the user's key file: the simulator's own texts (unless a test chooses the file).
     void simulatorUsesOwnTexts() {
         QTemporaryDir dir;
         QFile f(dir.path() + "/key.ini");
