@@ -9,8 +9,8 @@ Newest first.
 - VWR UV-3100PC: the vendor program's key file is found by itself in its usual place (UV-Vis Analyst\config under
   Program Files, or C:\UV-Vis Analyst\config). The connect dialog shows which file is used.
 - VWR UV-3100PC: with no key file found, the connect dialog offers **Choose key file…**; the instruments are listed at once.
-- VWR UV-3100PC: a refused link lists the possible causes (another instrument chosen, an A-102 constant-temperature
-  unit switched off) instead of blaming the key file.
+- VWR UV-3100PC: a refused link says what to check (the selected instrument, start-up finished) and how to start
+  afresh, instead of blaming the key file. It is not retried.
 - VWR UV-3100PC: a reading at one wavelength after a baseline is corrected by that baseline. A blank is used only on
   the instrument it was taken on. An instrument that leaves PC mode is disconnected, with a message.
 - VWR UV-3100PC: a key file given with `connect key_ini=…` is kept for the next time. If the key file has changed
@@ -19,6 +19,13 @@ Newest first.
   wavelength. A key file saved with a UTF-8 mark is read.
 - VWR UV-3100PC: a lamp reported off does not start the 30 s warm-up. The simulator never uses the key file or an
   instrument's serial number.
+- VWR UV-3100PC: the link data from the key file never appear in a log, the command-line output or a file; the log
+  shows only that the link was sent, when, its length and the answer.
+- VWR UV-3100PC: the serial number the instrument reports is shown beside the one selected, with the front number and
+  PROM (hover over the connection state). If they differ, a warning says so; a serial reported late is picked up.
+- VWR UV-3100PC: connecting waits up to 60 s for the link while the instrument is still starting up.
+- Listen only: `connect … listen=1` (or `listen=SECONDS`) opens the port and sends nothing; everything received is
+  logged with its time.
 
 ## 0.8.13 (30 December 2026)
 
