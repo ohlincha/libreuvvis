@@ -124,6 +124,12 @@ private slots:
             QCOMPARE(d.vwrEntry(), 2);
             port->setEditText("/dev/ttyUSB8");
             QCOMPARE(d.vwrEntry(), 1);
+            for (const char* p : {"sim:uv3100pc", "sim", "dry-run"}) {   // never the key file: no entry, no serial number
+                port->setEditText(p);
+                QCOMPARE(d.vwrEntry(), 0);
+                QVERIFY(d.vwrSerial().isEmpty());
+            }
+            port->setEditText("/dev/ttyUSB8");
             // a truncated file (an entry without link texts), or one without entries: the button stays
             const QString cut = dir.filePath("cut/key.ini");
             QVERIFY(write(cut, "[Instrument]\r\nIndex=0\r\n[Instrument 1]\r\nSN1=ABC0000001\r\n"));

@@ -148,8 +148,14 @@ void ConnectDialog::pickRemembered() {
     if (m_number->count()) m_number->setCurrentIndex(i >= 0 ? i : 0);   // a port without one: the first, as at the start
 }
 
-int ConnectDialog::vwrEntry() const { return m_number ? m_number->currentData().toInt() : 0; }
-QString ConnectDialog::vwrSerial() const { return m_number ? m_number->currentData(Qt::UserRole + 1).toString() : QString(); }
+// none for the simulator or a dry run: they never link with the key file
+static bool simPort(const QString& port) { return port == "sim" || port.startsWith("sim:") || port == "dry-run"; }
+int ConnectDialog::vwrEntry() const {
+    return m_number && !dryRun() && !simPort(port()) ? m_number->currentData().toInt() : 0;
+}
+QString ConnectDialog::vwrSerial() const {
+    return m_number && !dryRun() && !simPort(port()) ? m_number->currentData(Qt::UserRole + 1).toString() : QString();
+}
 
 void ConnectDialog::refresh() {
     const QString cur = m_port->currentData().toString();

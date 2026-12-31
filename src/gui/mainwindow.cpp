@@ -2652,6 +2652,7 @@ void MainWindow::connectDialog() {
     if (m_simCold && d.port().startsWith("sim")) r["sim_cold"] = true;
     if (d.port().startsWith("sim") && d.instrument() == "lambda750") r["sim_module"] = simModule();
     const QJsonObject answer = run(r);
+    if (!answer["ok"].toBool()) m_askVwrNumber = false;   // no connect job: nothing to ask after it
     if (yes || answer["ok"].toBool()) {                  // a port only named from outside is not offered to the next one at the window
         m_kind = d.instrument();
         m_wf->settings().setValue("gui/last_instrument", m_kind);
@@ -2663,9 +2664,9 @@ void MainWindow::connectDialog() {
 // VWR UV-3100PC: after the first link of an instrument whose number is not known here, ask once for the number written
 // on its front (kept in this computer's vwr-instruments.ini). Cancel: asked again at the next link.
 void MainWindow::askVwrNumber() {
-    const QJsonObject id = m_session.state()["identity"].toObject();
+    const QJsonObject st = m_session.state(), id = st["identity"].toObject();
     const QString serial = id["serial"].toString();
-    if (id["simulated"].toBool() || serial.isEmpty() || id.contains("instrument_number")) return;
+    if (st["simulated"].toBool() || id["simulated"].toBool() || serial.isEmpty() || id.contains("instrument_number")) return;
     bool ok = false;
     const int n = QInputDialog::getInt(this, "Instrument number",
                                        QStringLiteral("Linked to %1. Which number is written on the front of this instrument?").arg(serial),
@@ -3097,9 +3098,16 @@ void MainWindow::askInstrument(const QString& err, bool reconnect) {
         box.addButton(QMessageBox::Cancel);
         box.exec();
         m_askOpen = false;
-        if (box.clickedButton() != no || (code != 7 && code != 14)) return;
-        if (reconnect) run({{"cmd", "reconnect"}, {"answer_no", code}});
-        else run({{"cmd", "answer_no"}, {"question", code}});
+        if (box.clickedButton() != no || (code != 7 && code != 14)) {
+            if (reconnect) m_askVwrNumber = false;   // the connect ends here
+            return;
+        }
+        if (!reconnect) {
+            run({{"cmd", "answer_no"}, {"question", code}});
+            return;
+        }
+        // the window's own OK, as at connect (the approval of the port was asked then); a failure at once ends the connect
+        if (!run({{"cmd", "reconnect"}, {"answer_no", code}, {"yes", true}})["ok"].toBool()) m_askVwrNumber = false;
     });
 }
 
