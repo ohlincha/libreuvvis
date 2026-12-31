@@ -30,7 +30,10 @@ Newest first.
 - VWR UV-3100PC: connecting waits up to 60 s for the link while the instrument is still starting up.
 - Listen only: `connect … listen=1` (or `listen=SECONDS`) opens the port for reading only and sends nothing;
   everything received is logged with its time. A real port is opened only once the operator agrees, without flow
-  control, RTS and DTR left as they are. Ctrl+C in the command line ends it and prints the log.
+  control, RTS and DTR left as they are. Ctrl+C in the command line ends it and prints the log. The instrument's
+  answer to the link is shown. A value between 0 and 1 is refused (`listen=1` until stopped, or 1 s and more).
+- VWR UV-3100PC: a serial mismatch is shown in the status bar also for an instrument whose front number is known; it
+  also drops the auto zero taken before.
 
 ## 0.8.13 (30 December 2026)
 

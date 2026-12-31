@@ -662,7 +662,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     if (r.contains("answer_no") && !(r["answer_no"].isDouble() && (r["answer_no"].toInt() == 7 || r["answer_no"].toInt() == 14)))
         return err("answer_no=7|14 (the question the instrument asked)");
     // listen only: the port opened, nothing written; true or 1 until stopped, a number above 1 for that many seconds
-    if (r.contains("listen") && !r["listen"].isBool() && !(r["listen"].isDouble() && r["listen"].toDouble() >= 0))
+    if (r.contains("listen") && !r["listen"].isBool() &&
+        !(r["listen"].isDouble() && (r["listen"].toDouble() == 0 || r["listen"].toDouble() >= 1)))
         return err("listen=1|true (until stop) or listen=SECONDS");
     const bool listenOnly = r["listen"].toBool(false) || r["listen"].toDouble(0) > 0;
     const double listenS = r["listen"].isDouble() && r["listen"].toDouble() > 1 ? r["listen"].toDouble() : 0;
@@ -696,7 +697,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             if (vwrEntry < 0) return err(ve);
             if (r.contains("vwr_serial")) {
                 const QString given = r["vwr_serial"].toString();
-                if (r.contains("vwr_number") && !r.contains("vwr_entry") && !vwrSerial.isEmpty() && given != vwrSerial)
+                if (r.contains("vwr_number") && !r.contains("vwr_entry") && !vwrSerial.isEmpty() && vwr::plainSerialOf(given) != vwr::plainSerialOf(vwrSerial))
                     return err(QStringLiteral("vwr_serial is not the serial number of instrument %1").arg(r["vwr_number"].toInt()));
                 vwrSerial = given;
             }
@@ -889,6 +890,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             m_transportDesc = m_io->describe();
             // a background from another connection (the simulator, another port) is never used on this one
             const bool cold = !id["initialised_before"].toBool(true);
+            const bool hadBlank = m_scanBlank.valid || m_readBlank.valid || !m_background.isEmpty() || !m_blankReadings.isEmpty();
             if (m_scanBlank.valid && (m_scanBlank.connection != connKey() || cold)) {
                 m_background = {};
                 m_scanBlank = {};
@@ -897,7 +899,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             // readings: the GBC 920's were taken with a zero that the new connection does not know
             if (m_readBlank.valid && (m_readBlank.connection != connKey() || cold || m_kind == "gbc920")) m_readBlank = {};
             // VWR: the instrument reported another serial than the one chosen: no blank kept is used, a new one is needed
-            if (id["serial_match"].toString() == "mismatch" && (m_scanBlank.valid || m_readBlank.valid || !m_background.isEmpty())) {
+            if (id["serial_match"].toString() == "mismatch" && hadBlank) {
                 m_background = {};
                 m_scanBlank = m_readBlank = {};
                 m_blankReadings.clear();
@@ -1549,6 +1551,7 @@ void Session::pollStatus() {   // worker thread
             m_scanBlank = m_readBlank = {};
             m_blankReadings.clear();
             m_driver->setBaselineData({});
+            if (auto* v = dynamic_cast<VwrDriver*>(m_driver.get())) v->clearZero();
             dropped = true;
         }
         for (auto it = live.begin(); it != live.end(); ++it)

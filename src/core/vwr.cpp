@@ -132,7 +132,8 @@ QVector<Frame> Parser::feed(const QByteArray& wire) {
 }
 
 QString logText(const Frame& f) {
-    if (f.cmd == 0x09 && !f.data.isEmpty()) return QStringLiteral("09 (link), %1 data bytes, data hidden").arg(f.data.size());
+    // the PC's link data are hidden; the instrument's one-byte answer (01 linked, 00 refused, FF again) is shown
+    if (f.cmd == 0x09 && !f.data.isEmpty() && !(f.addr == kFromInstrument && f.data.size() == 1)) return QStringLiteral("09 (link), %1 data bytes, data hidden").arg(f.data.size());
     return QString::fromLatin1(frame(f.addr, f.cmd, f.data).toHex(' ')).toUpper();
 }
 
@@ -1347,11 +1348,20 @@ bool VwrDriver::setLamp(const QString& key, bool on, QJsonObject* state, QString
 // it names), else the auto zero, else nothing.
 double VwrDriver::zeroAt(double nm) const {
     if (m_zeroMode == Zero::None) return 0;
-    if (m_zeroMode == Zero::Baseline) return std::isfinite(nm) ? baselineAt(nm) : NAN;
+    if (m_zeroMode == Zero::Baseline) {   // the grating up to one step (0.1 nm) past an end of the baseline: that end
+        if (!std::isfinite(nm) || m_baseline.x.size() < 2) return NAN;
+        const double lo = std::min(m_baseline.x.first(), m_baseline.x.last()), hi = std::max(m_baseline.x.first(), m_baseline.x.last());
+        return nm >= lo - 0.1 - 1e-9 && nm <= hi + 0.1 + 1e-9 ? baselineAt(std::clamp(nm, lo, hi)) : NAN;
+    }
     // an auto zero taken after the baseline scan is the newer blank at its wavelength (within 0.1 nm)
     if (m_zeroNewer && std::isfinite(m_zero) && std::isfinite(nm) && std::abs(nm - m_zeroNm) <= 0.1 + 1e-9) return m_zero;
     const double b = std::isfinite(nm) ? baselineAt(nm) : NAN;
     return std::isfinite(b) ? b : std::isfinite(m_zero) ? m_zero : 0;
+}
+
+void VwrDriver::clearZero() {
+    m_zero = m_zeroNm = NAN;
+    m_zeroNewer = false;
 }
 
 double VwrDriver::baselineAt(double nm) const {

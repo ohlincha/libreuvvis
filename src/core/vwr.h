@@ -222,6 +222,7 @@ public:
     void setRequireVendorFiles(bool on) { m_requireVendor = on; }   // tests: the simulator, but with the vendor files
     int channels() const { return m_channels; }
     double zero() const { return m_zero; }
+    void clearZero();   // the auto zero forgotten (another instrument than the one chosen reported its serial)
     // What corrects the live readings: Newest (the auto zero where it was taken when newer than the baseline scan, else
     // the baseline scan there, else the auto zero), Baseline (the baseline scan only: a reading against a named blank;
     // NaN where it has none), None (an uncorrected reading). Set by the session for one job.

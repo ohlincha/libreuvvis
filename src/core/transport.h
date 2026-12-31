@@ -74,6 +74,7 @@ private:
     std::vector<QByteArray> m_hidden;   // the last few hidden sends (their echo is not logged)
     QByteArray m_held;                  // received, not logged yet: may begin an echo
     QElapsedTimer m_heldSince;
+    void flushHeld();                   // logs m_held (its data hidden past a frame's head) and empties it
 };
 
 class SerialTransport : public Transport {

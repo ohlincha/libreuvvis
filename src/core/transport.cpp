@@ -36,7 +36,7 @@ bool Transport::send(const QByteArray& bytes) {
 bool Transport::sendHidden(const QByteArray& bytes, const QString& what) {
     if (refuseInListen(int(bytes.size()))) return false;
     const bool ok = writeRaw(bytes);
-    if (ok && !bytes.isEmpty()) {
+    if (!bytes.isEmpty()) {   // also when the write failed: part of it may have gone out and come back
         m_hidden.push_back(bytes);
         if (m_hidden.size() > 4) m_hidden.erase(m_hidden.begin());
     }
@@ -61,11 +61,14 @@ void Transport::logIn(const QByteArray& b) {
         return;
     }
     if (b.isEmpty()) {   // nothing more came: what was held is no echo
-        if (!m_held.isEmpty() && m_heldSince.isValid() && m_heldSince.elapsed() > 500) {
-            m_log->data("in", m_held);
-            m_held.clear();
-        }
+        if (!m_held.isEmpty() && m_heldSince.isValid() && m_heldSince.elapsed() > 500) flushHeld();
         return;
+    }
+    if (!m_held.isEmpty()) {   // what was held does not go on as an echo: it is no whole echo
+        const QByteArray next = m_held + b;
+        bool goesOn = false;
+        for (const QByteArray& h : m_hidden) goesOn = goesOn || next.startsWith(h) || h.startsWith(next);
+        if (!goesOn) flushHeld();
     }
     const QByteArray buf = m_held + b;
     m_held.clear();
@@ -95,6 +98,16 @@ void Transport::logIn(const QByteArray& b) {
     if (rest.size() > hold) m_log->data("in", rest.left(rest.size() - hold));
     m_held = rest.right(hold);
     if (hold) m_heldSince.start();
+}
+
+// Held bytes that turned out to be no whole echo (cut short, or stalled). They are the start of a hidden send: past
+// the 4 bytes of a frame's head (start, address, command, length) they carry its data, so only their number is logged.
+void Transport::flushHeld() {
+    if (m_held.size() > 4)
+        m_log->note(QStringLiteral("in: %1 bytes like the start of a hidden command (an incomplete echo), data hidden").arg(m_held.size()));
+    else if (!m_held.isEmpty())
+        m_log->data("in", m_held);
+    m_held.clear();
 }
 
 void Transport::note(const QString& text) {

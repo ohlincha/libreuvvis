@@ -2666,10 +2666,11 @@ void MainWindow::connectDialog() {
 void MainWindow::askVwrNumber() {
     const QJsonObject st = m_session.state(), id = st["identity"].toObject();
     const QString serial = id["serial"].toString();
-    if (st["simulated"].toBool() || id["simulated"].toBool() || serial.isEmpty() || id.contains("instrument_number")) return;
+    if (st["simulated"].toBool() || id["simulated"].toBool() || serial.isEmpty()) return;
     // the selected serial is confirmed only when the instrument reported the same; on a mismatch nothing is asked
     const QString match = id["serial_match"].toString();
     if (match == "mismatch") return message(st["identity_warning"].toString(), true);
+    if (id.contains("instrument_number")) return;
     bool ok = false;
     const QString linked = match == "match" ? QStringLiteral("Linked to %1.").arg(serial)
                                             : QStringLiteral("Linked with the entry for %1 (the instrument did not report its serial).").arg(serial);

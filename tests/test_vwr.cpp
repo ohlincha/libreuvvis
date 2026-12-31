@@ -47,13 +47,14 @@ struct Rig {
 struct LoopTransport : Transport {
     QByteArray buf;
     int piece = 7;
+    bool fail = false;   // the write reports a failure (the bytes went out all the same)
     bool open(QString*) override { return true; }
     void close() override {}
     bool isOpen() const override { return true; }
     QString describe() const override { return QStringLiteral("loopback"); }
     bool writeRaw(const QByteArray& b) override {
         buf += b;
-        return true;
+        return !fail;
     }
     QByteArray readRaw(int) override {
         const QByteArray b = buf.left(piece);
@@ -84,7 +85,8 @@ struct PtySim {
     PtySim() {
         // (not much faster than real time: a port carries 3840 bytes/s, more counts as an adapter sending garbage)
         p.start(CLI_PATH, {"simulate", "--instrument", "vwr", "--time-scale", "0.5"});
-        if (p.waitForReadyRead(5000)) port = QJsonDocument::fromJson(p.readLine()).object()["port"].toString();
+        while (!p.canReadLine() && p.waitForReadyRead(5000)) {}
+        if (p.canReadLine()) port = QJsonDocument::fromJson(p.readLine()).object()["port"].toString();
     }
     ~PtySim() {
         p.kill();
@@ -92,7 +94,8 @@ struct PtySim {
     }
     bool option(const QString& key, const QJsonValue& v) {
         p.write(QJsonDocument(QJsonObject{{"key", key}, {"value", v}}).toJson(QJsonDocument::Compact) + "\n");
-        if (!p.waitForReadyRead(5000)) return false;
+        while (!p.canReadLine() && p.waitForReadyRead(5000)) {}
+        if (!p.canReadLine()) return false;
         return QJsonDocument::fromJson(p.readLine()).object()["ok"].toBool();
     }
 };
@@ -291,6 +294,11 @@ private slots:
         QVERIFY2(s.isConnected() && s.state()["simulated"].toBool(), qPrintable(s.state()["last_error"].toString()));
         s.handle({{"cmd", "disconnect"}});
         for (int i = 0; i < 3000 && s.isBusy(); ++i) QTest::qWait(10);
+        // the serial given is compared as the driver compares it (letters and digits, any case)
+        a = s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", none}, {"vwr_number", 5}, {"vwr_serial", "xyz-0000003"},
+                      {"yes", true}});
+        QVERIFY2(!a["error"].toString().contains("not the serial number"), qPrintable(a["error"].toString()));
+        QVERIFY(s.waitIdle(30000));
         QVERIFY(s.handle({{"cmd", "vwr_number"}, {"number", 0}, {"serial", "XYZ0000003"}})["ok"].toBool());
         QCOMPARE(numberOf("XYZ0000003"), 0);
         setKeyFile(QString());
@@ -1338,6 +1346,7 @@ private slots:
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write("[Instrument]\r\nIndex=0\r\n[Instrument 1]\r\nSN1=XYZ0000001\r\nPASS1=FIRSTKEY01\r\nPASS2=FIRST002\r\nPASS3=FIRS03\r\n");
         f.close();
+        struct Cleanup { ~Cleanup() { setNumbersFile(QString()); } } cleanup;
         setNumbersFile(dir.path() + "/vwr-instruments.ini");
         const auto rig = [&f](Rig& r, const QString& reported) {
             r.d.setKeyFile(f.fileName());
@@ -1431,6 +1440,7 @@ private slots:
         for (const TrafficEntry& e : s.log()->tail(100000)) logged = logged || e.text.contains("reported serial SIM0000042");
         QVERIFY(logged);
         QVERIFY(s.handle({{"cmd", "disconnect"}})["ok"].toBool());
+        QVERIFY(s.waitIdle(30000));
         idn = s.state()["identity"].toObject();
         QVERIFY(!idn.contains("reported_serial") && !idn.contains("text_0a") && !idn.contains("prom"));
         QCOMPARE(idn["serial_match"].toString(), QStringLiteral("unknown"));
@@ -1479,8 +1489,9 @@ private slots:
             c.cancel = true;
         });
         t.restart();
-        QVERIFY(!c.connect());
-        stopper.join();
+        const bool linked = c.connect();
+        stopper.join();   // before any check can leave the test
+        QVERIFY(!linked);
         QCOMPARE(c.e, QStringLiteral("stopped"));
         QVERIFY(t.elapsed() < 2500);
     }
@@ -1540,6 +1551,9 @@ private slots:
         QVERIFY(sl.contains("(stopped)"));
         QVERIFY(sl.contains("listen: port closed"));
         QVERIFY(!s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"listen", "x"}})["ok"].toBool());
+        const QJsonObject half = s.handle({{"cmd", "connect"}, {"instrument", "vwr"}, {"port", "sim"}, {"listen", 0.5}});
+        QVERIFY(!half["ok"].toBool());   // not "until stopped"
+        QVERIFY2(half["error"].toString().contains("listen=SECONDS"), qPrintable(half["error"].toString()));
     }
 
     // The link data (from the key file) never reach a log, a note, printed output or a file: not as the texts, not as
@@ -1608,6 +1622,9 @@ private slots:
         const QString printed = vwr::logText(frames[0]);
         QCOMPARE(printed, QStringLiteral("09 (link), 31 data bytes, data hidden"));
         QCOMPARE(vwr::logText(Frame{kFromPc, 0x05, {}}), QStringLiteral("FE 01 05 00 04"));
+        // the instrument's answer to the link is shown; one byte from the PC is not
+        QCOMPARE(vwr::logText(Frame{kFromInstrument, 0x09, QByteArray(1, '\x01')}), QStringLiteral("FE 00 09 01 01 09"));
+        QCOMPARE(vwr::logText(Frame{kFromPc, 0x09, QByteArray(1, '\x01')}), QStringLiteral("09 (link), 1 data bytes, data hidden"));
 
         const QString texts[] = {logText(r.log), logText(w.log), readAll(dir.path() + "/ok/events.jsonl"),
                                  readAll(dir.path() + "/refused/events.jsonl"), readAll(dir.path() + "/saved.csv"),
@@ -1647,12 +1664,51 @@ private slots:
         QByteArray back;
         for (int i = 0; i < 20; ++i) back += lp.receive(0);
         QCOMPARE(back, wire + QByteArray::fromHex("fe00010001"));   // the driver gets every byte
+        QStringList pieces;   // every 4 bytes of the wire, also those shorter than a read
+        for (int i = 4; i + 4 <= wire.size(); ++i)
+            for (const QByteArray& h : {wire.mid(i, 4).toHex(), wire.mid(i, 4).toHex(' ')})
+                pieces << QString::fromLatin1(h) << QString::fromLatin1(h).toUpper();
+        const auto leakPiece = [&](const QString& text) {
+            for (const QString& m : pieces)
+                if (text.contains(m)) return m;
+            return leak(text);
+        };
         const QString echoed = logText(ll) + readAll(dir.path() + "/echo/events.jsonl");
-        QVERIFY2(leak(echoed).isEmpty(), qPrintable("leaked: " + leak(echoed)));
+        QVERIFY2(leakPiece(echoed).isEmpty(), qPrintable("leaked: " + leakPiece(echoed)));
         QVERIFY(echoed.contains("36 bytes came back as sent (an echo of a hidden command), data hidden"));
-        bool after = false;
-        for (const TrafficEntry& e : ll.tail(1000)) after = after || (e.kind == "in" && e.bytes == QByteArray::fromHex("fe00010001"));
-        QVERIFY2(after, qPrintable(echoed));
+        QList<QByteArray> ins;
+        for (const TrafficEntry& e : ll.tail(1000))
+            if (e.kind == "in") ins << e.bytes;
+        QCOMPARE(ins, QList<QByteArray>{QByteArray::fromHex("fe00010001")});   // nothing else as data
+        // an echo cut short and followed by something else, one that stalls, and one of a write that failed: the
+        // start of the frame only as a number of bytes
+        const auto incomplete = [&](bool failWrite, bool stall, const QString& file) {
+            LoopTransport lt;
+            TrafficLog tl;
+            if (!tl.setFile(dir.path() + file)) return QStringLiteral("no log file");
+            lt.setLog(&tl);
+            lt.fail = failWrite;
+            lt.sendHidden(wire, "command 09 (link), 31 data bytes");
+            lt.buf.truncate(20);
+            for (int i = 0; i < 5; ++i) lt.receive(0);
+            if (stall) {
+                QThread::msleep(550);
+                lt.receive(0);
+            } else {
+                lt.buf = QByteArray::fromHex("fe00010001");
+                for (int i = 0; i < 5; ++i) lt.receive(0);
+            }
+            const QString text = logText(tl) + readAll(dir.path() + file);
+            if (!leakPiece(text).isEmpty()) return "leaked: " + leakPiece(text);
+            if (!text.contains("in: 20 bytes like the start of a hidden command (an incomplete echo), data hidden"))
+                return "no note: " + text;
+            for (const TrafficEntry& e : tl.tail(1000))
+                if (e.kind == "in" && e.bytes != QByteArray::fromHex("fe00010001")) return "data logged: " + text;
+            return QString();
+        };
+        QCOMPARE(incomplete(false, false, "/cut/events.jsonl"), QString());
+        QCOMPARE(incomplete(false, true, "/stall/events.jsonl"), QString());
+        QCOMPARE(incomplete(true, true, "/failed/events.jsonl"), QString());
     }
 
     // A reading against a named blank uses that blank, not a newer auto zero; an uncorrected one uses neither.
@@ -1686,6 +1742,25 @@ private slots:
         QCOMPARE(run({{"cmd", "read_at"}, {"nm", 450}}), QString());   // no blank named: the newest (the auto zero)
         QVERIFY2(std::abs(a450()["A"].toDouble()) < 0.02, qPrintable(QJsonDocument(a450()).toJson()));
         QCOMPARE(run({{"cmd", "disconnect"}}), QString());
+    }
+
+    // A reading against a named baseline with the grating up to one step past its end: that end, not NaN.
+    void namedBaselineEnds() {
+        Rig r;
+        QVERIFY2(r.connect(), qPrintable(r.e));
+        Spectrum b;
+        b.x = {410.0, 405.0, 400.0};
+        b.y = {0.25, 0.25, 0.25};
+        r.d.setBaselineData(b);
+        r.d.setReadingZero(VwrDriver::Zero::Baseline);
+        const auto readAt = [&r](double nm) {
+            InstrumentStatus st;
+            if (!r.d.gotoWavelength(nm, &r.e) || !r.d.readValue(&st, &r.e)) return -1e9;
+            return st.reading;
+        };
+        QVERIFY2(std::isfinite(readAt(399.9)), qPrintable(r.e));
+        QVERIFY2(std::isfinite(readAt(410.1)), qPrintable(r.e));
+        QVERIFY(std::isnan(readAt(399.5)));   // farther out: not this baseline's
     }
 
     // The instrument's end frame and the end of the link in one batch: the link's end is reported, the points kept.
@@ -1816,13 +1891,21 @@ private slots:
         QCOMPARE(run({{"cmd", "baseline"}}), QString());
         const QString old = s.scanBlank().id;
         QVERIFY(!old.isEmpty());
+        QCOMPARE(run({{"cmd", "read_at"}, {"nm", 500}, {"blank", true}}), QString());   // a blank reading, too
         QCOMPARE(run({{"cmd", "disconnect"}}), QString());
+        const auto mismatchNotes = [&s] {
+            int n = 0;
+            for (const TrafficEntry& x : s.log()->tail(100000)) n += x.text.contains("serial mismatch: the blanks kept were dropped");
+            return n;
+        };
+        const int notesBefore = mismatchNotes();
         // the same port and entry, another instrument behind it
         QVERIFY(sim.option("text_0a", "XYZ0000009"));
         QCOMPARE(run(conn), QString());
         QCOMPARE(identity()["serial_match"].toString(), QStringLiteral("mismatch"));
         QVERIFY(!s.scanBlank().valid);
         QVERIFY(s.background().isEmpty());
+        QCOMPARE(mismatchNotes(), notesBefore + 1);   // told, although the other connection's blanks were dropped first
         QVERIFY(s.handle({{"cmd", "read_at"}, {"nm", 500}, {"blank_id", old}})["error"].toString().contains("not kept"));
         QCOMPARE(run({{"cmd", "read_at"}, {"nm", 500}}), QString());
         QVERIFY(!s.state()["readings"].toArray()[0].toObject().contains("blank_id"));
@@ -1839,6 +1922,12 @@ private slots:
         QCOMPARE(identity()["serial_match"].toString(), QStringLiteral("unknown"));
         QCOMPARE(run({{"cmd", "baseline"}}), QString());
         QVERIFY(s.scanBlank().valid);
+        QCOMPARE(run({{"cmd", "goto"}, {"nm", 500}}), QString());
+        QCOMPARE(run({{"cmd", "autozero"}}), QString());
+        const auto zeroKept = [&s] { return s.state()["status"].toObject()["extra"].toObject().contains("zero"); };
+        s.setPollInterval(50);
+        for (int i = 0; i < 500 && !zeroKept(); ++i) QTest::qWait(10);
+        QVERIFY(zeroKept());
         QVERIFY(sim.option("send_0a", "XYZ0000009"));
         s.setPollInterval(50);
         for (int i = 0; i < 500 && identity()["serial_match"].toString() != "mismatch"; ++i) QTest::qWait(10);
@@ -1848,6 +1937,8 @@ private slots:
         bool noted = false;
         for (const TrafficEntry& x : s.log()->tail(100000)) noted = noted || x.text.contains("take a new blank");
         QVERIFY(noted);
+        for (int i = 0; i < 500 && zeroKept(); ++i) QTest::qWait(10);
+        QVERIFY(!zeroKept());   // nor the auto zero taken on it
         s.setPollInterval(0);
         QCOMPARE(run({{"cmd", "disconnect"}}), QString());
     }
