@@ -23,9 +23,14 @@ Newest first.
   shows only that the link was sent, when, its length and the answer.
 - VWR UV-3100PC: the serial number the instrument reports is shown beside the one selected, with the front number and
   PROM (hover over the connection state). If they differ, a warning says so; a serial reported late is picked up.
+  If they differ, the blanks kept are not used: take a new blank. A reply that is not a serial number (a model name)
+  is not compared.
+- VWR UV-3100PC: a reading against a named blank uses that blank, and an uncorrected reading uses neither the baseline
+  nor the auto zero.
 - VWR UV-3100PC: connecting waits up to 60 s for the link while the instrument is still starting up.
-- Listen only: `connect … listen=1` (or `listen=SECONDS`) opens the port and sends nothing; everything received is
-  logged with its time.
+- Listen only: `connect … listen=1` (or `listen=SECONDS`) opens the port for reading only and sends nothing;
+  everything received is logged with its time. A real port is opened only once the operator agrees, without flow
+  control, RTS and DTR left as they are. Ctrl+C in the command line ends it and prints the log.
 
 ## 0.8.13 (30 December 2026)
 
