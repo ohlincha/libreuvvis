@@ -793,6 +793,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         m_port = port;
         m_simulated = sim;
         m_dryRun = dryRun;
+        if (!sim && m_spectrum.meta.contains("SIMULATED")) m_spectrum = {};   // (never shown as the instrument's)
         AppLog::instance().setSimulated(sim);
         m_identity = {};
         m_instSettings = m_gbcSettings.value(connKey());   // the same connection again: the holder is still that one

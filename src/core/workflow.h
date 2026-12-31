@@ -177,7 +177,9 @@ public:
             m_samples.clear();
             m_samplesFile.clear();
             m_cal = Calibration{};
-            m_realWork = {};
+            m_realWork.samples.clear();   // (the queue's names stay)
+            m_realWork.samplesFile.clear();
+            m_realWork.cal = Calibration{};
             m_userFolder = folder;
         }
         m_store.setFolderName(name, folder);

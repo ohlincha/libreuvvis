@@ -1215,6 +1215,36 @@ private slots:
         QVERIFY(f.readAll().contains("# SIMULATED"));
         QCOMPARE(dataRows(rig.wf->samplesFile()), 1);
     }
+    // Concentrations from a simulated calibration opened with File > Open: the samples' file is marked SIMULATED
+    void aSimulatedCalibrationMarksTheSamples() {
+        Rig rig("uv2101pc");
+        const QString cal = rig.dir.filePath("sim_calibration.csv"), samples = rig.dir.filePath("real_samples.csv");
+        auto put = [](const QString& path, const QString& t) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(t.toUtf8());
+        };
+        put(samples, "# LibreUVVis single wavelength samples\n"
+                     "sample,A,SD,n,time,wavelength_nm,blank,read_s\n"
+                     "s1,0.40000,0.00100,10,2026-12-01T14:00:00,520,water,1\n");
+        const QString calText = "# LibreUVVis calibration 1\n%1"
+                                "# wavelength_nm: 520, path_cm: 1, unit: mM, through_zero: no, by: reading\n"
+                                "kind,name,conc_mM,A,used_in_fit\n"
+                                "standard,a,0.5,0.25,yes\nstandard,b,1.0,0.50,yes\nstandard,c,1.5,0.751,yes\n";
+        for (const bool sim : {false, true}) {
+            put(cal, calText.arg(sim ? "# SIMULATED: not a measurement\n" : ""));
+            QString e;
+            QVERIFY2(rig.wf->openSamples(samples, &e), qPrintable(e));
+            QVERIFY2(rig.wf->openCalibration(cal, &e), qPrintable(e));
+            QCOMPARE(rig.wf->calibration().simulated, sim);
+            QVERIFY(!rig.wf->samples()[0].simulated && std::isfinite(rig.wf->samples()[0].conc));
+            const QString out = rig.dir.filePath(sim ? "out_sim.csv" : "out_real.csv");
+            QVERIFY(rig.h({{"cmd", "samples_export"}, {"path", out}})["ok"].toBool());
+            QFile f(out);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll().contains("# SIMULATED"), sim);
+        }
+    }
     // Between the points of a series, or while a queue waits, no other connection is made (also from outside); a
     // disconnect and a reconnect to the same connection still are
     void noOtherConnectionUnderASeriesOrQueue() {

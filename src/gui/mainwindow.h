@@ -183,6 +183,7 @@ private:
     QAction* m_reconnect = nullptr;
     QString m_lastConnected;             // the menu entry last connected
     bool m_switching = false;            // the menu's choice is being carried out
+    bool m_leaveQueued = false;          // leaving a simulator that has gone, at the next turn of the event loop
     bool m_disconnectWhenIdle = false;   // Disconnect during a measurement
     QPushButton* m_connectBtn = nullptr;
     void fillInstSelect();

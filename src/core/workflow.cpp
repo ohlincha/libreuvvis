@@ -711,6 +711,7 @@ void Workflow::crossSimulation(bool sim) {
         m_cal = m_realWork.cal;
         m_queue = m_realWork.queue;
         m_realWork = {};
+        m_simBlankName.clear();
         m_session->log()->note("back from the simulator: its calibration, samples table and queue were dropped");
     }
     m_queueIndex = -1;
@@ -1948,7 +1949,8 @@ bool Workflow::writeSamplesCsv(const QString& path, QString* error) const {
         return false;
     }
     bool conc = false, sim = false;
-    for (const SampleRow& q : m_samples) conc = conc || std::isfinite(q.conc), sim = sim || q.simulated;
+    for (const SampleRow& q : m_samples)   // (a concentration from simulated standards, e.g. an opened calibration, too)
+        conc = conc || std::isfinite(q.conc), sim = sim || q.simulated || (std::isfinite(q.conc) && m_cal.simulated);
     QString t = "# LibreUVVis " LIBREUVVIS_VERSION " single wavelength samples\n";
     t += "# instrument: " + m_session->kind() + "\n# operator: " + m_settings.currentOperator() + "\n";
     if (sim) t += "# SIMULATED: not a measurement\n";   // (from the rows: also when written while not connected)
@@ -2260,7 +2262,9 @@ QJsonObject Workflow::cmdOperator(const QJsonObject& r) {
         m_samples.clear();
         m_samplesFile.clear();
         m_cal = Calibration{};
-        m_realWork = {};
+        m_realWork.samples.clear();   // (the queue's names stay, as they do outside the simulator)
+        m_realWork.samplesFile.clear();
+        m_realWork.cal = Calibration{};
     }
     m_settings.setCurrentOperator(name);
     emit changed();

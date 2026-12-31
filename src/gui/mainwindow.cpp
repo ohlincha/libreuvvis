@@ -2900,7 +2900,7 @@ void MainWindow::nameControls() {
 
 // Why the instrument menu (or the simulated instrument) cannot change now ("": it can). The simulator is named as such.
 QString MainWindow::changeRefusal() const {
-    const bool sim = m_instSelect->simulator() || m_session.isSimulated();
+    const bool sim = m_instSelect->simulator() || m_session.state()["simulated"].toBool();   // (also between a series' points)
     if (m_disconnectWhenIdle) return QStringLiteral("Disconnecting. Choose again when it has stopped.");
     if (m_wf->series().running || m_wf->series().waitingToStart)
         return sim ? QStringLiteral("A simulated time series is running. Stop it first.") : QStringLiteral("A time series is running. Stop it first.");
@@ -2916,7 +2916,7 @@ QString MainWindow::changeRefusal() const {
 
 // What quitting now would stop, as a question ("": nothing runs). The simulator's activities are named as simulated.
 QString MainWindow::quitQuestion() const {
-    const bool sim = m_instSelect->simulator() || m_session.isSimulated();
+    const bool sim = m_instSelect->simulator() || m_session.state()["simulated"].toBool();   // (also between a series' points)
     if (m_wf->series().running || m_wf->series().waitingToStart)
         return sim ? QStringLiteral("Quit? The simulated time series stops; the points so far are saved.")
                    : QStringLiteral("Quit? The time series stops; the points so far are saved.");
@@ -3266,9 +3266,18 @@ void MainWindow::refresh() {
         });
     }
     const bool connecting = !connected && busy && st["job"].toString() == "connect";
-    // the menu shows what is connected (also from the local API); a simulator that has gone is no instrument again
-    const QString shown = connected ? (simulated ? InstrumentMenu::simulatorKey() : kind)
-                          : m_instSelect->simulator() && !busy && !m_switching ? m_instSelect->before() : m_instSelect->key();
+    const bool idle = !busy && !m_disconnectWhenIdle && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning();
+    // a simulator that has gone (Disconnect, the local API) is left as by the menu: nothing of it stays. Not while a
+    // simulated series or queue goes on between its points (it connects again), nor while the menu is being carried out.
+    if (!connected && m_instSelect->simulator() && idle && !m_switching && !m_leaveQueued) {
+        m_leaveQueued = true;
+        QTimer::singleShot(0, this, [this] {
+            m_leaveQueued = false;
+            if (!m_session.isConnected() && !m_session.isActive() && changeRefusal().isEmpty()) leaveSimulator();
+        });
+    }
+    // the menu shows what is connected (also from the local API)
+    const QString shown = connected ? (simulated ? InstrumentMenu::simulatorKey() : kind) : m_instSelect->key();
     if (shown != m_instSelect->key()) m_instSelect->select(shown);
     m_simBox->setVisible(m_instSelect->simulator());
     if (m_simBox->isVisibleTo(this)) m_simKind->setCurrentIndex(std::max(0, m_simKind->findData(kind)));
@@ -3280,7 +3289,6 @@ void MainWindow::refresh() {
     m_simDoor->setChecked(m_doorOpen);
     m_simColdAct->setVisible(gbc && simulated);
     const bool files = m_instSelect->none(), instrument = !files && !m_instSelect->simulator();
-    const bool idle = !busy && !m_disconnectWhenIdle && !m_wf->series().running && !m_wf->series().waitingToStart && !m_wf->queueRunning();
     m_instSelect->setEnabled(idle);
     m_instSelect->setToolTip(m_instSelect->simulator() ? "Simulator: the instrument chosen at the left is simulated" : "The instrument to connect to");
     m_simKind->setEnabled(idle);

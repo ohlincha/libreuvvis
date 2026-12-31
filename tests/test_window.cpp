@@ -336,6 +336,7 @@ private slots:
         QVERIFY(outside([&]() -> QString {
             QJsonObject r;
             if (r = ask("window"); r["mode"] != "Sign in") return text(r);
+            if (r = ask("simulator", {"on"}); r["ok"].toBool()) return "simulator before the sign-in " + text(r);
             if (r = ask("top.connect"); r.contains("question") || r["ok"].toBool()) return "connect before the sign-in " + text(r);
             if (r = ask("signin.new-user"); !r.contains("question")) return text(r);
             if (r = ask("new-user.name", {"Test User"}); !r["ok"].toBool()) return text(r);
@@ -573,6 +574,50 @@ private slots:
         QVERIFY(!w->session()->isConnected() && !w->session()->isActive());
         QVERIFY(!w->workflow()->queueRunning());
         QVERIFY(menu(*w)->none() && menu(*w)->isEnabled());
+    }
+    // Disconnect (or the local API) ends the simulator as the menu does: nothing of it stays under the instrument's name
+    void aSimulatorThatHasGoneIsLeft() {
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        menu(*w)->choose("uv2101pc");
+        chooseSimulator(*w);
+        QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
+        w->session()->handle({{"cmd", "blank"}, {"name", "sim-only-blank"}});
+        w->session()->waitIdle(60000);
+        QTRY_VERIFY(w->workflow()->blank().valid && menu(*w)->isEnabled());
+        QVERIFY(w->session()->handle({{"cmd", "disconnect"}})["ok"].toBool());
+        QTRY_VERIFY(!menu(*w)->simulator());
+        QCOMPARE(menu(*w)->key(), QString("uv2101pc"));
+        const QJsonObject st = w->session()->state();
+        QVERIFY(!st["simulated"].toBool() && st["port"].toString().isEmpty() && st["identity"].toObject().isEmpty());
+        QVERIFY(!w->workflow()->blank().valid);
+        QVERIFY(!w->session()->handle({{"cmd", "reconnect"}})["ok"].toBool());   // not back to the simulator
+        QVERIFY(!w->windowTitle().contains("SIMULATOR"));
+        QVERIFY(connectButton(*w)->isVisible());
+    }
+    // A disconnect between the points of a simulated series leaves the simulator chosen (the series connects again);
+    // refusals and Quit still call it simulated. Once the series has stopped, the simulator is left.
+    void aSimulatedSeriesKeepsTheSimulatorBetweenPoints() {
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        chooseSimulator(*w);
+        QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
+        w->session()->handle({{"cmd", "blank"}, {"nm", 520}});
+        w->session()->waitIdle(60000);
+        const QJsonObject r = w->session()->handle({{"cmd", "series_start"}, {"every", "10 min"}, {"count", 5}, {"wavelengths", "520"},
+                                                    {"prompt", false}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QTRY_VERIFY_WITH_TIMEOUT(w->workflow()->series().points >= 1 && !w->session()->isActive(), 30000);
+        const QJsonObject d = w->session()->handle({{"cmd", "disconnect"}});
+        QVERIFY2(d["ok"].toBool(), qPrintable(d["error"].toString()));
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+        QVERIFY(menu(*w)->simulator() && w->workflow()->series().running);
+        QCOMPARE(w->changeRefusal(), QString("A simulated time series is running. Stop it first."));
+        QVERIFY(w->quitQuestion().contains("simulated"));
+        w->session()->handle({{"cmd", "series_stop"}});
+        QTRY_VERIFY(!menu(*w)->simulator());
+        QVERIFY(menu(*w)->none() && !w->session()->state()["simulated"].toBool());
     }
     void connectedFromElsewhere() {   // the local API: the menu follows
         std::unique_ptr<MainWindow> w(window());

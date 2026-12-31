@@ -333,7 +333,7 @@ QJsonObject WindowCommands::describe(QObject* o) const {
 }
 
 QString WindowCommands::refusal(QObject* o) const {
-    if (o == m_w->m_instSelect) if (const QString why = m_w->changeRefusal(); !why.isEmpty()) return why;   // (the reason, not "not available")
+    if (o == m_w->m_instSelect || o == m_w->m_simKind) if (const QString why = m_w->changeRefusal(); !why.isEmpty()) return why;   // (the reason, not "not available")
     if (auto* a = qobject_cast<QAction*>(o)) return a->isEnabled() && a->isVisible() ? QString() : u("Not available now.");
     auto* w = static_cast<QWidget*>(o);
     for (QWidget* p = w; p && !p->isWindow(); p = p->parentWidget()) {
@@ -733,7 +733,7 @@ void WindowCommands::run(const QJsonObject& q, const Reply& reply) {
             e["question"] = question(), e["choices"] = question()["choices"], e["next"] = "answer CHOICE";
             return finish(e);
         }
-        if (const QString why = m_w->changeRefusal(); !why.isEmpty()) return finish(no(why));
+        if (const QString why = refusal(menu); !why.isEmpty()) return finish(no(why));   // (hidden on the sign-in page)
         m_w->session()->log()->note(u("From outside: simulator ") + text);
         if (text == "on") {
             const int k = menu->findData(InstrumentMenu::simulatorKey());
