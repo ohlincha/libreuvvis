@@ -55,7 +55,10 @@ public:
     // "command 09"), its length, "data hidden" and the outcome; the entry's time is the time. For data made from the
     // user's key file.
     bool sendHidden(const QByteArray& bytes, const QString& what);
-    QByteArray receive(int timeoutMs);          // waits up to timeoutMs for some bytes; logged as "in"
+    // waits up to timeoutMs for some bytes; logged as "in". The bytes of a sendHidden() that come back (an echo: a
+    // loopback or an adapter that repeats what it sends) are not logged: one note instead. A piece at the end of a chunk
+    // that may begin such an echo is logged with the next chunk (or after 0.5 s without one).
+    QByteArray receive(int timeoutMs);
     void note(const QString& text);
 
 protected:
@@ -66,7 +69,11 @@ protected:
 
 private:
     bool refuseInListen(int bytes);
+    void logIn(const QByteArray& b);
     TrafficLog* m_log = nullptr;
+    std::vector<QByteArray> m_hidden;   // the last few hidden sends (their echo is not logged)
+    QByteArray m_held;                  // received, not logged yet: may begin an echo
+    QElapsedTimer m_heldSince;
 };
 
 class SerialTransport : public Transport {

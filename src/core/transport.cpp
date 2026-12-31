@@ -36,6 +36,10 @@ bool Transport::send(const QByteArray& bytes) {
 bool Transport::sendHidden(const QByteArray& bytes, const QString& what) {
     if (refuseInListen(int(bytes.size()))) return false;
     const bool ok = writeRaw(bytes);
+    if (ok && !bytes.isEmpty()) {
+        m_hidden.push_back(bytes);
+        if (m_hidden.size() > 4) m_hidden.erase(m_hidden.begin());
+    }
     if (m_log)
         m_log->note(QStringLiteral("out: %1, %2 bytes, data hidden: %3")
                         .arg(what)
@@ -47,8 +51,50 @@ bool Transport::sendHidden(const QByteArray& bytes, const QString& what) {
 
 QByteArray Transport::receive(int timeoutMs) {
     QByteArray b = readRaw(timeoutMs);
-    if (m_log && !b.isEmpty()) m_log->data("in", b);
+    if (m_log) logIn(b);
     return b;
+}
+
+void Transport::logIn(const QByteArray& b) {
+    if (m_hidden.empty()) {
+        if (!b.isEmpty()) m_log->data("in", b);
+        return;
+    }
+    if (b.isEmpty()) {   // nothing more came: what was held is no echo
+        if (!m_held.isEmpty() && m_heldSince.isValid() && m_heldSince.elapsed() > 500) {
+            m_log->data("in", m_held);
+            m_held.clear();
+        }
+        return;
+    }
+    const QByteArray buf = m_held + b;
+    m_held.clear();
+    qsizetype pos = 0;
+    for (;;) {   // whole echoes: one note each
+        qsizetype at = -1, len = 0;
+        for (const QByteArray& h : m_hidden) {
+            const qsizetype i = buf.indexOf(h, pos);
+            if (i >= 0 && (at < 0 || i < at)) {
+                at = i;
+                len = h.size();
+            }
+        }
+        if (at < 0) break;
+        if (at > pos) m_log->data("in", buf.mid(pos, at - pos));
+        m_log->note(QStringLiteral("in: %1 bytes came back as sent (an echo of a hidden command), data hidden").arg(len));
+        pos = at + len;
+    }
+    const QByteArray rest = buf.mid(pos);
+    qsizetype hold = 0;   // the end may begin an echo: kept for the next chunk
+    for (const QByteArray& h : m_hidden)
+        for (qsizetype k = std::min(rest.size(), h.size() - 1); k > hold; --k)
+            if (rest.endsWith(h.left(k))) {
+                hold = k;
+                break;
+            }
+    if (rest.size() > hold) m_log->data("in", rest.left(rest.size() - hold));
+    m_held = rest.right(hold);
+    if (hold) m_heldSince.start();
 }
 
 void Transport::note(const QString& text) {
@@ -88,8 +134,9 @@ bool SerialTransport::open(QString* error) {
                       : m_settings.parity == 'E' ? QSerialPort::EvenParity
                                                  : QSerialPort::NoParity);
     m_port->setStopBits(m_settings.stopBits == 2 ? QSerialPort::TwoStop : QSerialPort::OneStop);
-    m_port->setFlowControl(m_settings.xonxoff ? QSerialPort::SoftwareControl : QSerialPort::NoFlowControl);
-    if (!m_port->open(QIODevice::ReadWrite)) {
+    // listening: no flow control (XON/XOFF would send bytes of its own), opened for reading only
+    m_port->setFlowControl(m_settings.xonxoff && !m_listenOnly ? QSerialPort::SoftwareControl : QSerialPort::NoFlowControl);
+    if (!m_port->open(m_listenOnly ? QIODevice::ReadOnly : QIODevice::ReadWrite)) {
         if (error) {
             *error = QStringLiteral("can't open %1: %2").arg(m_portName, m_port->errorString());
             const QString hint = openHint(m_port->error(), m_portName);
@@ -98,11 +145,16 @@ bool SerialTransport::open(QString* error) {
         m_port.reset();
         return false;
     }
-    m_port->setRequestToSend(m_settings.rts);
-    m_port->setDataTerminalReady(m_settings.dtr);
-    if (!m_listenOnly) m_port->clear();   // listening: what waits in the input is wanted too
+    if (!m_listenOnly) {   // listening: RTS and DTR stay as the system has them (read back below), the input is kept
+        m_port->setRequestToSend(m_settings.rts);
+        m_port->setDataTerminalReady(m_settings.dtr);
+        m_port->clear();
+    }
     m_window.start();   // the buffer is empty now: rates count from here
-    note(QStringLiteral("opened %1 (%2)").arg(m_portName, m_settings.describe()));
+    note(m_listenOnly ? QStringLiteral("opened %1 for reading only (%2 %3%4%5, no flow control, RTS and DTR not set)")
+                            .arg(m_portName).arg(m_settings.baud).arg(m_settings.dataBits).arg(QChar(m_settings.parity))
+                            .arg(m_settings.stopBits)
+                      : QStringLiteral("opened %1 (%2)").arg(m_portName, m_settings.describe()));
     if (m_listenOnly) {   // what is in effect, as read back from the port
         QSerialPort& p = *m_port;
         note(QStringLiteral("line settings read back: %1 baud, %2 data bits, parity %3, stop bits %4, flow control %5, RTS %6, DTR %7")
