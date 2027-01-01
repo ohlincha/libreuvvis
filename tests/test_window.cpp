@@ -5,6 +5,7 @@
 #include "gui/onscreen.h"
 #include "gui/plotwidget.h"
 #include "gui/windowcommands.h"
+#include "core/workflow.h"
 #include "core/api.h"
 #include "core/trafficlog.h"
 
@@ -462,6 +463,41 @@ private slots:
             QVERIFY(connectButton(*w)->isVisible());
             QCOMPARE(connectButton(*w)->text(), QString("Connect"));
             QVERIFY(!w->session()->isConnected() && !w->session()->isActive());
+        }
+    }
+    // Instrument > Check instrument...: one entry; its dialog's controls are commands; a check runs from outside
+    void checkInstrument() {
+        std::unique_ptr<MainWindow> w(window());
+        w->session()->setSimTimeScale(0.02);
+        QAction* entry = nullptr;
+        for (QAction* a : w->findChildren<QAction*>())
+            if (a->text().remove('&') == "Check instrument…") {
+                QVERIFY2(!entry, "two entries");
+                entry = a;
+            }
+        QVERIFY(entry);
+        chooseSimulator(*w);
+        QTRY_VERIFY_WITH_TIMEOUT(w->session()->isConnected() && !w->session()->isActive(), 30000);
+        entry->trigger();
+        QPushButton* start = nullptr;
+        for (QPushButton* b : w->findChildren<QPushButton*>())
+            if (b->property("command").toString() == "check.noise-start") start = b;
+        QVERIFY(start && start->isVisible() && start->isEnabled());
+        const QStringList left = w->commands()->uncovered();
+        QVERIFY2(left.isEmpty(), qPrintable(left.join('\n')));
+        QVERIFY(outside([]() -> QString {
+            QJsonObject r;
+            if (r = ask("check.noise-minutes", {"1"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("check.noise-start"); !r["ok"].toBool()) return text(r);
+            ask("wait");
+            return {};
+        }));
+        QTRY_VERIFY_WITH_TIMEOUT(w->workflow()->check().phase == "done", 60000);
+        QCOMPARE(w->workflow()->check().params["minutes"].toDouble(), 1.0);
+        QVERIFY(!w->workflow()->check().result["verdict"].toString().isEmpty());
+        if (const QString png = qEnvironmentVariable("LIBREUVVIS_CHECK_PNG"); !png.isEmpty()) {   // to look at
+            QApplication::processEvents();
+            start->window()->grab().save(png);
         }
     }
     void theSimulatorMeasures() {

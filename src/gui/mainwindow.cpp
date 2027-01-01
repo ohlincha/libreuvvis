@@ -1,4 +1,5 @@
 #include "gui/mainwindow.h"
+#include "gui/checkdialog.h"
 #include "gui/windowcommands.h"
 #include "core/gbc920.h"
 #include "core/vwr.h"
@@ -2159,6 +2160,8 @@ void MainWindow::buildMenus() {
     connect(lamps, &QMenu::aboutToShow, this, [this, lamps] { fillLampMenu(lamps); });
     lamps->setProperty("filledWhenOpened", true);
     inst->addAction("Ad&vanced settings…", this, &MainWindow::instrumentSettings);
+    inst->addAction("&Check instrument…", this, &MainWindow::checkInstrument)
+        ->setToolTip("Noise and drift, wavelength, absorbance (Ph. Eur. 2.2.25)");
     inst->addAction("&Reset (clear a stuck scan)", this, [this] { run({{"cmd", "reset"}}); })
         ->setToolTip("Clear a scan left on the instrument.");
     inst->addSeparator();
@@ -2621,6 +2624,17 @@ void MainWindow::fillLampMenu(QMenu* menu) {
         if (now != "on") add(true);
         if (now != "off") add(false);
     }
+}
+
+void MainWindow::checkInstrument() {
+    if (!m_checkDialog) {
+        m_checkDialog = new CheckDialog(&m_session, m_wf.get(), [this](const QJsonObject& r) { return run(r); }, this);
+        m_checkDialog->setAttribute(Qt::WA_DeleteOnClose);
+    }
+    m_checkDialog->refresh();
+    m_checkDialog->show();
+    m_checkDialog->raise();
+    m_checkDialog->activateWindow();
 }
 
 void MainWindow::instrumentSettings() {

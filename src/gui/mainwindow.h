@@ -111,6 +111,7 @@ private:
     void buildMenus();
 
     QJsonObject run(QJsonObject request, bool showError = true);
+    void checkInstrument();   // Instrument ▸ Check instrument…
     void message(const QString& text, bool error = false);
     void refresh();          // header and controls from the session and workflow state
     void refreshToday();
@@ -167,6 +168,7 @@ private:
 
     uvvis::Session m_session;
     std::unique_ptr<uvvis::Workflow> m_wf;
+    QPointer<class CheckDialog> m_checkDialog;
     uvvis::ApiServer m_api;
     QString m_serverInfo;
     qint64 m_logSeq = 0;

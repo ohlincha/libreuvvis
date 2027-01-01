@@ -224,9 +224,9 @@ void Workflow::finishCheck(bool okRun, const QString& error) {
         const check::NoiseResult nr = check::evaluateNoise(t, a, lim);
         result = check::toJson(nr, lim);
         result["nm"] = m_check.params["nm"];
-        summary = QStringLiteral("noise %1 A RMS, %2 A peak-to-peak; drift %3 A/h")
+        summary = QStringLiteral("noise %1 A RMS, %2 A peak-to-peak; drift %3")
                       .arg(nr.rms, 0, 'f', 5).arg(nr.pp, 0, 'f', 5)
-                      .arg(std::isfinite(nr.driftPerH) ? QString::number(nr.driftPerH, 'f', 5) : QStringLiteral("not measured"));
+                      .arg(std::isfinite(nr.driftPerH) ? QString::number(nr.driftPerH, 'f', 5) + " A/h" : QStringLiteral("not measured"));
     } else if (m_check.name == "wavelength") {
         QVector<double> found, previous;
         const QJsonObject last = check::lastResult(m_store.root(), "wavelength", kind, serial, sim);
