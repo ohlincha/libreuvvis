@@ -114,6 +114,7 @@ Every command prints one JSON object per line with `"ok": true|false` (and `"err
 | `sim` | `key` (`sample`, `time_scale`, `kinetics` (τ, s), `concentration`, `unplugged` (a pulled cable), `adapter_unplugged` (the USB adapter pulled out), UV-2101PC: `power_on`, Lambda: `module` (read at the next connect)), `value` | simulator only |
 | `read_at` | `nm` (a number or a list), `blank`, `zero`, `for_s` | a job: go to each wavelength (not again if already there), read; result in `readings`. `blank=true`: keep the readings as the blank for A (Lambda: energy; UV-2101PC: `zero=true` auto zeroes first at one wavelength). `for_s`: repeated readings at one wavelength for that long |
 | `poll` | `interval_ms` | idle status polling (default 1500; 0 = off) |
+| `line_scan` | `from`, `to`, `step` (0.1) | a job: the deuterium lamp's light alone, both beams empty (only where `capabilities.lines`: GBC UV/VIS 920) |
 
 ## Design rules (GUI)
 
@@ -174,6 +175,11 @@ LibreUVVisCLI --remote workflow                        # all of it: blank (age, 
 | `method_save` | `name`, `note`, `shared` or `path`, `replace` | every setting as JSON |
 | `method_load` / `method_defaults` | `path` or `name` | settings missing from the file take their default; instrument settings go out when connected and idle |
 | `reconnect` | | connects as last time; a real port only if the operator approved it in this session |
+| `check` | | the instrument check: `available` (per check: "" or why not here), `phase` (measuring, waiting, done, failed), `result`, `last` (the last result of each check on this instrument), `noise_limits` |
+| `check_noise` | `nm` (500), `minutes` (10; 1–60) | the blank in the beam: noise (RMS, peak to peak, first minute) and drift (A/h); verdict, `meaning`, `advice` |
+| `check_wavelength` | | both beams empty: the deuterium lines at 486.00 and 656.10 nm; centres, errors against Ph. Eur. ±3 nm, shift since the last check |
+| `check_dichromate` | `mass_mg`, `volume_ml` (1000), `path_cm` (1) | 57.0–63.0 mg per 1000 mL; reads the acid (the blank) at 235, 257, 313, 350 nm, then waits (`phase` waiting, a prompt): the operator puts the solution in, then `continue`. Don't `continue` on your own |
+| `check_history` | `n` (10), `all` | the last results, newest first (files in `<data root>/instrument-checks`) |
 
 Don't `continue` a prompt on your own: it means "the operator has put the cuvette in". Ask them, or let them press
 Enter. In-process (`LibreUVVisCLI measure ...` without `--remote`) uses a fresh session, so use `batch` for a blank and

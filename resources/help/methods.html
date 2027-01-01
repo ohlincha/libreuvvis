@@ -80,6 +80,30 @@ times its variance). The thresholds are this program's choices.</p>
 spike, can give a wrong mark; look at the plot. λmax is a data point, so it is no finer than the data interval: scan
 with a small interval (and a slit no wider than the band needs) when the position matters.</p>
 
+<h3>Instrument check</h3>
+<p><b>Noise and drift.</b> The blank is read at one wavelength (500 nm unless chosen) and then read again and again for
+the time set (10 min unless chosen). Noise comes from the first minute: the readings minus their straight line, as RMS
+and peak to peak. Drift is the slope of a straight line through all readings, in A per hour (only from 2 min on). No
+driver knows its instrument's specification yet, so the limits are LibreUVVis's own, the same for every instrument:
+noise RMS pass up to 0.001 A, fail above 0.002 A; peak to peak pass up to 0.005 A, fail above 0.010 A; drift pass up
+to 0.002 A/h, fail above 0.005 A/h; between the two: borderline. What it means: the smallest difference that can be
+told from noise is 3 × RMS; noise grows about as 10<sup>A</sup> (less light), so above A = log<sub>10</sub>(0.01 /
+RMS) a reading scatters by more than 0.01 A; a new blank is due when the drift reaches 0.002 A.</p>
+<p><b>Wavelength.</b> The deuterium lamp alone, both beams empty, is read every 0.1 nm from 4 nm above to 4 nm below
+each of its lines D<sub>β</sub> 486.00 nm and D<sub>α</sub> 656.10 nm [11], slit 0.2 nm. The line's centre is the top
+of a parabola fitted by least squares to the points above 70 % of the line's height (3 to 9 points). Ph. Eur. allows
+±1 nm from 200 to 400 nm and ±3 nm from 400 to 800 nm [11]; pass within half of that, borderline up to it, fail
+beyond. The shift since the last check on the same instrument is shown too. Only where the deuterium lamp can light the
+monochromator at these wavelengths: the GBC UV/VIS 920; on the Lambda 750 it lights the sample only below 350 nm.</p>
+<p><b>Absorbance.</b> 57.0 to 63.0 mg potassium dichromate, dried to constant mass at 130 °C, in 0.005 M sulfuric acid
+made up to 1000 mL; the blank is the acid [11]. Expected A = A(1 %, 1 cm) × c (g per 100 mL) × path length (cm), with
+A(1 %, 1 cm) and its permitted range: 235 nm 124.5 (122.9 to 126.2), 257 nm 144.5 (142.8 to 146.2), 313 nm 48.6
+(47.0 to 50.3), 350 nm 107.3 (105.6 to 109.0) [11]. The measured A(1 %, 1 cm) = A / (c × path). Pass within three
+quarters of the permitted range on its side, borderline up to its limit, fail outside. The check covers A of about 0.3
+to 0.9 in the UV; it says nothing about higher absorbances or the visible.</p>
+<p>Each check is saved in <i>instrument-checks</i> in the data folder: a CSV of the readings, a .json with the result,
+and one line in history.jsonl. Simulated checks are marked SIMULATED and are never compared with real ones.</p>
+
 <h3>Time series</h3>
 <p>Each point is A at the chosen wavelengths (or a whole spectrum) and its time since the start. The rate shown is
 points per second over the last points. Missed points (the instrument was busy or the connection dropped) are counted,
@@ -113,5 +137,7 @@ settings in # lines at the top. All of them open again with File ▸ Open.</p>
 <a href="https://doi.org/10.1366/0003702884428734">doi:10.1366/0003702884428734</a></li>
 <li>F. E. Satterthwaite, An approximate distribution of estimates of variance components. <i>Biometrics Bull.</i> 2 (1946)
 110–114. doi:10.2307/3002019</li>
+<li>European Pharmacopoeia (Ph. Eur.), 2.2.25 Absorption spectrophotometry, ultraviolet and visible: control of
+wavelengths and of absorbance.</li>
 </ol>
 </body></html>

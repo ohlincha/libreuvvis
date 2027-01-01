@@ -2,6 +2,15 @@
 
 Newest first.
 
+## Unreleased
+
+- **Instrument ▸ Check instrument…**: noise and drift at one wavelength, wavelength accuracy with the deuterium lines at
+  486.00 and 656.10 nm (GBC UV/VIS 920), and absorbance with potassium dichromate at 235, 257, 313 and 350 nm
+  (Ph. Eur. 2.2.25). Each gives Pass, Borderline or Fail, what it means and what to do; results are kept in
+  `instrument-checks` in the data folder and listed as the last checks. The simulator can practise all three.
+- Command line: `check`, `check_noise`, `check_wavelength`, `check_dichromate`, `check_history`.
+- Not yet tried on a real instrument.
+
 ## 0.8.16 (1 January 2027)
 
 - The simulator, disconnected during a time series or queue, is now left as soon as that ends, on every system.

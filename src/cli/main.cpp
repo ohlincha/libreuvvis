@@ -143,7 +143,7 @@ static QJsonObject parseArgs(const QStringList& a, int from, QStringList* positi
 
 static const QSet<QString> kJobs = {"connect", "scan", "baseline", "autozero", "goto", "read_at", "reconnect", "instrument", "lamp",
                                     "answer_no", "measure", "blank", "read", "continue", "next", "queue_next", "skip_blank",
-                                    "calib_standard", "calib_unknown"};
+                                    "calib_standard", "calib_unknown", "line_scan", "check_noise", "check_wavelength", "check_dichromate"};
 
 // The measuring workflow (autosave, blanks, series, queue) on a session; --settings FILE and --data-root DIR
 // choose where its settings and data go (default: the program's settings, ~/LibreUVVis).

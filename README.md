@@ -56,6 +56,10 @@ The blank is used again until the settings change or it is an hour old. The next
 
 **Calibration** fits a Beer–Lambert line and gives each concentration with its standard error.
 
+**Instrument ▸ Check instrument…** checks noise and drift (every instrument), the wavelength with the deuterium lamp's
+lines (GBC UV/VIS 920) and the absorbance with potassium dichromate (Ph. Eur. 2.2.25), each with a verdict, what it means
+for measurements, and a history. Not yet tried on a real instrument.
+
 Details of each mode: [docs/measuring.md](docs/measuring.md).
 
 ## Files
@@ -73,7 +77,7 @@ Users, methods and logs: [docs/files-and-users.md](docs/files-and-users.md).
 | GBC UV/VIS 920 | Connect, readings, scans from 190 to 900 nm, stop, cell changer | A certified absorbance standard, a series of samples over the cells |
 | UV-3100PC | Connect, baseline, scans, single wavelengths (two instruments) | Time series, auto zero |
 
-Above about 850 nm the GBC UV/VIS 920 gives little light: use a wide slit. The Windows 7 version has not been tried on a real Windows 7 PC.
+The instrument check has been tried on the simulator only. Above about 850 nm the GBC UV/VIS 920 gives little light: use a wide slit. The Windows 7 version has not been tried on a real Windows 7 PC.
 
 ## Safety
 
