@@ -237,6 +237,8 @@ public:
     Spectrum baselineData() const override { return m_baseline; }
     void setBaselineData(const Spectrum& s) override { m_baseline = s; }
     bool gotoWavelength(double nm, QString* error) override;
+    bool lineScan(double fromNm, double toNm, double stepNm, Spectrum* out, const ProgressFn& progress,
+                  const std::atomic_bool& stop, QString* error) override;
     bool applySettings(const QJsonObject& values, QJsonObject* now, QString* error) override;
     bool lampMayBeOn() const override { return m_st.d2Lamp; }
     double a0() const { return m_a0; }        // NaN: not read on this connection

@@ -934,11 +934,14 @@ bool LambdaDriver::gotoWavelength(double nm, QString* error) {
 // ======================================================================= simulator
 
 double LambdaSimulator::energyAt(double nm, bool withSample) const {
-    // lamp and detector response: a broad hump, dying below about 260 nm (synthetic)
-    double e = 0.22 * std::exp(-std::pow((nm - 700) / 500, 2)) * (1 - std::exp(-(nm - 240) / 25));
-    if (nm < 240) e = 0;
+    // lamp and detector response: a broad hump, dying below about 230 nm (synthetic)
+    double e = 0.22 * std::exp(-std::pow((nm - 700) / 500, 2)) * (1 - std::exp(-(nm - 200) / 20));
+    if (nm < 200) e = 0;
     if (m_staged.value("REG:UVLA:STAT") == "off" && nm < 330) e *= 0.03;   // the tungsten lamp alone (synthetic)
-    if (withSample)
+    e *= std::pow(10.0, -drift());
+    if (withSample && dichromate())
+        e *= std::pow(10.0, -dichromateA(nm));
+    else if (withSample)
         e *= std::pow(10.0, -(sampleAmount() * 0.6 * std::exp(-0.5 * std::pow((nm - 520) / 30, 2)) +
                               reactantAmount() * 0.5 * std::exp(-0.5 * std::pow((nm - 420) / 35, 2)) +
                               0.25 * std::exp(-0.5 * std::pow((nm - 970) / 35, 2)) + 0.02));

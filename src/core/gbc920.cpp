@@ -586,6 +586,7 @@ Capabilities Gbc920Driver::capabilities() const {
     std::sort(c.steps.begin(), c.steps.end());
     for (int i = 1; i <= 20; ++i) c.slits.append(i / 10.0);
     c.ordinates = QStringList{kAbs, kPercentT};
+    c.lines = m_may.uv();   // the deuterium lamp's mirror can be put in at any wavelength (instrument test, step 9)
     c.defaultStep = 0.06;
     c.defaultSlit = 0.2;
     c.defaultSpeed = speeds()[0].name;
@@ -1320,6 +1321,57 @@ bool Gbc920Driver::gotoWavelength(double nm, QString* error) {
         || !setSource(nm, nm, error) || !moveTo(position(nm), filterFor(nm), false, error))
         return false;
     m_readDue = true;
+    return true;
+}
+
+static double meanReference(const QVector<Data>& d, int from, int n);
+
+// The wavelength check: the deuterium lamp lit and its mirror in (as the instrument test's step 9 did, 2026-12-23),
+// then point by point: move, read the reference beam (a short reading), as gotoWavelength and readValue do. The
+// tungsten lamp's mirror goes back and the deuterium lamp off at the end, also after a failure or Stop.
+bool Gbc920Driver::lineScan(double fromNm, double toNm, double stepNm, Spectrum* out, const ProgressFn& progress,
+                            const std::atomic_bool& stop, QString* error) {
+    if (!m_may.uv()) {
+        if (error) *error = QStringLiteral("the deuterium lamp can't be switched on this instrument");
+        return false;
+    }
+    if (!(fromNm > toNm) || !(stepNm >= 0.02) || toNm < m_may.minNm() || fromNm > m_may.maxNm()) {
+        if (error) *error = QStringLiteral("line scan: from > to, step 0.02 nm or more, within the range");
+        return false;
+    }
+    const int slit = m_st.slit;
+    if (!ready(error) || !sendGroup(Place::Prepare, {frame(0x0A, "\x01")}, error) || !waitSettled(-1, -1, -1, 10000, error)
+        || !setSlit(2, error))   // 0.2 nm: the lines are about 0.3 nm wide
+        return false;
+    // setSource decides by wavelength: one at the lamp change lights the lamp and puts its mirror in
+    bool ok = setSource(kLampChangeNm, kLampChangeNm, error);
+    Spectrum s;
+    s.ordinate = kRaw;
+    s.instrument = kind();
+    s.meta["slit_nm"] = 0.2;
+    s.meta["source"] = "deuterium";
+    const int total = int(std::floor((fromNm - toNm) / stepNm + 1e-6)) + 1;
+    for (int i = 0; ok && i < total; ++i) {
+        if (stop || cancelled()) {
+            if (error) *error = QStringLiteral("stopped");
+            ok = false;
+            break;
+        }
+        const double nm = fromNm - i * stepNm;
+        int pos = position(nm);
+        if (!m_may.has("a5") && u16(pos).contains(char(0xA5))) ++pos;
+        ok = moveTo(pos, filterFor(nm), false, error) && collect(Place::Read, frame(0x08, u16(16)), 16, "reading", error);
+        if (!ok) break;
+        s.x << wavelength(pos);
+        s.y << meanReference(m_data, 0, m_data.size());
+        if (progress) progress(i + 1, total, s);
+    }
+    QString back;
+    const bool restored = restoreSource(ok ? error : &back);
+    if (slit > 0 && slit != m_st.slit) setSlit(slit, ok && restored ? error : &back);
+    if (!ok || !restored) return false;
+    s.time = QDateTime::currentDateTime();
+    *out = s;
     return true;
 }
 

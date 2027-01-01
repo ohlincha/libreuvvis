@@ -139,6 +139,13 @@ protected:
     // How much of the sample is "there": 1, or with the kinetics option (time constant τ, simulated s) rising as
     // 1 - exp(-t/τ) from when it was set. Simulator only, for demos of time series.
     double sampleAmount() const;
+    // A slow drift of the absorbance scale (A), as a warm instrument shows: 0.0006 A per simulated hour
+    double drift() const { return 0.0006 * now() / 3600; }
+    // Option "dichromate" (mg/L, 0: off): the sample is potassium dichromate in 0.005 M sulfuric acid (synthetic curve
+    // through the Ph. Eur. 2.2.25 values, 0.3 % high), for practising the photometric check. 0 while no sample is in.
+    double dichromateA(double nm) const;
+    bool dichromate() const { return m_dichromateMgL > 0; }
+    double m_dichromateMgL = 0;
     double reactantAmount() const;   // with kinetics: what is left of the starting compound (band at 420 nm)
     double m_kineticsTau = 0, m_kineticsT0 = 0;
     double m_concentration = 1.0;   // option "concentration": scales the sample (calibrations)

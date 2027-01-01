@@ -68,6 +68,8 @@ struct Capabilities {
     QJsonArray settings;
     // Lamps the program can switch: [{"key", "label"}] (empty: none known)
     QJsonArray lamps;
+    // The deuterium lamp's lines at 486 and 656 nm can be scanned single-beam (lineScan): the wavelength check
+    bool lines = false;
     QJsonObject toJson() const;
 };
 
@@ -142,6 +144,10 @@ public:
     virtual bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error);
     virtual void disconnect() {}
     virtual bool gotoCell(int cell, QString* error);     // Capabilities::cells
+    // Capabilities::lines: the light of the deuterium lamp alone (both beams empty), from fromNm down to toNm in steps of
+    // stepNm with the narrowest slit that gives a clear line; out: the signal (raw). Lamp and source as before afterwards.
+    virtual bool lineScan(double fromNm, double toNm, double stepNm, Spectrum* out, const ProgressFn& progress,
+                          const std::atomic_bool& stop, QString* error);
     virtual bool lampMayBeOn() const { return false; }   // a lamp that disconnect() would have switched off
     // Handle anything the instrument sent on its own while idle (UV-2101PC frames need an ACK).
     virtual void pump() {}

@@ -85,6 +85,7 @@ QJsonObject Capabilities::toJson() const {
     o["auto_zero_kind"] = autoZeroKind;
     o["goto"] = gotoWavelength;
     o["stop_scan"] = stopScan;
+    o["lines"] = lines;
     o["scan_ordinate"] = scanOrdinate;
     o["notes"] = QJsonArray::fromStringList(notes);
     QJsonArray st, sl;
@@ -117,6 +118,11 @@ bool Driver::baseline(const ScanParams&, const ProgressFn&, const std::atomic_bo
 
 bool Driver::gotoCell(int, QString* error) {
     if (error) *error = QStringLiteral("%1: no cell changer").arg(displayName());
+    return false;
+}
+
+bool Driver::lineScan(double, double, double, Spectrum*, const ProgressFn&, const std::atomic_bool&, QString* error) {
+    if (error) *error = QStringLiteral("%1: the deuterium lines can't be scanned").arg(displayName());
     return false;
 }
 

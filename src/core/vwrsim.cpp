@@ -22,6 +22,7 @@ static double band(double nm, double centre, double width) { return std::exp(-st
 double VwrSimulator::emptyAt(double nm) const { return 0.03 + 0.02 * (nm - 600) / 500 + 0.04 * band(nm, 200, 15); }
 
 double VwrSimulator::absorbanceAt(double nm) const {
+    if (dichromate()) return emptyAt(nm) + dichromateA(nm);
     return emptyAt(nm) + sampleAmount() * (0.05 + 0.8 * band(nm, 450, 30)) + reactantAmount() * 0.6 * band(nm, 420, 18);
 }
 
@@ -33,7 +34,7 @@ static QByteArray f32(float f) {
 
 QByteArray VwrSimulator::reading(double nm10, bool scanPoint) {
     std::normal_distribution<double> noise(0, 0.0008);
-    const double a = absorbanceAt(nm10 / 10.0) + noise(m_rng);
+    const double a = absorbanceAt(nm10 / 10.0) + drift() + noise(m_rng);
     const double T = std::pow(10.0, -a);
     if (m_channels == 2) {   // S float, R float, g1, g2: live T = S g2 / (R g1), scan T = S / R
         const double g1 = 2, g2 = 4, R = 40000;

@@ -107,6 +107,7 @@ public:
     ScanParams params() const;
     QString kind() const;
     bool isSimulated() const;       // a simulator or a dry run answers
+    QJsonObject identity() const { QMutexLocker l(&m_mutex); return m_identity; }   // what the instrument said about itself
     // Leaving the simulator (not connected, idle): what the last, simulated, connection left is forgotten: its port,
     // identity, background and blanks, readings and spectrum, and the reconnect target. true if there was any.
     bool leaveSimulator();

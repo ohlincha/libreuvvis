@@ -6,6 +6,7 @@
 #include <QSerialPortInfo>
 #include <QThread>
 #include <algorithm>
+#include <iterator>
 #include <cmath>
 
 namespace uvvis {
@@ -330,12 +331,30 @@ bool Simulator::setOption(const QString& key, const QJsonValue& value, QString* 
         }
         return true;
     }
+    if (key == "dichromate") {
+        m_dichromateMgL = std::max(0.0, value.toDouble(0));
+        return true;
+    }
     if (key == "concentration") {   // the sample's strength (1 = the usual sample), for calibrations
         m_concentration = value.toDouble(1.0);
         return true;
     }
-    if (error) *error = QStringLiteral("unknown simulator option %1 (options: sample, time_scale, kinetics, concentration)").arg(key);
+    if (error) *error = QStringLiteral("unknown simulator option %1 (options: sample, time_scale, kinetics, concentration, dichromate)").arg(key);
     return false;
+}
+
+double Simulator::dichromateA(double nm) const {
+    if (!m_sample || m_dichromateMgL <= 0) return 0;
+    // A(1 %, 1 cm): the Ph. Eur. values at 235, 257, 313 and 350 nm, a synthetic shape between them
+    static const double t[][2] = {{190, 60}, {220, 90}, {235, 124.5}, {257, 144.5}, {280, 85}, {313, 48.6},
+                                  {350, 107.3}, {380, 75}, {430, 16}, {480, 2}, {520, 0}, {3300, 0}};
+    double spec = 0;
+    for (size_t i = 0; i + 1 < std::size(t); ++i)
+        if (nm >= t[i][0] && nm <= t[i + 1][0]) {
+            spec = t[i][1] + (t[i + 1][1] - t[i][1]) * (nm - t[i][0]) / (t[i + 1][0] - t[i][0]);
+            break;
+        }
+    return 1.003 * spec * m_dichromateMgL / 10000.0;
 }
 
 double Simulator::sampleAmount() const {
@@ -353,6 +372,7 @@ QJsonValue Simulator::option(const QString& key) const {
     if (key == "sample") return m_sample;
     if (key == "kinetics") return m_kineticsTau;
     if (key == "concentration") return m_concentration;
+    if (key == "dichromate") return m_dichromateMgL;
     if (key == "time_scale") return m_scale;
     return {};
 }

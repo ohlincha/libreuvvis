@@ -276,6 +276,7 @@ QJsonObject Session::commandHelp() {
         {"lamp", "name=<key from state.capabilities.lamps> on=true|false  (a job; switching off: only when asked)"},
         {"instrument", "[key=value ...]  instrument settings (state.capabilities.settings lists them); without "
                        "values: the list and what was last sent. With values: a job that sends them"},
+        {"line_scan", "from=490 to=482 [step=0.1]: the deuterium lamp's light alone, both beams empty (capabilities.lines; a job)"},
         {"read_at", "nm=<wavelength>|[...]: go to each wavelength and read the live value (a job; see readings)"},
         {"reconnect", "connect again as last time (a real port only if the operator approved it in this session)"},
         {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: ESC ENQ); when idle and "
@@ -288,7 +289,7 @@ QJsonObject Session::commandHelp() {
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
         {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},
         {"plan", "action=connect|scan [instrument=...]: what would be sent"},
-        {"sim", "key=sample|time_scale|unplugged|adapter_unplugged|module value=...: simulator controls (simulated connections only; "
+        {"sim", "key=sample|time_scale|dichromate|unplugged|adapter_unplugged|module value=...: simulator controls (simulated connections only; "
                 "module=2d|sphere is read at the next connect)"},
         {"poll", "interval_ms=<ms>: idle status polling (0 = off)"},
     };
@@ -339,7 +340,7 @@ QJsonObject Session::handleCommand(const QJsonObject& r) {
     if (cmd == "select") return cmdSelect(r);
     if (cmd == "disconnect") return cmdDisconnect();
     if (cmd == "set" || cmd == "params") return cmdSet(r);
-    if (cmd == "scan" || cmd == "baseline" || cmd == "autozero" || cmd == "goto" || cmd == "read_at")
+    if (cmd == "scan" || cmd == "baseline" || cmd == "autozero" || cmd == "goto" || cmd == "read_at" || cmd == "line_scan")
         return cmdJob(cmd, r);
     if (cmd == "reconnect") return cmdReconnect(r);
     if (cmd == "reset") {   // the operator's Reset: clear a scan left on the instrument (Lambda: SYST:STOP)
@@ -1182,6 +1183,23 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         startJob(job, [this, nm](QString* e) { return m_driver->gotoWavelength(nm, e); });
         return ok({{"job", job}, {"started", true}});
     }
+    if (job == "line_scan") {   // the deuterium lamp's light alone, for the wavelength check
+        if (!caps.lines) return err("the deuterium lines can't be scanned on this instrument");
+        const double from = r["from"].toDouble(NAN), to = r["to"].toDouble(NAN), step = r["step"].toDouble(0.1);
+        if (!(from > to) || to < caps.minNm || from > caps.maxNm || !(step >= 0.02 && step <= 1))
+            return err("from > to (nm, within the range), step 0.02 to 1 nm");
+        auto progress = [this](int done, int total, const Spectrum& part) { setProgress(done, total, part); };
+        startJob(job, [this, from, to, step, progress](QString* e) {
+            Spectrum s;
+            if (!m_driver->lineScan(from, to, step, &s, progress, m_stop, e)) return false;
+            s.title = QStringLiteral("deuterium lamp %1 to %2 nm").arg(from).arg(to);
+            QMutexLocker l(&m_mutex);
+            markSimulated(&s);
+            m_spectrum = s;
+            return true;
+        });
+        return ok({{"job", job}, {"started", true}});
+    }
     if (job == "read_at") {
         QVector<double> nms;
         if (r["nm"].isArray())
@@ -1256,7 +1274,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                 step(QStringLiteral("reading at %1 nm").arg(nm, 0, 'g', 6));
                 int count = 0;
                 double sum = 0;
-                const double scale = m_simulated ? m_simScale : 1.0;
+                const double scale = m_simulated ? m_activeSimScale.load() : 1.0;
                 QElapsedTimer clock;
                 clock.start();
                 bool first = true;

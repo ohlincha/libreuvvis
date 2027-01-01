@@ -256,6 +256,19 @@ public:
     const QVector<QueueItem>& queue() const { return m_queue; }
     bool queueRunning() const { return m_queueRunning; }
 
+    // The instrument check (workflowcheck.cpp): noise and drift, wavelength (deuterium lines), dichromate
+    struct Check {
+        QString name;          // noise, wavelength, dichromate ("": none yet)
+        QString phase;         // measuring, waiting (dichromate: the solution goes in), done, failed
+        QString error;
+        QJsonObject params;
+        QJsonObject result;    // the history entry of the last finished check
+        QJsonArray data;       // readings, or the line scans' points
+        double prevScale = NAN;   // the simulator's time scale before the check
+    };
+    const Check& check() const { return m_check; }
+    QJsonObject checkJson() const;          // state.workflow.check: what is available here, the running check, last results
+
     struct Prompt { QString kind, text, sample; };
     Prompt prompt() const { return m_prompt; }
     bool hasPrompt() const { return !m_prompt.kind.isEmpty(); }
@@ -325,6 +338,15 @@ private:
                           ContinueFn then, const QString& thenText, bool skippable = false,
                           const QVector<double>& readNms = {});
     void clearPrompt();
+
+    // instrument check
+    QJsonObject cmdCheck(const QString& cmd, const QJsonObject& r);
+    QJsonObject checkAvailability() const;
+    QList<Step> checkSimSteps(bool sampleIn, double dichromateMgL, bool fast) const;
+    bool startCheck(const QString& name, const QJsonObject& params, QList<Step> steps, QString* error);
+    void finishCheck(bool ok, const QString& error);
+    QJsonObject dichromateSample();
+    Check m_check;
 
     // calibration
     QJsonObject cmdCalib(const QString& cmd, const QJsonObject& r);

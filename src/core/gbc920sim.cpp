@@ -15,6 +15,7 @@ static double band(double nm, double centre, double sigma) {
 }
 
 double Gbc920Simulator::absorbanceAt(double nm) const {
+    if (dichromate()) return dichromateA(nm);
     return sampleAmount() * (0.80 * band(nm, 520, 22) + 0.35 * band(nm, 640, 30) + 0.02)
            + reactantAmount() * 0.6 * band(nm, 420, 18);
 }
@@ -177,7 +178,7 @@ QByteArray Gbc920Simulator::dataFrame(double nm) {
             const bool lit = m_d2 || (m_d2Pending && !m_lampFails);
             r = !lit ? 0 : countsAt(nm, true) + 28000 * band(nm, 485.74, 0.15) + 35000 * band(nm, 655.68, 0.13);   // as read there
         }
-        s = r * std::pow(10.0, -(offsetAt(nm, m_mirror) + absorbanceAt(nm)));
+        s = r * std::pow(10.0, -(offsetAt(nm, m_mirror) + absorbanceAt(nm) + drift()));
         // the holder: windows 90 steps wide at half height, their middles 15 steps beyond the cells' places, walls between
         const int cell = int(std::lround((m_changer - 15) / m_spacing));
         s *= cell + 1 == m_blockedCell ? 0 : std::clamp((60 - std::abs(m_changer - 15 - cell * m_spacing)) / 30, 0.0, 1.0);

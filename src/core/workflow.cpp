@@ -490,6 +490,12 @@ QJsonObject Workflow::help() const {
         {"calib_remove", "kind=standard|unknown index=: remove a point"},
         {"calib_new", "start a new calibration (the old one stays saved)"},
         {"calib_status", "the standards, the fit (slope, intercept, R², epsilon) and the unknowns"},
+        {"check", "the instrument check: which checks this instrument has (available, note), the running one, the last results"},
+        {"check_noise", "[nm=500] [minutes=10]: noise and drift with the blank in the beam (a procedure; the check's result in check)"},
+        {"check_wavelength", "the deuterium lines at 486.00 and 656.10 nm, both beams empty (where check.available.wavelength is \"\")"},
+        {"check_dichromate", "mass_mg=<57.0-63.0 per L> [volume_ml=1000] [path_cm=1]: reads the blank (0.005 M sulfuric acid) at 235, 257, 313 and 350 nm, "
+                             "then waits: put the dichromate solution in and continue"},
+        {"check_history", "[n=10] [all=true]: the last results (this instrument, or all)"},
     };
 }
 
@@ -555,6 +561,7 @@ QJsonObject Workflow::state() const {
     o["samples"] = samplesJson();
     o["calibration"] = calibJson();
     o["queue"] = queueJson();
+    o["check"] = checkJson();
     QJsonObject nick;
     for (const QString& k : driverKinds()) nick[k] = m_settings.nickname(k);
     o["nicknames"] = nick;
@@ -589,6 +596,7 @@ bool Workflow::handle(const QJsonObject& r, QJsonObject* out) {
         if (r.contains("name")) setSampleName(r["name"].toString());
         *out = ok({{"sample_name", m_sampleName}, {"next_name", state()["next_name"]}});
     } else if (cmd.startsWith("calib")) *out = cmdCalib(cmd, r);
+    else if (cmd == "check" || cmd.startsWith("check_")) *out = cmdCheck(cmd, r);
     else if (cmd == "series_start") *out = cmdSeriesStart(r);
     else if (cmd == "sample_read") *out = cmdSampleRead(r);
     else if (cmd == "samples" || cmd.startsWith("samples_")) *out = cmdSamples(cmd, r);
@@ -1143,6 +1151,10 @@ QJsonObject Workflow::cmdCancel(bool all) {
             if (q.status != "done" && q.status != "skipped" && !q.status.startsWith("failed")) q.status = "waiting";
     }
     if (m_series.waitingToStart) m_series.waitingToStart = false;
+    if (had && m_check.phase == "waiting") {   // the dichromate check: the solution never went in
+        m_check.phase = "failed";
+        m_check.error = "cancelled";
+    }
     if (had && m_series.running) finishSeries("stopped: " + m_series.lastError);   // suspended, and no new blank
     emit changed();
     return ok({{"cancelled", had}});

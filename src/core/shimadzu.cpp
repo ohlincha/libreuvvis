@@ -700,6 +700,7 @@ ShimadzuSimulator::ShimadzuSimulator() = default;
 
 double ShimadzuSimulator::absorbanceAt(double nm) const {
     double a = m_baseline ? 0.0 : 0.003 + 0.000025 * (800 - nm) / 10;   // a small slope before the baseline
+    if (m_sample && dichromate()) return a + dichromateA(nm);
     if (m_sample) a += sampleAmount() * 0.85 * std::exp(-0.5 * std::pow((nm - 520) / 35, 2)) +
                        reactantAmount() * 0.7 * std::exp(-0.5 * std::pow((nm - 420) / 40, 2)) + 0.12 * std::exp(-(nm - 190) / 60);
     return a;
@@ -783,7 +784,7 @@ void ShimadzuSimulator::handle(const QByteArray& p) {
         m_script.push_back({QByteArray(1, EOT), delay});
         if (!m_waitAck) sendNext();
     };
-    auto value = [&](double nm) { return signed24Hex(qint32(std::lround((absorbanceAt(nm) + noise(m_rng)) * 65536))); };
+    auto value = [&](double nm) { return signed24Hex(qint32(std::lround((absorbanceAt(nm) + drift() + noise(m_rng)) * 65536))); };
     if (!m_initialised) {   // seen before Photometer On: C, A (echo), B, I; Y hangs the instrument
         if (p == "C") return reply({"C1"}, 0.01);
         if (p.startsWith('A')) return reply({p}, 0.02);
