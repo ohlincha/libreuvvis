@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.8.16 (1 January 2027)
 
 - The simulator, disconnected during a time series or queue, is now left as soon as that ends, on every system.
 
