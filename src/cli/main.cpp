@@ -145,6 +145,15 @@ static const QSet<QString> kJobs = {"connect", "scan", "baseline", "autozero", "
                                     "answer_no", "measure", "blank", "read", "continue", "next", "queue_next", "skip_blank",
                                     "calib_standard", "calib_unknown", "line_scan", "check_noise", "check_wavelength", "check_dichromate"};
 
+// How long to wait for a job when no timeout was given: a noise check lasts as long as asked (minutes, 10 by default)
+// plus the blank, the moves and the end; everything else: dflt (s). An explicit timeout is kept.
+static QJsonObject withTimeout(QJsonObject req, double dflt) {
+    if (req.contains("timeout")) return req;
+    if (req["cmd"].toString() == "check_noise") req["timeout"] = req["minutes"].toDouble(10) * 60 + 900;
+    else if (dflt > 0) req["timeout"] = dflt;
+    return req;
+}
+
 // The measuring workflow (autosave, blanks, series, queue) on a session; --settings FILE and --data-root DIR
 // choose where its settings and data go (default: the program's settings, ~/LibreUVVis).
 static std::unique_ptr<Workflow> attachWorkflow(Session* s, const QJsonObject& args) {
@@ -192,7 +201,7 @@ static int runLocal(const QString& cmd, QJsonObject args) {
             std::signal(SIGTERM, oldTerm);
         }
         if (r.value("ok").toBool() && r.value("started").toBool()) {
-            const QJsonObject w = s.handle({{"cmd", "wait"}, {"timeout", args["timeout"].toDouble(3600)}});
+            const QJsonObject w = s.handle({{"cmd", "wait"}, {"timeout", withTimeout(req, args["timeout"].toDouble(3600))["timeout"].toDouble(3600)}});
             r["ok"] = w["ok"];
             if (w.contains("error")) r["error"] = w["error"];
             r["finished"] = w["idle"];
@@ -250,6 +259,7 @@ static int runRemote(const QString& server, const QString& cmd, QJsonObject args
     ApiClient c(server);
     args["cmd"] = cmd;
     if (kJobs.contains(cmd) && !args.contains("wait")) args["wait"] = true;
+    if (args["wait"].toBool()) args = withTimeout(args, 0);
     QJsonObject r;
     QString e;
     if (!c.request(args, &r, &e)) return fail(e);
@@ -281,12 +291,13 @@ static int runBatch(const QString& file, const QString& server, bool remote, con
         QJsonObject r;
         if (remote) {
             if (kJobs.contains(req["cmd"].toString()) && !req.contains("wait")) req["wait"] = true;
+            if (req["wait"].toBool()) req = withTimeout(req, 0);
             QString e;
             if (!ApiClient(server).request(req, &r, &e)) r = {{"ok", false}, {"error", e}};
         } else {
             r = s->handle(req);
             if (r.value("ok").toBool() && r.value("started").toBool()) {
-                const QJsonObject w = s->handle({{"cmd", "wait"}, {"timeout", 3600}});
+                const QJsonObject w = s->handle({{"cmd", "wait"}, {"timeout", withTimeout(req, 3600)["timeout"].toDouble(3600)}});
                 r["ok"] = w["ok"];
                 if (w.contains("error")) r["error"] = w["error"];
             }

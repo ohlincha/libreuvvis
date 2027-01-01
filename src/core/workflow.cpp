@@ -585,6 +585,7 @@ bool Workflow::handle(const QJsonObject& r, QJsonObject* out) {
             return true;
         }
     }
+    if (cmd == "stop" && m_check.phase == "measuring") m_check.stopped = true;   // (the session stops the job)
     if (cmd == "workflow") *out = ok({{"workflow", state()}});
     else if (cmd == "measure") *out = cmdMeasure(r);
     else if (cmd == "blank") *out = cmdBlank(r);
@@ -744,6 +745,7 @@ void Workflow::onJobFinished(const QString& job, bool r, const QString& e) {
     // A blank belongs to one connection: never reuse a simulated blank on the instrument (Frankie, 2026-12-02), nor
     // one from another port, nor one from before a Photometer On (the instrument starts afresh).
     if (job == "connect" && r) crossSimulation(m_session->isSimulated());
+    if (job == "connect" && r) checkConnectionChanged();
     if (job == "connect" && r && m_blank.valid) {
         const QJsonObject id = m_session->state()["identity"].toObject();
         const bool coldStart = id.contains("initialised_before") && !id["initialised_before"].toBool();

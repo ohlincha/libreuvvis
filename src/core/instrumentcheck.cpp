@@ -25,7 +25,9 @@ Verdict worst(Verdict a, Verdict b) {
 
 Verdict grade(double value, double pass, double fail) {
     if (!std::isfinite(value)) return Verdict::None;
-    return value <= pass ? Verdict::Pass : value <= fail ? Verdict::Borderline : Verdict::Fail;
+    // inclusive limits, with room for rounding (47.0 from 0.2820 / 0.006 is 46.99999999999999)
+    const auto within = [value](double limit) { return value <= limit + 1e-9 * std::max(1.0, std::abs(limit)); };
+    return within(pass) ? Verdict::Pass : within(fail) ? Verdict::Borderline : Verdict::Fail;
 }
 
 static QJsonValue num(double v, int decimals) {
@@ -80,7 +82,7 @@ NoiseResult evaluateNoise(const QVector<double>& t0, const QVector<double>& a0, 
         lo = std::min(lo, res);
         hi = std::max(hi, res);
     }
-    r.rms = std::sqrt(ss / std::max(1, k - 2));
+    r.rms = std::sqrt(ss / k);   // the RMS of the detrended readings
     r.pp = hi - lo;
     if (r.seconds >= 120) r.driftPerH = lineFit(t, a, r.n).slope * 3600;
     r.noise = worst(grade(r.rms, lim.rmsPass, lim.rmsFail), grade(r.pp, lim.ppPass, lim.ppFail));
@@ -295,7 +297,16 @@ bool appendHistory(const QString& dataRoot, const QJsonObject& entry, QString* e
         if (error) *error = "can't write " + f.fileName();
         return false;
     }
-    f.write(QJsonDocument(entry).toJson(QJsonDocument::Compact) + "\n");
+    const QByteArray line = QJsonDocument(entry).toJson(QJsonDocument::Compact) + "\n";
+    if (f.write(line) != line.size() || !f.flush()) {
+        if (error) *error = "can't write " + f.fileName() + ": " + f.errorString();
+        return false;
+    }
+    f.close();
+    if (f.error() != QFileDevice::NoError) {
+        if (error) *error = "can't write " + f.fileName() + ": " + f.errorString();
+        return false;
+    }
     return true;
 }
 

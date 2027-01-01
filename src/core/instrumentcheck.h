@@ -13,7 +13,7 @@ namespace uvvis::check {
 enum class Verdict { Pass, Borderline, Fail, None };
 QString verdictName(Verdict v);             // "pass", "borderline", "fail", ""
 Verdict worst(Verdict a, Verdict b);
-// value <= pass: pass; <= fail: borderline; above: fail (NaN: none)
+// value <= pass: pass; <= fail: borderline; above: fail (NaN: none). Inclusive, with a tolerance of 1e-9 (relative).
 Verdict grade(double value, double pass, double fail);
 
 // ---- 1. noise and drift

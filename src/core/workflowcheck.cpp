@@ -48,8 +48,12 @@ QJsonObject Workflow::checkJson() const {
     const QString kind = m_session->kind();
     const QString serial = m_session->identity()["serial"].toString();
     const bool sim = m_session->isSimulated();
+    // the current result only under its own instrument (same kind, serial, simulated or not)
+    const QJsonObject& res = m_check.result;
+    const bool mine = !res.isEmpty() && m_session->isConnected() && res["instrument"].toString() == kind
+                      && res["serial"].toString() == serial && res["simulated"].toBool() == sim;
     QJsonObject o{{"available", checkAvailability()}, {"name", m_check.name}, {"phase", m_check.phase},
-                  {"params", m_check.params}, {"result", m_check.result}};
+                  {"params", m_check.params}, {"result", mine ? res : QJsonObject()}};
     if (!m_check.error.isEmpty()) o["error"] = m_check.error;
     const check::NoiseLimits lim = check::noiseLimits(kind);
     o["noise_limits"] = QJsonObject{{"source", lim.source}, {"rms_pass", lim.rmsPass}, {"rms_fail", lim.rmsFail},
@@ -63,6 +67,46 @@ QJsonObject Workflow::checkJson() const {
         }
     o["last"] = last;
     return o;
+}
+
+// A new connection: a check of the old one is not continued (the dichromate check's solution would be read on another
+// instrument, against another blank) and its result is not shown as this one's.
+void Workflow::checkConnectionChanged() {
+    if (m_check.name.isEmpty() || m_check.phase == "measuring") return;
+    if (m_check.connection == connectionKey() && m_check.simulated == m_session->isSimulated()) return;
+    if (m_check.phase == "waiting") {
+        if (m_prompt.kind == "check") clearPrompt();
+        m_session->log()->note("instrument check " + m_check.name + " dropped: a different connection");
+    }
+    m_check = {};
+    emit changed();
+}
+
+QString Workflow::checkBusy() const {
+    const QString busy = checkReady();
+    if (!busy.isEmpty()) return busy;
+    if (m_series.running || m_series.waitingToStart) return QStringLiteral("a time series is running (series_stop first)");
+    if (m_queueRunning) return QStringLiteral("a queue is running (cancel all=true first)");
+    if (hasPrompt()) return QStringLiteral("waiting for the operator: %1 (continue or cancel first)").arg(m_prompt.text);
+    return {};
+}
+
+// Stop ends the whole check: no step starts after it, no step's result counts (the session's Stop ends only a job, and
+// a reading for a time ends early but well)
+QList<Workflow::Step> Workflow::checkGuard(QList<Step> steps) {
+    for (Step& st : steps) {
+        auto start = std::move(st.start);
+        auto done = std::move(st.done);
+        st.start = [this, start] { return m_check.stopped ? errj("stopped") : start ? start() : okj(); };
+        st.done = [this, done](QString* e) {
+            if (m_check.stopped) {
+                *e = "stopped";
+                return false;
+            }
+            return done ? done(e) : true;
+        };
+    }
+    return steps;
 }
 
 // Simulator only: the blank or the solution in the beam, and a faster clock for long checks
@@ -85,9 +129,11 @@ bool Workflow::startCheck(const QString& name, const QJsonObject& params, QList<
     c.phase = "measuring";
     c.params = params;
     c.prevScale = isSimulated() ? m_session->simTimeScale() : NAN;
+    c.connection = connectionKey();
+    c.simulated = isSimulated();
     const Check before = m_check;
     m_check = c;
-    if (runProcedure("instrument check", std::move(steps), [this](bool r, const QString& e) { finishCheck(r, e); }, error))
+    if (runProcedure("instrument check", checkGuard(std::move(steps)), [this](bool r, const QString& e) { finishCheck(r, e); }, error))
         return true;
     m_check = before;
     return false;
@@ -101,11 +147,11 @@ QJsonObject Workflow::cmdCheck(const QString& cmd, const QJsonObject& r) {
     }
     const QString name = cmd.mid(6);
     if (name != "noise" && name != "wavelength" && name != "dichromate") return errj("unknown check: " + cmd);
-    const QString busy = checkReady();
+    // nothing is touched before the check can start: no series, queue or question is interrupted
+    const QString busy = checkBusy();
     if (!busy.isEmpty()) return errj(busy);
     const QString why = checkAvailability()[name].toString();
     if (!why.isEmpty()) return errj(why);
-    clearPrompt();
     Session* s = m_session;
     QString e;
     if (name == "noise") {
@@ -118,14 +164,13 @@ QJsonObject Workflow::cmdCheck(const QString& cmd, const QJsonObject& r) {
         if (isEnergy(s->params()))   // single beam energy gives no absorbance
             steps << Step{[s] { return s->handle({{"cmd", "set"}, {"ordinate", "A"}}); }, nullptr};
         steps << Step{[s, nm] { return s->handle({{"cmd", "read_at"}, {"nm", nm}, {"blank", true}, {"zero", true}}); }, nullptr};
-        steps << Step{[s, nm, minutes] { return s->handle({{"cmd", "read_at"}, {"nm", nm}, {"for_s", minutes * 60}}); },
-                      [this, s, minutes](QString* err) {
+        // the timed readings against that blank, in the blank's cell (a cell changer does not move to the sample)
+        steps << Step{[s, nm, minutes] {
+                          return s->handle({{"cmd", "read_at"}, {"nm", nm}, {"for_s", minutes * 60}, {"in_blank_cell", true},
+                                            {"blank_id", s->readBlank().id}});
+                      },
+                      [this, s](QString*) {
                           m_check.data = s->readings();
-                          const double last = m_check.data.isEmpty() ? 0 : m_check.data.last().toObject()["t"].toDouble();
-                          if (last < 0.9 * minutes * 60) {
-                              *err = "stopped";
-                              return false;
-                          }
                           return true;
                       }};
         if (!startCheck(name, {{"nm", nm}, {"minutes", minutes}}, steps, &e)) return errj(e);
@@ -152,16 +197,24 @@ QJsonObject Workflow::cmdCheck(const QString& cmd, const QJsonObject& r) {
     const QString bad = check::dichromateInputError(mass, volume, path);
     if (!bad.isEmpty()) return errj(bad);
     QList<Step> steps = checkSimSteps(false, 0, false);
-    steps << Step{[s] { return s->handle({{"cmd", "read_at"}, {"nm", nmArray()}, {"blank", true}}); }, nullptr};
+    steps << Step{[s] { return s->handle({{"cmd", "read_at"}, {"nm", nmArray()}, {"blank", true}}); },
+                  [this, s](QString* err) {   // the acid's blank: the solution is read against exactly this one
+                      m_check.blankId = s->readBlank().id;
+                      if (!m_check.blankId.isEmpty()) return true;
+                      *err = "no blank was kept";
+                      return false;
+                  }};
     Check c;
     c.name = name;
     c.phase = "measuring";
     c.params = {{"mass_mg", mass}, {"volume_ml", volume}, {"path_cm", path}};
     c.prevScale = isSimulated() ? m_session->simTimeScale() : NAN;
+    c.connection = connectionKey();
+    c.simulated = isSimulated();
     const Check before = m_check;
     m_check = c;
-    const bool started = runProcedure("instrument check", steps, [this](bool r2, const QString& e2) {
-        if (!r2) return finishCheck(false, e2);
+    const bool started = runProcedure("instrument check", checkGuard(steps), [this](bool r2, const QString& e2) {
+        if (!r2 || m_check.stopped) return finishCheck(false, r2 ? QStringLiteral("stopped") : e2);
         m_check.phase = "waiting";
         setPrompt("check", QStringLiteral("Put the dichromate solution in the beam."), QStringLiteral("dichromate"),
                   [this] { return dichromateSample(); });
@@ -175,14 +228,23 @@ QJsonObject Workflow::cmdCheck(const QString& cmd, const QJsonObject& r) {
 
 QJsonObject Workflow::dichromateSample() {
     if (m_check.name != "dichromate" || m_check.phase != "waiting") return errj("no dichromate check is waiting");
+    if (m_check.connection != connectionKey() || m_check.simulated != isSimulated() || !m_session->isConnected()) {
+        m_check.phase = "failed";
+        m_check.error = "a different connection: start the check again";
+        emit changed();
+        return errj(m_check.error);
+    }
     Session* s = m_session;
     const double mgL = m_check.params["mass_mg"].toDouble() / m_check.params["volume_ml"].toDouble() * 1000;
-    QList<Step> steps = checkSimSteps(true, mgL, false);
-    steps << Step{[s] { return s->handle({{"cmd", "read_at"}, {"nm", nmArray()}}); },
+    // the simulator knows no path length: the same absorbance from a proportionally stronger solution
+    QList<Step> steps = checkSimSteps(true, mgL * m_check.params["path_cm"].toDouble(1), false);
+    const QString id = m_check.blankId;
+    steps << Step{[s, id] { return s->handle({{"cmd", "read_at"}, {"nm", nmArray()}, {"blank_id", id}}); },
                   [this, s](QString*) { m_check.data = s->readings(); return true; }};
     m_check.phase = "measuring";
+    m_check.stopped = false;
     QString e;
-    if (!runProcedure("instrument check", steps, [this](bool r, const QString& e2) { finishCheck(r, e2); }, &e)) {
+    if (!runProcedure("instrument check", checkGuard(steps), [this](bool r, const QString& e2) { finishCheck(r, e2); }, &e)) {
         m_check.phase = "waiting";
         return errj(e);
     }
@@ -194,9 +256,9 @@ void Workflow::finishCheck(bool okRun, const QString& error) {
         m_session->handle({{"cmd", "sim"}, {"key", "time_scale"}, {"value", m_check.prevScale}});
         m_session->handle({{"cmd", "sim"}, {"key", "dichromate"}, {"value", 0}});
     }
-    if (!okRun) {
+    if (!okRun || m_check.stopped) {   // never a verdict after Stop
         m_check.phase = "failed";
-        m_check.error = error;
+        m_check.error = okRun ? QStringLiteral("stopped") : error;
         emit changed();
         return;
     }
@@ -229,8 +291,10 @@ void Workflow::finishCheck(bool okRun, const QString& error) {
                       .arg(std::isfinite(nr.driftPerH) ? QString::number(nr.driftPerH, 'f', 5) + " A/h" : QStringLiteral("not measured"));
     } else if (m_check.name == "wavelength") {
         QVector<double> found, previous;
+        // a shift only against the same instrument: without a serial number (GBC 920) two instruments look alike
         const QJsonObject last = check::lastResult(m_store.root(), "wavelength", kind, serial, sim);
-        const QJsonArray prevLines = last["result"].toObject()["lines"].toArray();
+        const bool identified = !serial.isEmpty() && last["serial"].toString() == serial;
+        const QJsonArray prevLines = identified ? last["result"].toObject()["lines"].toArray() : QJsonArray();
         csv += "line_nm,wavelength_nm,signal\n";
         for (int i = 0; i < m_check.data.size(); ++i) {
             const QJsonObject d = m_check.data[i].toObject();
@@ -248,6 +312,10 @@ void Workflow::finishCheck(bool okRun, const QString& error) {
         }
         const check::WavelengthResult wr = check::evaluateWavelength(found, previous);
         result = check::toJson(wr);
+        if (!identified && !last.isEmpty()) {
+            result["shift_note"] = QStringLiteral("not compared: instrument not identified");
+            result["meaning"] = wr.meaning + QStringLiteral(" Shift since the last check not compared: instrument not identified.");
+        }
         QStringList parts;
         for (const auto& l : wr.lines)
             parts << QStringLiteral("%1 nm at %2").arg(l.expected, 0, 'f', 2)
@@ -275,27 +343,49 @@ void Workflow::finishCheck(bool okRun, const QString& error) {
             parts << QStringLiteral("%1 nm %2 %").arg(p.nm).arg(std::isfinite(p.deviationPct) ? QString::number(p.deviationPct, 'f', 1) : QStringLiteral("?"));
         summary = parts.join(", ");
     }
+    // the files: a name of their own for both (reserved by creating them; another session's or an older file is
+    // never overwritten), every byte written, failures reported
     const QString stamp = now().toString("yyyy-MM-dd_HHmmss");
-    QString base = QDir(check::historyDir(m_store.root())).filePath(stamp + "_" + kind + "_" + m_check.name);
-    for (int k = 2; QFile::exists(base + ".csv"); ++k)
-        base = QDir(check::historyDir(m_store.root())).filePath(QStringLiteral("%1_%2_%3_%4").arg(stamp, kind, m_check.name).arg(k));
+    const QString dir = check::historyDir(m_store.root());
+    QString e;
+    if (!QDir().mkpath(dir)) e = "can't create " + dir;
+    QString base;
+    QFile f, j;
+    for (int k = 1; e.isEmpty() && k < 1000; ++k) {
+        base = QDir(dir).filePath(k == 1 ? QStringLiteral("%1_%2_%3").arg(stamp, kind, m_check.name)
+                                          : QStringLiteral("%1_%2_%3_%4").arg(stamp, kind, m_check.name).arg(k));
+        if (QFile::exists(base + ".csv") || QFile::exists(base + ".json")) continue;
+        f.setFileName(base + ".csv");
+        if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly)) continue;
+        j.setFileName(base + ".json");
+        if (j.open(QIODevice::WriteOnly | QIODevice::NewOnly)) break;
+        f.close();
+        f.remove();
+    }
+    if (e.isEmpty() && (!f.isOpen() || !j.isOpen())) e = "can't create a file in " + dir;
     QJsonObject entry{{"time", now().toString(Qt::ISODate)}, {"check", m_check.name}, {"instrument", kind},
                       {"instrument_name", st["instrument_name"]}, {"serial", serial}, {"simulated", sim},
                       {"operator", m_settings.currentOperator()}, {"verdict", result["verdict"]},
                       {"summary", summary}, {"meaning", result["meaning"]}, {"advice", result["advice"]},
-                      {"params", m_check.params}, {"result", result}, {"file", base + ".csv"},
+                      {"params", m_check.params}, {"result", result}, {"file", e.isEmpty() ? base + ".csv" : QString()},
                       {"software", "LibreUVVis " LIBREUVVIS_VERSION}};
     if (sim) entry["SIMULATED"] = "not a measurement: the simulator answered (no instrument)";
-    QString e;
-    QDir().mkpath(check::historyDir(m_store.root()));
-    QFile f(base + ".csv");
-    if (!f.open(QIODevice::WriteOnly) || f.write(csv) != csv.size()) e = "can't write " + f.fileName();
-    f.close();
-    QFile j(base + ".json");
+    const auto writeAll = [&e](QFile& file, const QByteArray& bytes) {
+        if (!e.isEmpty()) return;
+        if (file.write(bytes) != bytes.size() || !file.flush()) e = "can't write " + file.fileName() + ": " + file.errorString();
+        file.close();
+        if (e.isEmpty() && file.error() != QFileDevice::NoError) e = "can't write " + file.fileName() + ": " + file.errorString();
+    };
+    writeAll(f, csv);
     QJsonObject full = entry;
     full["data"] = m_check.data;
-    if (e.isEmpty() && (!j.open(QIODevice::WriteOnly) || j.write(QJsonDocument(full).toJson()) < 0)) e = "can't write " + j.fileName();
+    writeAll(j, QJsonDocument(full).toJson());
     if (e.isEmpty()) check::appendHistory(m_store.root(), entry, &e);
+    if (!e.isEmpty()) {
+        entry["saved"] = false;
+        entry["file"] = QString();
+        m_session->log()->note("instrument check " + m_check.name + " not saved: " + e);
+    }
     m_check.result = entry;
     m_check.phase = "done";
     m_check.error = e;

@@ -1,12 +1,16 @@
 // The instrument check: the calculations (peak centre, dichromate expectations, noise and drift, verdicts) and a
 // simulated run of each check through the session's commands (as the local API and the command line send them).
+#include "core/gbc920.h"
 #include "core/instrumentcheck.h"
 #include "core/session.h"
+#include "core/trafficlog.h"
 #include "core/workflow.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <random>
 #include <QtTest>
@@ -135,7 +139,7 @@ private slots:
         QJsonObject c = rig.h({{"cmd", "check"}})["check"].toObject();
         QCOMPARE(c["available"].toObject()["noise"].toString(), QString());
         QVERIFY(!c["available"].toObject()["wavelength"].toString().isEmpty());   // no single-beam readings
-        QJsonObject r = rig.h({{"cmd", "check_noise"}, {"nm", 500}, {"minutes", 3}});
+        QJsonObject r = rig.h({{"cmd", "check_noise"}, {"nm", 500}, {"minutes", 2}});   // 2 min: drift too
         QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
         c = rig.wf->checkJson();
         QCOMPARE(c["phase"].toString(), QStringLiteral("done"));
@@ -168,7 +172,10 @@ private slots:
             QCOMPARE(lines.size(), 2);
             QVERIFY2(std::abs(lines[0].toObject()["found_nm"].toDouble() - 485.74) < 0.1, qPrintable(QString::number(lines[0].toObject()["found_nm"].toDouble())));
             QVERIFY(std::abs(lines[1].toObject()["found_nm"].toDouble() - 655.68) < 0.1);
-            QCOMPARE(lines[0].toObject()["previous_nm"].isDouble(), run == 1);   // the second run names the first
+            // no serial number: the second run is not compared with the first (it may be another GBC 920)
+            QVERIFY(!lines[0].toObject()["previous_nm"].isDouble());
+            QCOMPARE(res.contains("shift_note"), run == 1);
+            if (run == 1) QVERIFY2(res["meaning"].toString().contains("instrument not identified"), qPrintable(res["meaning"].toString()));
         }
         Rig lambda("lambda750");
         const QJsonObject r = lambda.h({{"cmd", "check_wavelength"}});
@@ -196,9 +203,216 @@ private slots:
             QCOMPARE(rig.session.handle({{"cmd", "sim"}, {"key", "dichromate"}})["value"].toDouble(), 0.0);   // back to the usual sample
         }
         Rig rig("gbc920");   // cancelled while the solution is awaited
-        rig.h({{"cmd", "check_dichromate"}, {"mass_mg", 60.0}});
+        QJsonObject r = rig.h({{"cmd", "check_dichromate"}, {"mass_mg", 60.0}});
+        QVERIFY2(r["ok"].toBool() && r["started"].toBool(), qPrintable(r["error"].toString()));
+        QCOMPARE(rig.wf->checkJson()["phase"].toString(), QStringLiteral("waiting"));
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("check"));
+        QCOMPARE(rig.wf->prompt().text, QStringLiteral("Put the dichromate solution in the beam."));
+        r = rig.h({{"cmd", "cancel"}});
+        QVERIFY(r["ok"].toBool());
+        QCOMPARE(r["cancelled"].toBool(), true);
+        const QJsonObject c = rig.wf->checkJson();
+        QCOMPARE(c["phase"].toString(), QStringLiteral("failed"));
+        QCOMPARE(c["error"].toString(), QStringLiteral("cancelled"));
+        QVERIFY(c["result"].toObject().isEmpty());
+        QCOMPARE(rig.h({{"cmd", "check_history"}})["history"].toArray().size(), 0);
+    }
+
+    // exact Ph. Eur. limits are inside (borderline), three quarters of the way is still a pass
+    void dichromateBoundaries() {
+        const double c = dichromateGramsPer100mL(60, 1000);
+        const auto at = [&](int i, double specific) {
+            QVector<double> a;
+            for (const auto& d : dichromateLines()) a << d.specific * c;
+            a[i] = specific * c;
+            return evaluateDichromate(a, 60, 1000, 1).points[i].verdict;
+        };
+        for (int i = 0; i < dichromateLines().size(); ++i) {
+            const auto& d = dichromateLines()[i];
+            QCOMPARE(at(i, d.lo), Verdict::Borderline);
+            QCOMPARE(at(i, d.hi), Verdict::Borderline);
+            QCOMPARE(at(i, d.specific - 0.75 * (d.specific - d.lo)), Verdict::Pass);
+            QCOMPARE(at(i, d.specific + 0.75 * (d.hi - d.specific)), Verdict::Pass);
+            QCOMPARE(at(i, d.lo - 0.01), Verdict::Fail);
+            QCOMPARE(at(i, d.hi + 0.01), Verdict::Fail);
+        }
+        QVector<double> a;   // as measured: 0.2820 and 0.3018 A at 313 nm (47.0 and 50.3 with rounding errors)
+        for (const auto& d : dichromateLines()) a << d.specific * c;
+        a[2] = 0.2820;
+        QCOMPARE(evaluateDichromate(a, 60, 1000, 1).points[2].verdict, Verdict::Borderline);
+        a[2] = 0.3018;
+        QCOMPARE(evaluateDichromate(a, 60, 1000, 1).points[2].verdict, Verdict::Borderline);
+        QCOMPARE(grade(1.0000000000000002, 1, 2), Verdict::Pass);
+    }
+
+    void noiseRms() {   // the RMS of the detrended readings: sqrt(SSE / k)
+        const NoiseResult r = evaluateNoise({0, 1, 2, 3, 4}, {0.001, -0.001, 0, -0.001, 0.001}, noiseLimits("x"));
+        QVERIFY2(std::abs(r.rms - std::sqrt(4e-6 / 5)) < 1e-12, qPrintable(QString::number(r.rms, 'g', 10)));
+    }
+
+    void simulatedDichromatePath() {   // a 0.5 cm cuvette: half the absorbance, still a pass
+        Rig rig("lambda750");
+        QVERIFY(rig.h({{"cmd", "check_dichromate"}, {"mass_mg", 60.0}, {"path_cm", 0.5}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "continue"}})["ok"].toBool());
+        const QJsonObject res = rig.wf->checkJson()["result"].toObject()["result"].toObject();
+        QVERIFY2(res["verdict"].toString() == "pass", qPrintable(res["meaning"].toString()));
+        const double a = res["points"].toArray()[0].toObject()["A"].toDouble();
+        QVERIFY2(std::abs(a - 0.3745) < 0.006, qPrintable(QString::number(a)));
+    }
+
+    // the solution is read against the acid's blank of this connection, or not at all
+    void dichromateSameBlankAndConnection() {
+        Rig rig("lambda750");
+        QJsonObject r;
+        QVERIFY(rig.h({{"cmd", "check_dichromate"}, {"mass_mg", 60.0}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "read_at"}, {"nm", QJsonArray{235, 257, 313, 350}}, {"blank", true}})["ok"].toBool());   // someone else's blank
+        rig.h({{"cmd", "continue"}});
+        QJsonObject c = rig.wf->checkJson();
+        QCOMPARE(c["phase"].toString(), QStringLiteral("failed"));
+        QVERIFY2(c["error"].toString().contains("not kept"), qPrintable(c["error"].toString()));
+        QCOMPARE(rig.h({{"cmd", "check_history"}})["history"].toArray().size(), 0);
+
+        QVERIFY(rig.h({{"cmd", "check_dichromate"}, {"mass_mg", 60.0}})["ok"].toBool());
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("check"));
+        QVERIFY(rig.h({{"cmd", "disconnect"}})["ok"].toBool());
+        r = rig.h({{"cmd", "connect"}, {"instrument", "uv3100pc"}, {"port", "sim"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(!rig.wf->hasPrompt());
+        QCOMPARE(rig.wf->checkJson()["phase"].toString(), QString());
+        QVERIFY(!rig.h({{"cmd", "continue"}})["ok"].toBool());
+    }
+
+    // a check interrupts nothing: not a question, a series or a queue; a wrong request leaves them alone too
+    void checkRefusedWhileBusy() {
+        Rig rig("lambda750");
+        QVERIFY(rig.h({{"cmd", "check_dichromate"}, {"mass_mg", 60.0}})["ok"].toBool());
+        QJsonObject r = rig.h({{"cmd", "check_noise"}, {"minutes", 1}});
+        QVERIFY(!r["ok"].toBool());
+        QVERIFY2(r["error"].toString().contains("waiting for the operator"), qPrintable(r["error"].toString()));
+        QVERIFY(!rig.h({{"cmd", "check_noise"}, {"minutes", 0.1}})["ok"].toBool());
+        QCOMPARE(rig.wf->prompt().kind, QStringLiteral("check"));
+        QCOMPARE(rig.wf->checkJson()["phase"].toString(), QStringLiteral("waiting"));
         rig.h({{"cmd", "cancel"}});
-        QCOMPARE(rig.wf->checkJson()["phase"].toString(), QStringLiteral("failed"));
+        QVERIFY(rig.h({{"cmd", "queue_set"}, {"names", QJsonArray{"a", "b"}}})["ok"].toBool());
+        r = rig.h({{"cmd", "queue_run"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(rig.wf->queueRunning());
+        const auto before = rig.wf->prompt().kind;
+        r = rig.h({{"cmd", "check_noise"}, {"minutes", 1}});
+        QVERIFY(!r["ok"].toBool());
+        QCOMPARE(rig.wf->prompt().kind, before);
+        QVERIFY(rig.wf->queueRunning());
+    }
+
+    // Stop ends the noise check wherever it comes: no verdict, nothing saved
+    void noiseStop() {
+        Rig rig("uv2101pc");
+        QJsonObject r = rig.session.handle({{"cmd", "check_noise"}, {"minutes", 2}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        rig.session.handle({{"cmd", "stop"}});   // during the blank
+        rig.session.waitIdle(60000);
+        QJsonObject c = rig.wf->checkJson();
+        QCOMPARE(c["phase"].toString(), QStringLiteral("failed"));
+        QCOMPARE(c["error"].toString(), QStringLiteral("stopped"));
+        // during the timed readings, near their end
+        r = rig.session.handle({{"cmd", "check_noise"}, {"minutes", 2}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QElapsedTimer t;
+        t.start();
+        static const QRegularExpression progress(QStringLiteral("(\\d+) of 120 s"));
+        while (t.elapsed() < 30000) {
+            const auto m = progress.match(rig.session.state()["job_step"].toString());
+            if (m.hasMatch() && m.captured(1).toInt() >= 100) break;
+            QTest::qWait(2);
+        }
+        QVERIFY(rig.session.isActive());
+        rig.session.handle({{"cmd", "stop"}});
+        rig.session.waitIdle(60000);
+        c = rig.wf->checkJson();
+        QCOMPARE(c["phase"].toString(), QStringLiteral("failed"));
+        QCOMPARE(c["error"].toString(), QStringLiteral("stopped"));
+        QCOMPARE(rig.h({{"cmd", "check_history"}})["history"].toArray().size(), 0);
+    }
+
+    // a result belongs to its instrument: not shown after another connection
+    void resultFollowsConnection() {
+        Rig rig("uv2101pc");
+        QJsonObject r = rig.h({{"cmd", "check_noise"}, {"minutes", 1}});
+        QVERIFY(r["ok"].toBool());
+        QVERIFY(!rig.wf->checkJson()["result"].toObject().isEmpty());
+        QVERIFY(rig.h({{"cmd", "disconnect"}})["ok"].toBool());
+        r = rig.h({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(rig.wf->checkJson()["result"].toObject().isEmpty());
+        QCOMPARE(rig.wf->checkJson()["phase"].toString(), QString());
+    }
+
+    // file names of their own, also when an older JSON file is there; a failed write is reported
+    void checkFiles() {
+        Rig rig("uv2101pc");
+        const QDateTime fixed(QDate(2026, 12, 31), QTime(10, 0, 0));
+        rig.wf->setClock([fixed] { return fixed; });
+        const QString dir = historyDir(rig.root());
+        QVERIFY(QDir().mkpath(dir));
+        const QString taken = QDir(dir).filePath("2026-12-31_100000_uv2101pc_noise.json");
+        QFile old(taken);
+        QVERIFY(old.open(QIODevice::WriteOnly));
+        old.write("older");
+        old.close();
+        QVERIFY(rig.h({{"cmd", "check_noise"}, {"minutes", 1}})["ok"].toBool());
+        QJsonObject c = rig.wf->checkJson();
+        QCOMPARE(c["error"].toString(), QString());
+        QVERIFY2(c["result"].toObject()["file"].toString().endsWith("_noise_2.csv"), qPrintable(c["result"].toObject()["file"].toString()));
+        QVERIFY(QFile::exists(QDir(dir).filePath("2026-12-31_100000_uv2101pc_noise_2.json")));
+        QVERIFY(old.open(QIODevice::ReadOnly));
+        QCOMPARE(old.readAll(), QByteArray("older"));
+        old.close();
+        // the history can't be written: said so
+        QVERIFY(QFile::remove(QDir(dir).filePath("history.jsonl")));
+        QVERIFY(QDir().mkpath(QDir(dir).filePath("history.jsonl")));
+        QVERIFY(rig.h({{"cmd", "check_noise"}, {"minutes", 1}})["ok"].toBool());
+        c = rig.wf->checkJson();
+        QVERIFY2(c["error"].toString().contains("history.jsonl"), qPrintable(c["error"].toString()));
+        QCOMPARE(c["result"].toObject()["saved"].toBool(true), false);
+    }
+
+    // GBC 920 with a cell changer: the noise check reads the blank cell throughout
+    void gbcNoiseInBlankCell() {
+        Rig rig("gbc920");
+        QVERIFY(rig.session.state()["identity"].toObject()["cell_changer"].toBool());
+        QVERIFY(rig.session.handle({{"cmd", "set"}, {"blank_cell", 1}, {"sample_cell", 2}})["ok"].toBool());
+        const QString holder = rig.session.state()["instrument_settings"].toObject()["cell_holder"].toString();
+        const QByteArray toSample = gbc920::changerMove(gbc920::cellPosition(holder.isEmpty() ? "standard" : holder, 2));
+        QJsonObject r = rig.h({{"cmd", "check_noise"}, {"minutes", 1}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY2(rig.wf->checkJson()["phase"].toString() == "done", qPrintable(rig.wf->checkJson()["error"].toString()));
+        for (const auto& e : rig.session.log()->tail(100000))
+            QVERIFY2(!(e.kind == "out" && e.bytes.contains(toSample)), "moved to the sample cell");
+    }
+
+    // GBC 920: Stop while the source mirror goes in: it goes back all the same
+    void gbcStopWhileMirrorMoves() {
+        Rig rig("gbc920");
+        rig.session.handle({{"cmd", "sim"}, {"key", "time_scale"}, {"value", 1.0}});
+        const QByteArray in = gbc920::frame(0x04, QByteArray(1, 1)), out = gbc920::frame(0x04, QByteArray(1, 0));
+        QVERIFY(rig.session.handle({{"cmd", "line_scan"}, {"from", 490}, {"to", 482}, {"step", 0.1}})["ok"].toBool());
+        QElapsedTimer t;
+        t.start();
+        bool sent = false;
+        while (!sent && t.elapsed() < 30000) {
+            for (const auto& e : rig.session.log()->tail(200)) sent = sent || (e.kind == "out" && e.bytes.contains(in));
+            if (!sent) QTest::qWait(2);
+        }
+        QVERIFY(sent);
+        rig.session.handle({{"cmd", "stop"}});
+        QVERIFY(rig.session.waitIdle(120000));
+        int lastIn = -1, lastOut = -1, i = 0;
+        for (const auto& e : rig.session.log()->tail(100000)) {
+            if (e.kind == "out" && e.bytes.contains(in)) lastIn = i;
+            if (e.kind == "out" && e.bytes.contains(out)) lastOut = i;
+            ++i;
+        }
+        QVERIFY2(lastOut > lastIn, "the mirror was left in");
     }
 };
 

@@ -277,7 +277,7 @@ QJsonObject Session::commandHelp() {
         {"instrument", "[key=value ...]  instrument settings (state.capabilities.settings lists them); without "
                        "values: the list and what was last sent. With values: a job that sends them"},
         {"line_scan", "from=490 to=482 [step=0.1]: the deuterium lamp's light alone, both beams empty (capabilities.lines; a job)"},
-        {"read_at", "nm=<wavelength>|[...]: go to each wavelength and read the live value (a job; see readings)"},
+        {"read_at", "nm=<wavelength>|[...] [for_s=] [in_blank_cell=true]: go to each wavelength and read the live value (a job; see readings)"},
         {"reconnect", "connect again as last time (a real port only if the operator approved it in this session)"},
         {"stop", "stop the running job (Lambda: SYST:STOP; UV-2101PC: ESC ENQ); when idle and "
                  "state.scan_armed (Lambda ERROR 140), clear the scan left armed on the instrument"},
@@ -1231,7 +1231,8 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
             return err("The blank does not fit: " + blankMisfit(onRead.valid ? onRead : onScan, taken) +
                        ". Take a new one, or read uncorrected with no_baseline=true.");
         const QString used = fromRead ? onRead.id : fromScan ? onScan.id : QString();
-        const int cell = asBlank ? p.blankCell : p.sampleCell;
+        // in_blank_cell: readings of the blank that are not kept as a blank (the noise check), in the blank's cell
+        const int cell = asBlank || r["in_blank_cell"].toBool() ? p.blankCell : p.sampleCell;
         const bool named = !want.isEmpty();
         startJob(job, [this, nms, asBlank, zero, forS, fromRead, fromScan, used, taken, p, cell, bare, named](QString* e) {
             if (!fromScan) m_driver->setBaselineData({});
@@ -1278,15 +1279,29 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                 QElapsedTimer clock;
                 clock.start();
                 bool first = true;
-                while (first || clock.elapsed() / 1000.0 < forS * scale) {
+                // for_s counts from the first valid reading, and the last reading is at or after for_s: a 2 min
+                // reading covers 2 min (t: s since the first reading)
+                qint64 firstMs = -1;
+                double firstValidT = NAN, lastValidT = NAN, lastT = 0;
+                const auto more = [&] {
+                    return std::isfinite(firstValidT) ? lastValidT - firstValidT < forS : lastT < forS;
+                };
+                while (first || more()) {
                     if (!first && m_stop) break;
                     const bool full = first && !there;
                     if (!(full ? m_driver->status(&st, e) : m_driver->readValue(&st, e))) return false;
                     if (full) st.wavelengthNm = nm;
+                    const qint64 ms = clock.elapsed();
+                    if (firstMs < 0) firstMs = ms;
+                    lastT = (ms - firstMs) / 1000.0 / scale;
+                    if (std::isfinite(st.reading)) {
+                        if (!std::isfinite(firstValidT)) firstValidT = lastT;
+                        lastValidT = lastT;
+                    }
                     QJsonObject o{{"nm", nm}, {"ordinate", st.readingOrdinate},
                                   {"value", std::isfinite(st.reading) ? QJsonValue(st.reading) : QJsonValue()},
                                   {"time", QDateTime::currentDateTime().toString(Qt::ISODateWithMs)},
-                                  {"t", clock.elapsed() / 1000.0 / scale}};
+                                  {"t", lastT}};
                     if (st.extra["weak_light"].toBool()) o["note"] = st.activity;
                     if (asBlank) {
                         if (std::isfinite(st.reading)) blanks.append({nm, st.reading});
@@ -1327,7 +1342,7 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                         m_statusTime = nowEpoch();
                         QString t = QStringLiteral("reading at %1 nm").arg(nm, 0, 'g', 6);
                         if (count) t += QStringLiteral("  ·  A %1 (mean of %2)").arg(sum / count, 0, 'f', 4).arg(count);
-                        if (forS > 0) t += QStringLiteral("  ·  %1 of %2 s").arg(std::min(forS, clock.elapsed() / 1000.0 / scale), 0, 'f', 0).arg(forS, 0, 'g', 3);
+                        if (forS > 0) t += QStringLiteral("  ·  %1 of %2 s").arg(std::min(forS, lastT), 0, 'f', 0).arg(forS, 0, 'g', 3);
                         m_connectStep = t;
                     }
                     first = false;

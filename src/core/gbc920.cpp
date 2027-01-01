@@ -1366,10 +1366,33 @@ bool Gbc920Driver::lineScan(double fromNm, double toNm, double stepNm, Spectrum*
         s.y << meanReference(m_data, 0, m_data.size());
         if (progress) progress(i + 1, total, s);
     }
+    // Afterwards, also after Stop and failures, and not interruptible: a movement under way (the mirror going in when
+    // Stop came, still reported out) is waited for and the status read afresh, then the mirror goes back and the lamp
+    // off, and both are checked.
+    const std::atomic_bool* cancel = m_cancel;
+    m_cancel = nullptr;
     QString back;
-    const bool restored = restoreSource(ok ? error : &back);
-    if (slit > 0 && slit != m_st.slit) setSlit(slit, ok && restored ? error : &back);
-    if (!ok || !restored) return false;
+    bool restored = waitSettled(-1, -1, -1, 30000, &back);
+    for (int attempt = 0; restored && attempt < 2 && (m_st.d2Mirror || m_st.d2Lamp); ++attempt)
+        restored = restoreSource(&back) && waitSettled(-1, -1, -1, 30000, &back);
+    if (restored && (m_st.d2Mirror || m_st.d2Lamp)) {
+        restored = false;
+        back = m_st.d2Mirror ? QStringLiteral("the mirror is still in") : QStringLiteral("the lamp is still on");
+    }
+    QString slitError;
+    if (restored && slit > 0 && slit != m_st.slit && !setSlit(slit, &slitError) && ok) {
+        if (error) *error = slitError;
+        ok = false;
+    }
+    m_cancel = cancel;
+    if (!restored) {
+        const QString cleanup = QStringLiteral("the deuterium lamp's mirror and lamp were not put back (%1): check the "
+                                               "instrument before measuring").arg(back.isEmpty() ? QStringLiteral("no answer") : back);
+        m_io->note("line scan: " + cleanup);
+        if (error) *error = ok || error->isEmpty() ? cleanup : *error + "; " + cleanup;
+        return false;
+    }
+    if (!ok) return false;
     s.time = QDateTime::currentDateTime();
     *out = s;
     return true;

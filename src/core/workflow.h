@@ -265,6 +265,10 @@ public:
         QJsonObject result;    // the history entry of the last finished check
         QJsonArray data;       // readings, or the line scans' points
         double prevScale = NAN;   // the simulator's time scale before the check
+        QString connection;    // the connection it was started on (connectionKey), and whether simulated
+        bool simulated = false;
+        QString blankId;       // dichromate: the acid's blank, read before the solution
+        bool stopped = false;  // Stop came while it ran (any step, also between the jobs)
     };
     const Check& check() const { return m_check; }
     QJsonObject checkJson() const;          // state.workflow.check: what is available here, the running check, last results
@@ -343,6 +347,9 @@ private:
     QJsonObject cmdCheck(const QString& cmd, const QJsonObject& r);
     QJsonObject checkAvailability() const;
     QList<Step> checkSimSteps(bool sampleIn, double dichromateMgL, bool fast) const;
+    QList<Step> checkGuard(QList<Step> steps);   // each step refused, and each result failed, after Stop
+    QString checkBusy() const;                   // checkReady, and no series, queue or open question
+    void checkConnectionChanged();               // a check of the last connection is dropped
     bool startCheck(const QString& name, const QJsonObject& params, QList<Step> steps, QString* error);
     void finishCheck(bool ok, const QString& error);
     QJsonObject dichromateSample();

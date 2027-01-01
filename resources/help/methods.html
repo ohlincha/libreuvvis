@@ -82,8 +82,8 @@ with a small interval (and a slit no wider than the band needs) when the positio
 
 <h3>Instrument check</h3>
 <p><b>Noise and drift.</b> The blank is read at one wavelength (500 nm unless chosen) and then read again and again for
-the time set (10 min unless chosen). Noise comes from the first minute: the readings minus their straight line, as RMS
-and peak to peak. Drift is the slope of a straight line through all readings, in A per hour (only from 2 min on). No
+the time set (10 min unless chosen, counted from the first reading), in the blank's cell. Noise comes from the first minute: the readings minus their straight line, as RMS
+and peak to peak (RMS = √(Σ residual² / n)). Drift is the slope of a straight line through all readings, in A per hour (only from 2 min on). No
 driver knows its instrument's specification yet, so the limits are LibreUVVis's own, the same for every instrument:
 noise RMS pass up to 0.001 A, fail above 0.002 A; peak to peak pass up to 0.005 A, fail above 0.010 A; drift pass up
 to 0.002 A/h, fail above 0.005 A/h; between the two: borderline. What it means: the smallest difference that can be
@@ -93,7 +93,8 @@ RMS) a reading scatters by more than 0.01 A; a new blank is due when the drift r
 each of its lines D<sub>β</sub> 486.00 nm and D<sub>α</sub> 656.10 nm [11], slit 0.2 nm. The line's centre is the top
 of a parabola fitted by least squares to the points above 70 % of the line's height (3 to 9 points). Ph. Eur. allows
 ±1 nm from 200 to 400 nm and ±3 nm from 400 to 800 nm [11]; pass within half of that, borderline up to it, fail
-beyond. The shift since the last check on the same instrument is shown too. Only where the deuterium lamp can light the
+beyond; the limits themselves count as inside. The shift since the last check is shown only when the instrument
+is known to be the same one (by its serial number; the GBC UV/VIS 920 reports none, so it is not compared). Only where the deuterium lamp can light the
 monochromator at these wavelengths: the GBC UV/VIS 920; on the Lambda 750 it lights the sample only below 350 nm.</p>
 <p><b>Absorbance.</b> 57.0 to 63.0 mg potassium dichromate, dried to constant mass at 130 °C, in 0.005 M sulfuric acid
 made up to 1000 mL; the blank is the acid [11]. Expected A = A(1 %, 1 cm) × c (g per 100 mL) × path length (cm), with
