@@ -159,6 +159,13 @@ bool Session::waitIdle(int timeoutMs) {
     return !isActive();
 }
 
+Capabilities Session::capabilities() const {
+    QMutexLocker l(&m_mutex);
+    if (m_connected && m_haveLiveCaps) return m_liveCaps;
+    if (auto d = makeDriver(m_kind)) return d->capabilities();
+    return {};
+}
+
 QJsonObject Session::state() const {
     const QJsonObject wf = m_ext ? m_ext->state() : QJsonObject();
     QMutexLocker l(&m_mutex);
@@ -395,6 +402,7 @@ QJsonObject Session::handleCommand(const QJsonObject& r) {
             const bool okLamp = m_driver->setLamp(name, on, &state, e);
             QMutexLocker l(&m_mutex);
             for (auto it = state.begin(); it != state.end(); ++it) m_identity[it.key()] = it.value();
+            m_liveCaps = m_driver->capabilities();
             return okLamp;
         });
         return ok({{"job", "lamp"}, {"started", true}, {"name", name}, {"on", on}});
@@ -889,6 +897,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             QMutexLocker l(&m_mutex);
             m_connected = true;
             m_identity = id;
+            m_liveCaps = m_driver->capabilities();
+            m_haveLiveCaps = true;
             m_transportDesc = m_io->describe();
             // a background from another connection (the simulator, another port) is never used on this one
             const bool cold = !id["initialised_before"].toBool(true);
@@ -1027,6 +1037,7 @@ QJsonObject Session::cmdDisconnect() {
     {
         QMutexLocker l(&m_mutex);
         m_connected = false;
+        m_haveLiveCaps = false;
         m_status = {};
         m_transportDesc.clear();
         clearReported(&m_identity);
@@ -1282,9 +1293,13 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                 // for_s counts from the first valid reading, and the last reading is at or after for_s: a 2 min
                 // reading covers 2 min (t: s since the first reading)
                 qint64 firstMs = -1;
-                double firstValidT = NAN, lastValidT = NAN, lastT = 0;
+                // readings that turn invalid later still count as time passing (lastT, not the last valid t); with no
+                // valid reading at all a timed read gives up after for_s + 60 s
+                constexpr double kNoValidGraceS = 60;
+                double firstValidT = NAN, lastT = 0;
                 const auto more = [&] {
-                    return std::isfinite(firstValidT) ? lastValidT - firstValidT < forS : lastT < forS;
+                    if (std::isfinite(firstValidT)) return lastT - firstValidT < forS;
+                    return forS > 0 && lastT < forS + kNoValidGraceS;
                 };
                 while (first || more()) {
                     if (!first && m_stop) break;
@@ -1296,7 +1311,6 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                     lastT = (ms - firstMs) / 1000.0 / scale;
                     if (std::isfinite(st.reading)) {
                         if (!std::isfinite(firstValidT)) firstValidT = lastT;
-                        lastValidT = lastT;
                     }
                     QJsonObject o{{"nm", nm}, {"ordinate", st.readingOrdinate},
                                   {"value", std::isfinite(st.reading) ? QJsonValue(st.reading) : QJsonValue()},
@@ -1346,6 +1360,11 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
                         m_connectStep = t;
                     }
                     first = false;
+                }
+                if (forS > 0 && !std::isfinite(firstValidT) && !m_stop) {
+                    *e = QStringLiteral("no valid reading at %1 nm in %2 s (light too weak or blocked?)")
+                             .arg(nm, 0, 'g', 6).arg(lastT, 0, 'f', 0);
+                    return false;
                 }
             }
             QMutexLocker l(&m_mutex);
@@ -1521,6 +1540,7 @@ void Session::finishJob(const QString& job, bool r, const QString& e) {
         m_partial = {};
         if (job == "connect" && !r) {
             m_connected = false;
+            m_haveLiveCaps = false;
         }
         if (job == "listen") m_listening = {};
         if (job == "clear" && r) m_scanArmed = false;
@@ -1626,7 +1646,10 @@ void Session::pollStatus() {   // worker thread
                 m_identity[it.key()] = it.value();
                 changed = true;
             }
-        if (changed && m_connected) changedId = m_identity;
+        if (changed && m_connected) {
+            changedId = m_identity;
+            if (m_driver) m_liveCaps = m_driver->capabilities();
+        }
     }
     m_inPoll = false;
     if (!changedId.isEmpty()) {
@@ -1666,6 +1689,7 @@ bool Session::dropIfLost() {
     {
         QMutexLocker l(&m_mutex);
         m_connected = false;
+        m_haveLiveCaps = false;
         m_status = {};
         m_transportDesc.clear();
         clearReported(&m_identity);

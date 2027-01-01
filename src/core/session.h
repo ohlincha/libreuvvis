@@ -108,6 +108,8 @@ public:
     QString kind() const;
     bool isSimulated() const;       // a simulator or a dry run answers
     QJsonObject identity() const { QMutexLocker l(&m_mutex); return m_identity; }   // what the instrument said about itself
+    // the connected driver's capabilities as it found them at connect (e.g. a VIS-only model); not connected: the kind's
+    Capabilities capabilities() const;
     // Leaving the simulator (not connected, idle): what the last, simulated, connection left is forgotten: its port,
     // identity, background and blanks, readings and spectrum, and the reconnect target. true if there was any.
     bool leaveSimulator();
@@ -166,6 +168,8 @@ private:
     bool m_simulated = false, m_dryRun = false;
     void markSimulated(Spectrum* s) const;   // caller holds m_mutex
     QJsonObject m_identity;
+    Capabilities m_liveCaps;   // copied from m_driver on the worker thread (connect, identity updates)
+    bool m_haveLiveCaps = false;
     QJsonObject m_listening;   // while listening only: instrument, port, simulated (state "listening"); m_kind etc. stay
     InstrumentStatus m_status;
     double m_statusTime = 0;

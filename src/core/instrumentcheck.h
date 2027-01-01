@@ -86,7 +86,7 @@ QString historyDir(const QString& dataRoot);
 bool appendHistory(const QString& dataRoot, const QJsonObject& entry, QString* error);
 // Newest first; instrument "" = all; n <= 0 = all
 QJsonArray readHistory(const QString& dataRoot, const QString& instrument = {}, int n = 0);
-// The last result of this check on this instrument (same serial when known, same simulated/real), or {}
+// The last result of this check on this instrument (exactly the same serial, "" only with "", same simulated/real), or {}
 QJsonObject lastResult(const QString& dataRoot, const QString& check, const QString& instrument, const QString& serial,
                        bool simulated);
 

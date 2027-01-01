@@ -176,14 +176,21 @@ CheckDialog::Part CheckDialog::part(const QString& name, const QString& title, c
     return p;
 }
 
+// a number, or what stands in for a missing one (null in the result: never shown as 0)
+static QString numOr(const QJsonValue& v, int decimals, const QString& missing) {
+    return v.isDouble() ? QString::number(v.toDouble(), 'f', decimals) : missing;
+}
+
 QString CheckDialog::values(const QJsonObject& entry) {
     const QJsonObject r = entry["result"].toObject();
     const QString c = entry["check"].toString();
     if (c == "noise") {
         const QJsonObject lim = r["limits"].toObject();
-        QString s = QStringLiteral("Noise %1 A RMS (limit %2), %3 A peak-to-peak (limit %4) at %5 nm")
-                        .arg(r["noise_rms_A"].toDouble(), 0, 'f', 5).arg(lim["rms_fail"].toDouble())
-                        .arg(r["noise_pp_A"].toDouble(), 0, 'f', 5).arg(lim["pp_fail"].toDouble()).arg(r["nm"].toDouble());
+        const QString rms = r["noise_rms_A"].isDouble() ? numOr(r["noise_rms_A"], 5, {}) + " A RMS" : QStringLiteral("RMS not measured");
+        const QString pp = r["noise_pp_A"].isDouble() ? numOr(r["noise_pp_A"], 5, {}) + " A peak-to-peak"
+                                                      : QStringLiteral("peak-to-peak not measured");
+        QString s = QStringLiteral("Noise %1 (limit %2), %3 (limit %4) at %5 nm")
+                        .arg(rms).arg(lim["rms_fail"].toDouble()).arg(pp).arg(lim["pp_fail"].toDouble()).arg(r["nm"].toDouble());
         if (r["drift_A_per_h"].isDouble())
             s += QStringLiteral(" · Drift %1 A/h (limit %2)").arg(r["drift_A_per_h"].toDouble(), 0, 'f', 5).arg(lim["drift_fail"].toDouble());
         return s + (lim["source"].toString() == "generic" ? QStringLiteral(" · generic limits") : QStringLiteral(" · instrument specification"));
@@ -204,10 +211,16 @@ QString CheckDialog::values(const QJsonObject& entry) {
     QStringList parts;
     for (const QJsonValue& v : r["points"].toArray()) {
         const QJsonObject p = v.toObject();
+        if (!p["A"].isDouble()) {
+            parts << QStringLiteral("%1 nm: no reading (expected A %2) · %3")
+                         .arg(p["nm"].toDouble()).arg(numOr(p["A_expected"], 3, QStringLiteral("?")))
+                         .arg(verdictText(p["verdict"].toString()));
+            continue;
+        }
         parts << QStringLiteral("%1 nm: A %2 (expected %3) · A(1 %, 1 cm) %4 (Ph. Eur. %5 to %6) · %7")
-                     .arg(p["nm"].toDouble()).arg(p["A"].toDouble(), 0, 'f', 3).arg(p["A_expected"].toDouble(), 0, 'f', 3)
-                     .arg(p["specific"].toDouble(), 0, 'f', 1).arg(p["specific_min"].toDouble()).arg(p["specific_max"].toDouble())
-                     .arg(verdictText(p["verdict"].toString()));
+                     .arg(p["nm"].toDouble()).arg(numOr(p["A"], 3, {})).arg(numOr(p["A_expected"], 3, QStringLiteral("?")))
+                     .arg(numOr(p["specific"], 1, QStringLiteral("no reading"))).arg(p["specific_min"].toDouble())
+                     .arg(p["specific_max"].toDouble()).arg(verdictText(p["verdict"].toString()));
     }
     return parts.join("\n");
 }
@@ -242,6 +255,8 @@ void CheckDialog::refresh() {
         status = "Blank read. Put the dichromate solution in the beam, then continue.";
     } else if (phase == "failed") {
         status = "Check not finished: " + c["error"].toString();
+    } else if (phase == "done" && !c["error"].toString().isEmpty()) {   // measured, but the files were not written
+        status = "Result not saved: " + c["error"].toString();
     }
     m_status->setText(status);
     m_status->setVisible(!status.isEmpty());

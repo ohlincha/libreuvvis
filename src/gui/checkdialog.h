@@ -24,6 +24,7 @@ public:
     using Run = std::function<QJsonObject(const QJsonObject&)>;
     CheckDialog(uvvis::Session* session, uvvis::Workflow* wf, Run run, QWidget* parent = nullptr);
     void refresh();
+    static QString values(const QJsonObject& entry);   // the numbers of one result (history entry), as shown
 
 private:
     struct Part {
@@ -36,7 +37,6 @@ private:
     };
     Part part(const QString& name, const QString& title, const QString& beam, QWidget* fields, QBoxLayout* into);
     void showResult(const Part& p, const QJsonObject& entry);
-    static QString values(const QJsonObject& entry);
 
     uvvis::Session* m_session;
     uvvis::Workflow* m_wf;

@@ -347,6 +347,7 @@ private:
     QJsonObject cmdCheck(const QString& cmd, const QJsonObject& r);
     QJsonObject checkAvailability() const;
     QList<Step> checkSimSteps(bool sampleIn, double dichromateMgL, bool fast) const;
+    QString checkToAbsorbance();   // single beam energy: to A first ("" or why not)
     QList<Step> checkGuard(QList<Step> steps);   // each step refused, and each result failed, after Stop
     QString checkBusy() const;                   // checkReady, and no series, queue or open question
     void checkConnectionChanged();               // a check of the last connection is dropped

@@ -982,6 +982,10 @@ bool LambdaSimulator::setOption(const QString& key, const QJsonValue& value, QSt
         m_module = m;
         return true;
     }
+    if (key == "overload_after") {   // after N idle readings every one answers "100001" (no reading); -1: never
+        m_overloadAfter = value.toInt(-1);
+        return true;
+    }
     if (key == "stuck") {   // nothing clears it, and DATA? is not answered (as Banshee at 13:05)
         m_armed = m_stale = m_stuck = m_silent = value.toBool();
         return true;
@@ -991,6 +995,7 @@ bool LambdaSimulator::setOption(const QString& key, const QJsonValue& value, QSt
 
 QJsonValue LambdaSimulator::option(const QString& key) const {
     if (key == "module") return m_module;
+    if (key == "overload_after") return m_overloadAfter;
     return Simulator::option(key);
 }
 
@@ -1018,7 +1023,11 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l == "DIAG:SLIT:POS?") return answer(m_mono > 860.8 ? QByteArray("20.00") : num2(m_slit + 0.01 * (m_slit >= 2)), 0.15);
     if (l == "DIAG:CBM:POS?") return answer("100", 0.1);
     if (l == "DIAG:SAMP:POS?") return answer("FRONT", 0.1);
-    if (l == "DIAG:IDLE:DATA?") return answer(fmt6(energyAt(m_mono, m_sample) + noise(m_rng)), 0.13);
+    if (l == "DIAG:IDLE:DATA?") {
+        if (m_overloadAfter == 0) return answer("100001.000000", 0.13);
+        if (m_overloadAfter > 0) --m_overloadAfter;
+        return answer(fmt6(energyAt(m_mono, m_sample) + noise(m_rng)), 0.13);
+    }
     if (l.startsWith("DIAG:") && l.endsWith("CAL?")) return answer("Date: 2026/01/01 00:00:00;Calibration: pass", 0.25);
     // start-up queries of the vendor software, answered as Banshee did on 2026-11-30 (seen); lamp hours synthetic
     if (l == "SERV:UVLA:LIFET?") return answer("2704.1", 1.8);

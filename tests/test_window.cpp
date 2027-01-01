@@ -1,5 +1,6 @@
 // The window with the instrument menu: no instrument at the start, an instrument is connected only with Connect, the
 // simulator measures, and the choice is locked while it does.
+#include "gui/checkdialog.h"
 #include "gui/instrumentmenu.h"
 #include "gui/mainwindow.h"
 #include "gui/onscreen.h"
@@ -499,6 +500,49 @@ private slots:
             QApplication::processEvents();
             start->window()->grab().save(png);
         }
+    }
+    // the check dialog: missing numbers are named, never 0; a result that could not be saved says so
+    void checkDialogMissingAndUnsaved() {
+        const QString noise = CheckDialog::values(QJsonObject{
+            {"check", "noise"},
+            {"result", QJsonObject{{"noise_rms_A", QJsonValue()}, {"noise_pp_A", QJsonValue()}, {"nm", 500},
+                                   {"limits", QJsonObject{{"rms_fail", 0.001}, {"pp_fail", 0.005}}}}}});
+        QVERIFY2(noise.contains("RMS not measured") && noise.contains("peak-to-peak not measured"), qPrintable(noise));
+        QVERIFY2(!noise.contains("0.00000"), qPrintable(noise));
+        const QString dich = CheckDialog::values(QJsonObject{
+            {"check", "dichromate"},
+            {"result", QJsonObject{{"points", QJsonArray{
+                QJsonObject{{"nm", 235}, {"A", QJsonValue()}, {"A_expected", 0.747}, {"specific", QJsonValue()},
+                            {"specific_min", 122.9}, {"specific_max", 126.2}, {"verdict", "fail"}},
+                QJsonObject{{"nm", 257}, {"A", 0.867}, {"A_expected", 0.867}, {"specific", 144.5},
+                            {"specific_min", 142.8}, {"specific_max", 146.2}, {"verdict", "pass"}}}}}}});
+        QVERIFY2(dich.contains("235 nm: no reading"), qPrintable(dich));
+        QVERIFY2(!dich.contains("A 0.000"), qPrintable(dich));
+        QVERIFY2(dich.contains("257 nm: A 0.867"), qPrintable(dich));
+
+        QTemporaryDir dir;
+        QFile blocker(dir.filePath("data"));   // a file where the data folder should be: nothing can be saved
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        blocker.close();
+        Session session;
+        session.setSimTimeScale(0.005);
+        session.setPollInterval(0);
+        Workflow wf(&session, dir.filePath("settings.ini"), dir.filePath("data"));
+        wf.setTickInterval(0);
+        session.handle({{"cmd", "connect"}, {"instrument", "uv2101pc"}, {"port", "sim"}});
+        session.waitIdle(30000);
+        QVERIFY(session.isConnected());
+        QJsonObject r = session.handle({{"cmd", "check_noise"}, {"minutes", 1}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        session.waitIdle(120000);
+        QTRY_VERIFY_WITH_TIMEOUT(wf.check().phase == "done", 30000);
+        QVERIFY(!wf.checkJson()["error"].toString().isEmpty());
+        CheckDialog dlg(&session, &wf, [&session](const QJsonObject& q) { return session.handle(q); });
+        dlg.refresh();
+        bool shown = false;
+        for (QLabel* l : dlg.findChildren<QLabel*>())
+            if (l->text().startsWith("Result not saved: ")) shown = true;
+        QVERIFY(shown);
     }
     void theSimulatorMeasures() {
         std::unique_ptr<MainWindow> w(window());

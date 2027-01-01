@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
+#include <QStringList>
 #include <algorithm>
 
 namespace uvvis::check {
@@ -236,7 +237,12 @@ QString dichromateInputError(double massMg, double volumeMl, double pathCm) {
 DichromateResult evaluateDichromate(const QVector<double>& measured, double massMg, double volumeMl, double pathCm) {
     DichromateResult r;
     const double c = dichromateGramsPer100mL(massMg, volumeMl);
-    double worstDev = 0, worstNm = NAN, aLo = 1e9, aHi = 0;
+    double aLo = 1e9, aHi = 0, maxDev = 0;
+    QStringList missing;
+    // the worst point: by verdict, then by how far it is into its own Ph. Eur. range (the ranges differ per
+    // wavelength: +-1.2 % at 257 nm, +-3.4 % at 313 nm), not by the raw percentage
+    int worstI = -1;
+    double worstMargin = -1;
     for (int i = 0; i < dichromateLines().size(); ++i) {
         const DichromateLine& d = dichromateLines()[i];
         DichromatePoint p;
@@ -246,30 +252,56 @@ DichromateResult evaluateDichromate(const QVector<double>& measured, double mass
         p.hi = d.hi;
         p.expected = expectedAbsorbance(d.specific, massMg, volumeMl, pathCm);
         p.measured = i < measured.size() ? measured[i] : NAN;
+        aLo = std::min(aLo, p.expected);
+        aHi = std::max(aHi, p.expected);
+        if (!std::isfinite(p.measured)) {   // no reading: a fail of its own, named as such
+            p.verdict = Verdict::Fail;
+            r.overall = worst(r.overall, p.verdict);
+            missing << QString::number(d.nm);
+            r.points << p;
+            continue;
+        }
         p.specific = p.measured / (c * pathCm);
         p.deviationPct = (p.specific / d.specific - 1) * 100;
         const double half = p.specific >= d.specific ? d.hi - d.specific : d.specific - d.lo;
-        p.verdict = std::isfinite(p.specific) ? grade(std::abs(p.specific - d.specific), 0.75 * half, half) : Verdict::Fail;
+        const double margin = std::abs(p.specific - d.specific) / half;   // 1 = at the Ph. Eur. limit
+        p.verdict = grade(std::abs(p.specific - d.specific), 0.75 * half, half);
         r.overall = worst(r.overall, p.verdict);
-        if (std::isfinite(p.deviationPct) && std::abs(p.deviationPct) >= std::abs(worstDev)) {
-            worstDev = p.deviationPct;
-            worstNm = d.nm;
+        maxDev = std::max(maxDev, std::abs(p.deviationPct));
+        if (worstI < 0 || int(p.verdict) > int(r.points[worstI].verdict) ||
+            (p.verdict == r.points[worstI].verdict && margin > worstMargin)) {
+            worstI = i;
+            worstMargin = margin;
         }
-        aLo = std::min(aLo, p.expected);
-        aHi = std::max(aHi, p.expected);
         r.points << p;
     }
     if (r.overall == Verdict::Pass) {
         r.meaning = QStringLiteral("Absorbances correct within %1 % (A %2 to %3, 235 to 350 nm).")
-                        .arg(std::abs(worstDev), 0, 'f', 1).arg(aLo, 0, 'f', 2).arg(aHi, 0, 'f', 2);
+                        .arg(maxDev, 0, 'f', 1).arg(aLo, 0, 'f', 2).arg(aHi, 0, 'f', 2);
         r.advice = QStringLiteral("Nothing to do.");
-    } else {
-        r.meaning = QStringLiteral("Absorbances %1 % %2 at %3 nm.")
-                        .arg(std::abs(worstDev), 0, 'f', 1).arg(worstDev > 0 ? "high" : "low").arg(worstNm);
-        r.advice = r.overall == Verdict::Borderline
-                       ? QStringLiteral("Check the weighing and the cuvettes. Repeat.")
-                       : QStringLiteral("Make a fresh solution, check the cuvettes, repeat. Still failing: have the instrument serviced.");
+        return r;
     }
+    const bool outOfRange = worstI >= 0 && r.points[worstI].verdict != Verdict::Pass;
+    QStringList parts, advice;
+    if (!missing.isEmpty()) {
+        parts << QStringLiteral("No reading at %1 nm.").arg(missing.join(", "));
+        advice << QStringLiteral("Check that light reaches the detector at %1 nm (lamp, cuvette, solution).").arg(missing.join(", "));
+    }
+    if (outOfRange) {
+        const DichromatePoint& w = r.points[worstI];
+        const bool high = w.specific >= w.nominal;
+        const double allowed = (high ? w.hi - w.nominal : w.nominal - w.lo) / w.nominal * 100;
+        parts << QStringLiteral("Absorbance %1 % %2 at %3 nm (Ph. Eur. allows %4%5 %).")
+                     .arg(std::abs(w.deviationPct), 0, 'f', 1).arg(high ? "high" : "low").arg(w.nm)
+                     .arg(high ? "+" : "\u2212").arg(allowed, 0, 'f', 1);
+        advice << (r.overall == Verdict::Borderline
+                       ? QStringLiteral("Check the weighing and the cuvettes. Repeat.")
+                       : QStringLiteral("Make a fresh solution, check the cuvettes, repeat. Still failing: have the instrument serviced."));
+    } else {
+        advice << QStringLiteral("Repeat.");
+    }
+    r.meaning = parts.join(' ');
+    r.advice = advice.join(' ');
     return r;
 }
 
@@ -329,7 +361,7 @@ QJsonObject lastResult(const QString& dataRoot, const QString& check, const QStr
     for (const QJsonValue& v : readHistory(dataRoot, instrument)) {
         const QJsonObject o = v.toObject();
         if (o["check"].toString() != check || o["simulated"].toBool() != simulated) continue;
-        if (!serial.isEmpty() && !o["serial"].toString().isEmpty() && o["serial"].toString() != serial) continue;
+        if (o["serial"].toString() != serial) continue;   // exact: an unidentified check is not this instrument's
         return o;
     }
     return {};

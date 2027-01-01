@@ -245,6 +245,90 @@ private slots:
         QCOMPARE(grade(1.0000000000000002, 1, 2), Verdict::Pass);
     }
 
+    // a missing reading is named; the worst point is the one furthest into its own Ph. Eur. range
+    void dichromateMissingAndWorst() {
+        const double c = dichromateGramsPer100mL(60, 1000);
+        QVector<double> a;
+        for (const auto& d : dichromateLines()) a << d.specific * c;
+        QVector<double> none(4, NAN);
+        DichromateResult r = evaluateDichromate(none, 60, 1000, 1);
+        QCOMPARE(r.overall, Verdict::Fail);
+        QVERIFY2(r.meaning == "No reading at 235, 257, 313, 350 nm.", qPrintable(r.meaning));
+        QVERIFY2(!r.meaning.contains("nan") && !r.meaning.contains("0.0 %"), qPrintable(r.meaning));
+        QVERIFY2(r.advice.contains("light reaches the detector"), qPrintable(r.advice));
+        QVector<double> one = a;
+        one[0] = NAN;   // 235 nm missing, the others fine
+        r = evaluateDichromate(one, 60, 1000, 1);
+        QCOMPARE(r.overall, Verdict::Fail);
+        QCOMPARE(r.points[0].verdict, Verdict::Fail);
+        QVERIFY2(r.meaning == "No reading at 235 nm.", qPrintable(r.meaning));
+        QVERIFY(toJson(r)["points"].toArray()[0].toObject()["A"].isNull());
+        // 313 nm +1.5 % (inside its +-3.4 %: pass), 257 nm +1.3 % (outside its +1.2 %: fail): 257 nm is named
+        QVector<double> b = a;
+        b[2] = 48.6 * 1.015 * c;
+        b[1] = 144.5 * 1.013 * c;
+        r = evaluateDichromate(b, 60, 1000, 1);
+        QCOMPARE(r.overall, Verdict::Fail);
+        QCOMPARE(r.points[2].verdict, Verdict::Pass);
+        QVERIFY2(r.meaning.contains("1.3 % high at 257 nm"), qPrintable(r.meaning));
+        // both borderline: the one nearer its limit, not the larger percentage
+        b = a;
+        b[2] = (48.6 + 0.8 * (50.3 - 48.6)) * c;   // +2.8 %, 80 % of its range
+        b[1] = (144.5 + 0.95 * (146.2 - 144.5)) * c;   // +1.1 %, 95 % of its range
+        r = evaluateDichromate(b, 60, 1000, 1);
+        QCOMPARE(r.overall, Verdict::Borderline);
+        QVERIFY2(r.meaning.contains("at 257 nm"), qPrintable(r.meaning));
+    }
+
+    // the last check of an instrument: exactly its serial ("" only with "")
+    void lastResultExactSerial() {
+        QTemporaryDir dir;
+        const auto add = [&](const QString& serial, const QString& verdict) {
+            QVERIFY(appendHistory(dir.path(), {{"check", "wavelength"}, {"instrument", "uv3100pc"}, {"serial", serial},
+                                               {"simulated", false}, {"verdict", verdict}}, nullptr));
+        };
+        add("123", "pass");
+        add("", "fail");
+        QCOMPARE(lastResult(dir.path(), "wavelength", "uv3100pc", "123", false)["verdict"].toString(), QStringLiteral("pass"));
+        QCOMPARE(lastResult(dir.path(), "wavelength", "uv3100pc", "", false)["verdict"].toString(), QStringLiteral("fail"));
+        QVERIFY(lastResult(dir.path(), "wavelength", "uv3100pc", "456", false).isEmpty());
+    }
+
+    // single beam energy: the dichromate check reads in A all the same (also when set so while it waited)
+    void dichromateFromEnergyMode() {
+        Rig rig("lambda750");
+        QVERIFY(rig.h({{"cmd", "set"}, {"ordinate", "E1"}})["ok"].toBool());
+        QJsonObject r = rig.h({{"cmd", "check_dichromate"}, {"mass_mg", 60.0}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY2(rig.wf->checkJson()["phase"].toString() == "waiting", qPrintable(rig.wf->checkJson()["error"].toString()));
+        QVERIFY(rig.h({{"cmd", "set"}, {"ordinate", "E1"}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "continue"}})["ok"].toBool());
+        const QJsonObject c = rig.wf->checkJson();
+        QVERIFY2(c["phase"].toString() == "done", qPrintable(c["error"].toString()));
+        const QJsonObject res = c["result"].toObject()["result"].toObject();
+        QVERIFY2(res["verdict"].toString() == "pass", qPrintable(res["meaning"].toString()));
+        QVERIFY(rig.h({{"cmd", "set"}, {"ordinate", "E1"}})["ok"].toBool());   // the noise check too
+        r = rig.h({{"cmd", "check_noise"}, {"minutes", 1}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        const QJsonObject n = rig.wf->checkJson();
+        QVERIFY2(n["phase"].toString() == "done", qPrintable(n["error"].toString()));
+        QVERIFY(n["result"].toObject()["result"].toObject()["noise_rms_A"].isDouble());
+    }
+
+    // availability from the connected instrument's capabilities; not connected: the kind's
+    void liveCapabilities() {
+        Rig rig("gbc920");
+        QVERIFY(rig.session.isConnected());
+        const Capabilities live = rig.session.capabilities();
+        QVERIFY(live.gotoWavelength);
+        QCOMPARE(rig.wf->checkJson()["available"].toObject()["dichromate"].toString(),
+                 live.minNm > 235 ? QStringLiteral("Not available: the instrument does not reach 235 nm.") : QString());
+        QVERIFY(rig.h({{"cmd", "disconnect"}})["ok"].toBool());
+        QVERIFY(!rig.session.isConnected());
+        QCOMPARE(rig.session.capabilities().maxNm, makeDriver("gbc920")->capabilities().maxNm);
+        QCOMPARE(rig.wf->checkJson()["available"].toObject()["noise"].toString(), QStringLiteral("Connect first."));
+    }
+
     void noiseRms() {   // the RMS of the detrended readings: sqrt(SSE / k)
         const NoiseResult r = evaluateNoise({0, 1, 2, 3, 4}, {0.001, -0.001, 0, -0.001, 0.001}, noiseLimits("x"));
         QVERIFY2(std::abs(r.rms - std::sqrt(4e-6 / 5)) < 1e-12, qPrintable(QString::number(r.rms, 'g', 10)));
@@ -305,6 +389,29 @@ private slots:
     }
 
     // Stop ends the noise check wherever it comes: no verdict, nothing saved
+    // a timed read ends on time when readings turn invalid after a valid one; with none at all it gives up
+    void timedReadInvalidReadings() {
+        Rig rig("lambda750");
+        QVERIFY(rig.session.isConnected());
+        QVERIFY(rig.h({{"cmd", "sim"}, {"key", "overload_after"}, {"value", 3}})["ok"].toBool());
+        QElapsedTimer t;
+        t.start();
+        QJsonObject r = rig.h({{"cmd", "read_at"}, {"nm", 500}, {"for_s", 30}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(t.elapsed() < 60000);
+        QVERIFY2(rig.session.state()["last_ok"].toBool(), qPrintable(rig.session.state()["last_error"].toString()));
+        const QJsonArray rows = rig.session.state()["readings"].toArray();
+        QVERIFY(rows.size() > 3);
+        QVERIFY(rows.last().toObject()["value"].isNull());
+        QVERIFY(rows.last().toObject()["t"].toDouble() >= 30);
+        QVERIFY(rig.h({{"cmd", "sim"}, {"key", "overload_after"}, {"value", 0}})["ok"].toBool());
+        r = rig.h({{"cmd", "read_at"}, {"nm", 500}, {"for_s", 20}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        QVERIFY(!rig.session.state()["last_ok"].toBool());
+        QVERIFY2(rig.session.state()["last_error"].toString().contains("no valid reading"),
+                 qPrintable(rig.session.state()["last_error"].toString()));
+    }
+
     void noiseStop() {
         Rig rig("uv2101pc");
         QJsonObject r = rig.session.handle({{"cmd", "check_noise"}, {"minutes", 2}});

@@ -32,9 +32,7 @@ QJsonObject Workflow::checkAvailability() const {
         const QString why = QStringLiteral("Connect first.");
         return {{"noise", why}, {"wavelength", why}, {"dichromate", why}};
     }
-    const auto drv = makeDriver(kind);
-    if (!drv) return {{"noise", "Connect first."}, {"wavelength", "Connect first."}, {"dichromate", "Connect first."}};
-    const Capabilities caps = drv->capabilities();
+    const Capabilities caps = m_session->capabilities();   // the connected instrument's (e.g. a VIS-only model)
     const bool reads = caps.gotoWavelength;
     a["noise"] = reads ? QString() : QStringLiteral("Not available on this instrument: no readings at one wavelength.");
     a["wavelength"] = check::lineCheckNote(kind, caps.lines);
@@ -110,6 +108,14 @@ QList<Workflow::Step> Workflow::checkGuard(QList<Step> steps) {
 }
 
 // Simulator only: the blank or the solution in the beam, and a faster clock for long checks
+// Single beam energy gives no absorbance: a check reads in A. Set before its procedure starts (settings are not changed
+// while one runs), and again before the dichromate solution (a change made while the check waited counts too).
+QString Workflow::checkToAbsorbance() {
+    if (!isEnergy(m_session->params())) return {};
+    const QJsonObject r = m_session->handle({{"cmd", "set"}, {"ordinate", "A"}});
+    return r["ok"].toBool() ? QString() : r["error"].toString();
+}
+
 QList<Workflow::Step> Workflow::checkSimSteps(bool sampleIn, double dichromateMgL, bool fast) const {
     if (!isSimulated()) return {};
     Session* s = m_session;
@@ -161,8 +167,7 @@ QJsonObject Workflow::cmdCheck(const QString& cmd, const QJsonObject& r) {
             return errj(QStringLiteral("nm: %1 to %2").arg(caps["min_nm"].toDouble()).arg(caps["max_nm"].toDouble()));
         if (!(minutes >= 1 && minutes <= 60)) return errj("minutes: 1 to 60");
         QList<Step> steps = checkSimSteps(false, 0, true);
-        if (isEnergy(s->params()))   // single beam energy gives no absorbance
-            steps << Step{[s] { return s->handle({{"cmd", "set"}, {"ordinate", "A"}}); }, nullptr};
+        if (const QString bad = checkToAbsorbance(); !bad.isEmpty()) return errj(bad);
         steps << Step{[s, nm] { return s->handle({{"cmd", "read_at"}, {"nm", nm}, {"blank", true}, {"zero", true}}); }, nullptr};
         // the timed readings against that blank, in the blank's cell (a cell changer does not move to the sample)
         steps << Step{[s, nm, minutes] {
@@ -197,6 +202,7 @@ QJsonObject Workflow::cmdCheck(const QString& cmd, const QJsonObject& r) {
     const QString bad = check::dichromateInputError(mass, volume, path);
     if (!bad.isEmpty()) return errj(bad);
     QList<Step> steps = checkSimSteps(false, 0, false);
+    if (const QString bad2 = checkToAbsorbance(); !bad2.isEmpty()) return errj(bad2);
     steps << Step{[s] { return s->handle({{"cmd", "read_at"}, {"nm", nmArray()}, {"blank", true}}); },
                   [this, s](QString* err) {   // the acid's blank: the solution is read against exactly this one
                       m_check.blankId = s->readBlank().id;
@@ -239,6 +245,7 @@ QJsonObject Workflow::dichromateSample() {
     // the simulator knows no path length: the same absorbance from a proportionally stronger solution
     QList<Step> steps = checkSimSteps(true, mgL * m_check.params["path_cm"].toDouble(1), false);
     const QString id = m_check.blankId;
+    if (const QString bad = checkToAbsorbance(); !bad.isEmpty()) return errj(bad);
     steps << Step{[s, id] { return s->handle({{"cmd", "read_at"}, {"nm", nmArray()}, {"blank_id", id}}); },
                   [this, s](QString*) { m_check.data = s->readings(); return true; }};
     m_check.phase = "measuring";

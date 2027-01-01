@@ -110,6 +110,7 @@ private:
     double m_sta = 800, m_int = 1, m_end = 250, m_stagedMono = 800, m_stagedSlit = 2.0, m_stagedAver = 0.2;
     bool m_running = false;
     int m_stops = 0;   // SYST:STOP in a row
+    int m_overloadAfter = -1;   // sim option overload_after: DATA? readings left before "100001" (no reading); -1 never
     bool m_armed = false, m_stale = false, m_stuck = false, m_undrained = false, m_silent = false;   // REG:SCAN:EN without RUN/STOP; armed twice -> ERROR 140 at RUN
     double m_runT0 = 0, m_dt = 0.21;
     int m_n = 0, m_delivered = 0;
