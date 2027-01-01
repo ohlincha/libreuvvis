@@ -57,7 +57,8 @@ private slots:
                                "REG:LAMP:EN", "REG:LAMP:DEP:WAV[2]  319.200000", "REG:LAMP:DEP:WAV[2]  340.000000",
                                "REG:GRAT:EN", "REG:DET:DEP:POS[2]  PMT",   // changeover tables
                                // the UV lamp off and on (approved 2026-12-04), the lamp table with the UV lamp off
-                               "REG:UVLA:STAT off", "REG:UVLA:STAT on", "REG:UVLA:EN", "REG:LAMP:DEP:WAV[2]  150.000000"})
+                               "REG:UVLA:STAT off", "REG:UVLA:STAT on", "REG:UVLA:EN", "REG:LAMP:DEP:WAV[2]  150.000000",
+                               "REG:LAMP:DEP:WAV[2]  700.000000"})   // the wavelength check (2027-01-01)
             QVERIFY2(checkLine(ok, nullptr), ok);
         // seen from the vendor, but never sent by LibreUVVis: the tungsten lamp, other lamp forms, raw I2C, clock
         for (const char* no : {"REG:VISLA:EN", "REG:VISLA:STAT off", "REG:VISLA:STAT on", "REG:UVLA:STAT  off",
@@ -217,6 +218,145 @@ private slots:
                                 "REG:LAMP:DEP:WAV[1]  3350.000000\nREG:LAMP:DEP:POS[1]  vis\n"
                                 "REG:LAMP:DEP:WAV[2]  330.000000\nREG:LAMP:DEP:POS[2]  uv\n"
                                 "REG:LAMP:DEP:WAV[3]  150.000000\nREG:LAMP:DEP:POS[3]  vis\nREG:LAMP:EN\n"));
+    }
+
+    // The wavelength check: the lamp change at 700 nm for the line scan, then back to what the instrument had (330 nm
+    // here, sent by a scan). A restore that fails is tried again on disconnect (as on quit).
+    void lineScanLampChangeRestored() {
+        TrafficLog log;
+        auto simu = std::make_unique<LambdaSimulator>();
+        simu->setTimeScale(0.01);
+        LambdaSimulator* sim = simu.get();
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        LambdaDriver d;
+        d.setTransport(&io);
+        QJsonObject id;
+        QString e;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        QVERIFY(d.capabilities().lines);
+        QVERIFY(!d.applySettings({{"lamp_change_nm", 700.0}}, nullptr, &e));   // 700 nm never as a setting
+        QVERIFY(d.applySettings({{"lamp_change_nm", 330.0}}, nullptr, &e));
+        ScanParams p;
+        p.startNm = 400;
+        p.endNm = 395;
+        p.stepNm = 1;
+        p.slitNm = 2;
+        p.integrationS = 0.2;
+        Spectrum s;
+        std::atomic_bool go{false};
+        QVERIFY2(d.scan(p, &s, {}, go, &e), qPrintable(e));
+        QCOMPARE(sim->option("lamp_change").toDouble(), 330.0);
+        int mark = int(sim->received().size());
+        QVERIFY2(d.lineScan(660, 652, 0.1, &s, {}, go, &e), qPrintable(e));
+        const QByteArray sent = sim->received().mid(mark);
+        QVERIFY(sent.contains("REG:LAMP:DEP:WAV[2]  700.000000\n"));
+        QVERIFY(sent.contains("REG:BEAM:MOD SBS\n"));
+        QVERIFY(sent.lastIndexOf("REG:LAMP:DEP:WAV[2]  330.000000\n") > sent.indexOf("REG:SCAN:RUN"));
+        QCOMPARE(sim->option("lamp_change").toDouble(), 330.0);
+        QCOMPARE(sim->option("beam").toString(), QStringLiteral("DB"));
+        QCOMPARE(s.size(), 81);
+        QVERIFY(d.lineScanNote().contains("700 nm"));
+        QVERIFY2(d.lineScanNote().contains("back at 330.0 nm"), qPrintable(d.lineScanNote()));
+        // the lamp table's EN fails when it goes back: reported, and put back on disconnect
+        QVERIFY(sim->setOption("error_on", QJsonObject{{"line", "REG:LAMP:EN"}, {"nth", 2}}, &e));
+        QVERIFY(!d.lineScan(490, 482, 0.1, &s, {}, go, &e));
+        QVERIFY2(e.contains("could not be put back to 330.0 nm"), qPrintable(e));
+        QCOMPARE(sim->option("lamp_change").toDouble(), 700.0);
+        d.disconnect();
+        QCOMPARE(sim->option("lamp_change").toDouble(), 330.0);
+        // the UV lamp off: no line scan
+        QJsonObject st;
+        QVERIFY2(d.setLamp("d2_lamp", false, &st, &e), qPrintable(e));
+        QVERIFY(!d.capabilities().lines);
+        QVERIFY(!d.lineScan(490, 482, 0.1, &s, {}, go, &e));
+        QVERIFY(e.contains("UV lamp"));
+    }
+
+    // A restore that failed: owed until done. Readings and auto zero put it back first or refuse; a lamp switch
+    // replaces the owed lamp table; a later subsystem that fails is named, with the lamp table said to be back.
+    void lineScanRestoreOwed() {
+        TrafficLog log;
+        auto simu = std::make_unique<LambdaSimulator>();
+        simu->setTimeScale(0.01);
+        LambdaSimulator* sim = simu.get();
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        LambdaDriver d;
+        d.setTransport(&io);
+        QJsonObject id, st;
+        QString e;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        Spectrum s;
+        std::atomic_bool go{false};
+        ScanParams p;
+        // readings and auto zero: refused while the lamp table can't go back, then put back first
+        QVERIFY(sim->setOption("error_on", QJsonObject{{"line", "REG:LAMP:EN"}, {"nth", 2}}, &e));
+        QVERIFY(!d.lineScan(490, 482, 0.1, &s, {}, go, &e));
+        QCOMPARE(sim->option("lamp_change").toDouble(), 700.0);
+        QVERIFY(sim->setOption("error_on", "REG:LAMP:EN", &e));
+        QVERIFY(!d.prepareReading(p, &e));
+        QVERIFY2(e.contains("lamp change of the wavelength check is not put back"), qPrintable(e));
+        QVERIFY(sim->setOption("error_on", "REG:LAMP:EN", &e));
+        QVERIFY(!d.autoZero(&e));
+        QVERIFY(sim->setOption("error_on", "REG:LAMP:EN", &e));
+        QVERIFY(!d.gotoWavelength(500, &e));
+        QCOMPARE(sim->option("lamp_change").toDouble(), 700.0);
+        QVERIFY2(d.prepareReading(p, &e), qPrintable(e));
+        QCOMPARE(sim->option("lamp_change").toDouble(), 319.2);
+        QCOMPARE(sim->option("beam").toString(), QStringLiteral("DB"));
+        QVERIFY2(d.autoZero(&e), qPrintable(e));
+        // the UV lamp switched off meanwhile: its table (150 nm) stays, the old one does not come back on disconnect
+        QVERIFY(sim->setOption("error_on", QJsonObject{{"line", "REG:LAMP:EN"}, {"nth", 2}}, &e));
+        QVERIFY(!d.lineScan(490, 482, 0.1, &s, {}, go, &e));
+        QCOMPARE(sim->option("lamp_change").toDouble(), 700.0);
+        QVERIFY2(d.setLamp("d2_lamp", false, &st, &e), qPrintable(e));
+        QCOMPARE(sim->option("lamp_change").toDouble(), 150.0);
+        QCOMPARE(sim->option("beam").toString(), QStringLiteral("SBS"));   // still owed
+        d.disconnect();
+        QCOMPARE(sim->option("lamp_change").toDouble(), 150.0);
+        QCOMPARE(sim->option("beam").toString(), QStringLiteral("DB"));
+        // the lamp table back, the beam not: said so
+        QVERIFY2(d.setLamp("d2_lamp", true, &st, &e), qPrintable(e));
+        QVERIFY(sim->setOption("error_on", QJsonObject{{"line", "REG:BEAM:EN"}, {"nth", 2}}, &e));
+        QVERIFY(!d.lineScan(490, 482, 0.1, &s, {}, go, &e));
+        QVERIFY2(e.contains("lamp change is back at 319.2 nm") && e.contains("beam setting") && !e.contains("lamp change was set"),
+                 qPrintable(e));
+        QCOMPARE(sim->option("lamp_change").toDouble(), 319.2);
+        QVERIFY(sim->setOption("error_on", "REG:BEAM:EN", &e));
+        QVERIFY(!d.prepareReading(p, &e));
+        QVERIFY2(e.contains("lamp change is back") && e.contains("beam setting"), qPrintable(e));
+        QVERIFY2(d.prepareReading(p, &e), qPrintable(e));
+        QCOMPARE(sim->option("beam").toString(), QStringLiteral("DB"));
+    }
+
+    // The UV lamp reported off at connect: no wavelength check, nothing of it sent
+    void lineScanD2OffAtConnect() {
+        TrafficLog log;
+        auto simu = std::make_unique<LambdaSimulator>();
+        simu->setTimeScale(0.01);
+        LambdaSimulator* sim = simu.get();
+        QString e;
+        QVERIFY(sim->setOption("d2_lamp", "off", &e));
+        SimTransport io(std::move(simu), false);
+        io.setLog(&log);
+        QVERIFY(io.open(nullptr));
+        LambdaDriver d;
+        d.setTransport(&io);
+        QJsonObject id, st;
+        QVERIFY2(d.connectInstrument(&id, &e), qPrintable(e));
+        QCOMPARE(id["d2_lamp"].toString(), QStringLiteral("off"));
+        QVERIFY(!d.capabilities().lines);
+        Spectrum s;
+        std::atomic_bool go{false};
+        const int mark = int(sim->received().size());
+        QVERIFY(!d.lineScan(490, 482, 0.1, &s, {}, go, &e));
+        QVERIFY(e.contains("UV lamp"));
+        QCOMPARE(int(sim->received().size()), mark);
+        QVERIFY2(d.setLamp("d2_lamp", true, &st, &e), qPrintable(e));
+        QVERIFY(d.capabilities().lines);
     }
 
     void onlyChangedSubsystemsSent() {   // as the vendor program at Start: only what changed, a changed table whole

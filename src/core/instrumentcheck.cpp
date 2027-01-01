@@ -369,7 +369,7 @@ QJsonObject lastResult(const QString& dataRoot, const QString& check, const QStr
 
 QString lineCheckNote(const QString& kind, bool available) {
     if (available) return {};
-    if (kind == "lambda750") return QStringLiteral("Not available: the deuterium lamp lights the sample only below 350 nm on this instrument.");
+    if (kind == "lambda750") return QStringLiteral("Not available while the UV lamp (deuterium) is off: switch it on and let it warm up for 30 min.");
     return QStringLiteral("Not available on this instrument: it needs single-beam readings with the deuterium lamp at 486 and 656 nm.");
 }
 

@@ -28,6 +28,7 @@ public:
 
 private:
     struct Part {
+        QLabel* beam = nullptr;      // what goes in the beam (and, on the Lambda, what the check does to the lamps)
         QLabel* note = nullptr;      // not available here: why
         QPushButton* start = nullptr;
         QLabel* verdict = nullptr;

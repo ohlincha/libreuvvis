@@ -148,6 +148,7 @@ CheckDialog::Part CheckDialog::part(const QString& name, const QString& title, c
     auto* b = new QLabel(beam);
     b->setWordWrap(true);
     left->addWidget(b);
+    p.beam = b;
     if (fields) left->addWidget(fields);
     p.note = new QLabel;
     p.note->setWordWrap(true);
@@ -233,7 +234,11 @@ void CheckDialog::showResult(const Part& p, const QJsonObject& entry) {
     if (has) {
         p.verdict->setText(verdictText(entry["verdict"].toString()) + (entry["simulated"].toBool() ? "  ·  SIMULATED" : ""));
         p.values->setText(values(entry));
-        p.meaning->setText(entry["meaning"].toString() + " " + entry["advice"].toString());
+        QString m = entry["meaning"].toString() + " " + entry["advice"].toString();
+        // the Lambda: the deuterium lamp lit the sample up to 700 nm, and the lamp change was put back
+        const QString lamp = entry["result"].toObject()["lamp"].toString();
+        if (!lamp.isEmpty()) m += "\n" + lamp;
+        p.meaning->setText(m);
     }
 }
 
@@ -255,6 +260,7 @@ void CheckDialog::refresh() {
         status = "Blank read. Put the dichromate solution in the beam, then continue.";
     } else if (phase == "failed") {
         status = "Check not finished: " + c["error"].toString();
+        if (!c["lamp"].toString().isEmpty()) status += "\n" + c["lamp"].toString();
     } else if (phase == "done" && !c["error"].toString().isEmpty()) {   // measured, but the files were not written
         status = "Result not saved: " + c["error"].toString();
     }
@@ -273,6 +279,10 @@ void CheckDialog::refresh() {
         p->last->setText(l.isEmpty() ? QStringLiteral("No earlier check.")
                                      : QStringLiteral("Last check: %1, %2").arg(when(l["time"].toString()), verdictText(l["verdict"].toString()).toLower()));
     }
+    m_lines.beam->setText(st["instrument"].toString() == "lambda750"
+                              ? QStringLiteral("Both beams empty, UV lamp on and warm. The deuterium lamp lights the sample up "
+                                               "to 700 nm during the check; the lamp change is put back afterwards.")
+                              : QStringLiteral("Both beams empty."));
     m_continue->setVisible(waiting && name == "dichromate");
     for (QWidget* w : std::initializer_list<QWidget*>{m_nm, m_minutes, m_mass, m_volume, m_path}) w->setEnabled(!busy);
     m_history->clear();

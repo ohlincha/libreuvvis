@@ -23,12 +23,14 @@ struct Rig {
     QTemporaryDir dir;
     Session session;
     std::unique_ptr<Workflow> wf;
-    explicit Rig(const QString& kind) {
+    explicit Rig(const QString& kind, const QJsonObject& simState = {}) {
         session.setSimTimeScale(0.005);
         session.setPollInterval(0);
         wf = std::make_unique<Workflow>(&session, dir.filePath("settings.ini"), dir.filePath("data"));
         wf->setTickInterval(0);
-        const QJsonObject r = session.handle({{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}});
+        QJsonObject c{{"cmd", "connect"}, {"instrument", kind}, {"port", "sim"}};
+        if (!simState.isEmpty()) c["sim_state"] = simState;
+        const QJsonObject r = session.handle(c);
         if (!r["ok"].toBool()) qWarning() << r;
         session.waitIdle(30000);
     }
@@ -177,10 +179,127 @@ private slots:
             QCOMPARE(res.contains("shift_note"), run == 1);
             if (run == 1) QVERIFY2(res["meaning"].toString().contains("instrument not identified"), qPrintable(res["meaning"].toString()));
         }
-        Rig lambda("lambda750");
-        const QJsonObject r = lambda.h({{"cmd", "check_wavelength"}});
-        QVERIFY(!r["ok"].toBool());
-        QVERIFY2(r["error"].toString().contains("350 nm"), qPrintable(r["error"].toString()));
+    }
+
+    // Lambda 750: the lamp change goes to 700 nm for the line scans and back to what the instrument had (340 nm here)
+    void lambdaWavelength() {
+        Rig rig("lambda750");
+        QVERIFY(rig.h({{"cmd", "instrument"}, {"lamp_change_nm", 340}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "scan"}, {"start", 400}, {"end", 395}, {"step", 1}})["ok"].toBool());   // sends it
+        QVERIFY2(rig.session.state()["last_ok"].toBool(), qPrintable(rig.session.state()["last_error"].toString()));
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "lamp_change"}})["value"].toDouble(), 340.0);
+        QCOMPARE(rig.wf->checkJson()["available"].toObject()["wavelength"].toString(), QString());
+        const QJsonObject r = rig.h({{"cmd", "check_wavelength"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        const QJsonObject c = rig.wf->checkJson();
+        QVERIFY2(c["phase"].toString() == "done", qPrintable(c["error"].toString() + " " + c["lamp"].toString()));
+        const QJsonObject res = c["result"].toObject()["result"].toObject();
+        QCOMPARE(res["verdict"].toString(), QStringLiteral("pass"));
+        const QJsonArray lines = res["lines"].toArray();
+        QVERIFY2(std::abs(lines[0].toObject()["found_nm"].toDouble() - 486.08) < 0.1, qPrintable(QString::number(lines[0].toObject()["found_nm"].toDouble())));
+        QVERIFY2(std::abs(lines[1].toObject()["found_nm"].toDouble() - 656.22) < 0.1, qPrintable(QString::number(lines[1].toObject()["found_nm"].toDouble())));
+        QVERIFY2(res["lamp"].toString().contains("up to 700 nm") && res["lamp"].toString().contains("back at 340.0 nm"),
+                 qPrintable(res["lamp"].toString()));
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "lamp_change"}})["value"].toDouble(), 340.0);
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "beam"}})["value"].toString(), QStringLiteral("DB"));
+        // the UV lamp off: not available, and said why
+        QVERIFY(rig.h({{"cmd", "lamp"}, {"name", "d2_lamp"}, {"on", false}})["ok"].toBool());
+        QVERIFY2(rig.wf->checkJson()["available"].toObject()["wavelength"].toString().contains("UV lamp"),
+                 qPrintable(rig.wf->checkJson()["available"].toObject()["wavelength"].toString()));
+    }
+
+    // Lambda 750: Stop during the line scan, a failure, and a dropped connection: the lamp change goes back (or, with
+    // the connection gone, is said not to be, and the next connect sends the normal table)
+    void lambdaWavelengthRestored() {
+        Rig rig("lambda750");
+        const QByteArray at700 = "REG:LAMP:DEP:WAV[2]  700.000000", back = "REG:LAMP:DEP:WAV[2]  319.200000";
+        const auto lastOut = [&rig](const QByteArray& what) {
+            int i = 0, last = -1;
+            for (const auto& e : rig.session.log()->tail(100000)) {
+                if (e.kind == "out" && e.bytes.contains(what)) last = i;
+                ++i;
+            }
+            return last;
+        };
+        // Stop
+        QVERIFY(rig.session.handle({{"cmd", "check_wavelength"}})["ok"].toBool());
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 60000 && !(lastOut(at700) >= 0 && lastOut("REG:SCAN:RUN") > lastOut(at700))) QTest::qWait(5);
+        QVERIFY(lastOut("REG:SCAN:RUN") > lastOut(at700));
+        rig.session.handle({{"cmd", "stop"}});
+        QVERIFY(rig.session.waitIdle(120000));
+        QJsonObject c = rig.wf->checkJson();
+        QCOMPARE(c["phase"].toString(), QStringLiteral("failed"));
+        QVERIFY2(c["lamp"].toString().contains("back at 319.2 nm"), qPrintable(c["lamp"].toString()));
+        QVERIFY(lastOut(back) > lastOut(at700));
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "lamp_change"}})["value"].toDouble(), 319.2);
+        // a failure: the instrument refuses the scan
+        QVERIFY(rig.h({{"cmd", "sim"}, {"key", "error_on"}, {"value", "REG:SCAN:RUN"}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "check_wavelength"}})["ok"].toBool());
+        c = rig.wf->checkJson();
+        QCOMPARE(c["phase"].toString(), QStringLiteral("failed"));
+        QVERIFY2(c["lamp"].toString().contains("back at 319.2 nm"), qPrintable(c["error"].toString() + " / " + c["lamp"].toString()));
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "lamp_change"}})["value"].toDouble(), 319.2);
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "beam"}})["value"].toString(), QStringLiteral("DB"));
+        // the lamp table's EN fails when it goes back: a reading at one wavelength puts it back first, or refuses
+        QVERIFY(rig.h({{"cmd", "sim"}, {"key", "error_on"}, {"value", QJsonObject{{"line", "REG:LAMP:EN"}, {"nth", 2}}}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "check_wavelength"}})["ok"].toBool());
+        QCOMPARE(rig.wf->checkJson()["phase"].toString(), QStringLiteral("failed"));
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "lamp_change"}})["value"].toDouble(), 700.0);
+        QVERIFY(rig.h({{"cmd", "sim"}, {"key", "error_on"}, {"value", "REG:LAMP:EN"}})["ok"].toBool());
+        rig.h({{"cmd", "read_at"}, {"nm", 500}});
+        QVERIFY(!rig.session.state()["last_ok"].toBool());
+        QVERIFY2(rig.session.state()["last_error"].toString().contains("not put back"),
+                 qPrintable(rig.session.state()["last_error"].toString()));
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "lamp_change"}})["value"].toDouble(), 700.0);
+        rig.h({{"cmd", "read_at"}, {"nm", 500}});
+        QVERIFY2(rig.session.state()["last_ok"].toBool(), qPrintable(rig.session.state()["last_error"].toString()));
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "lamp_change"}})["value"].toDouble(), 319.2);
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "beam"}})["value"].toString(), QStringLiteral("DB"));
+        // the connection drops after the lamp change went out
+        QVERIFY(rig.h({{"cmd", "sim"}, {"key", "gone_on"}, {"value", "REG:BEAM:MOD SBS"}})["ok"].toBool());
+        QVERIFY(rig.h({{"cmd", "check_wavelength"}})["ok"].toBool());
+        c = rig.wf->checkJson();
+        QCOMPARE(c["phase"].toString(), QStringLiteral("failed"));
+        QVERIFY(!rig.session.isConnected());
+        QVERIFY2(c["lamp"].toString().contains("could not be put back") && c["lamp"].toString().contains("connect again"),
+                 qPrintable(c["lamp"].toString()));
+        const int dropped = lastOut(at700);
+        QVERIFY(dropped > lastOut(back));
+        // the instrument still has the change at 700 nm (a fresh simulator would start at 319.2 nm anyway)
+        QVERIFY(rig.h({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"},
+                       {"sim_state", QJsonObject{{"lamp_change", 700.0}}}})["ok"].toBool());
+        QVERIFY(rig.session.isConnected());
+        QVERIFY(!rig.session.state().contains("line_scan_note"));   // the old note no longer holds
+        QVERIFY(lastOut(back) > dropped);   // the normal lamp table at connect, whole and in order, with its EN
+        QList<QByteArray> out;
+        int i = 0;
+        for (const auto& e : rig.session.log()->tail(100000))
+            if (i++ > dropped && e.kind == "out") out << e.bytes.trimmed();
+        const QList<QByteArray> table = {"REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000",
+                                         "REG:LAMP:DEP:POS[1]  vis", back, "REG:LAMP:DEP:POS[2]  uv",
+                                         "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN"};
+        const int at = int(out.lastIndexOf(table.first()));   // (the restore tried once before, unanswered)
+        QVERIFY(at >= 0 && at + table.size() <= out.size());
+        QCOMPARE(out.mid(at, table.size()), table);
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "lamp_change"}})["value"].toDouble(), 319.2);
+    }
+
+    // Lambda 750: the UV lamp reported off at connect: the wavelength check is not available and sends nothing
+    void lambdaWavelengthD2OffAtConnect() {
+        Rig rig("lambda750", QJsonObject{{"d2_lamp", "off"}});
+        QVERIFY(rig.session.isConnected());
+        QCOMPARE(rig.session.state()["identity"].toObject()["d2_lamp"].toString(), QStringLiteral("off"));
+        QVERIFY2(rig.wf->checkJson()["available"].toObject()["wavelength"].toString().contains("UV lamp"),
+                 qPrintable(rig.wf->checkJson()["available"].toObject()["wavelength"].toString()));
+        rig.h({{"cmd", "check_wavelength"}});
+        for (const auto& e : rig.session.log()->tail(100000))
+            QVERIFY(!(e.kind == "out" && e.bytes.contains("REG:LAMP:DEP:WAV[2]  700.000000")));
+        QCOMPARE(rig.h({{"cmd", "sim"}, {"key", "lamp_change"}})["value"].toDouble(), 319.2);
+        // switched on here: available again
+        QVERIFY(rig.h({{"cmd", "lamp"}, {"name", "d2_lamp"}, {"on", true}})["ok"].toBool());
+        QCOMPARE(rig.wf->checkJson()["available"].toObject()["wavelength"].toString(), QString());
     }
 
     void simulatedDichromate() {

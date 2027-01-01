@@ -269,6 +269,7 @@ public:
         bool simulated = false;
         QString blankId;       // dichromate: the acid's blank, read before the solution
         bool stopped = false;  // Stop came while it ran (any step, also between the jobs)
+        QString lamp;          // wavelength: what the line scans did to the lamps and that it was put back (Lambda)
     };
     const Check& check() const { return m_check; }
     QJsonObject checkJson() const;          // state.workflow.check: what is available here, the running check, last results

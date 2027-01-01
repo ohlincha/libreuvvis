@@ -148,6 +148,9 @@ public:
     // stepNm with the narrowest slit that gives a clear line; out: the signal (raw). Lamp and source as before afterwards.
     virtual bool lineScan(double fromNm, double toNm, double stepNm, Spectrum* out, const ProgressFn& progress,
                           const std::atomic_bool& stop, QString* error);
+    // After lineScan (also a failed one): what it did to the lamps and whether that was put back, for the operator;
+    // "" if nothing to say
+    virtual QString lineScanNote() const { return {}; }
     virtual bool lampMayBeOn() const { return false; }   // a lamp that disconnect() would have switched off
     // Handle anything the instrument sent on its own while idle (UV-2101PC frames need an ACK).
     virtual void pump() {}

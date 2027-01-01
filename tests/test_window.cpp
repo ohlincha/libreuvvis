@@ -544,6 +544,32 @@ private slots:
             if (l->text().startsWith("Result not saved: ")) shown = true;
         QVERIFY(shown);
     }
+    // Lambda 750: the dialog says that the deuterium lamp lights the sample up to 700 nm, and that it was put back
+    void checkDialogLambdaLamp() {
+        QTemporaryDir dir;
+        Session session;
+        session.setSimTimeScale(0.005);
+        session.setPollInterval(0);
+        Workflow wf(&session, dir.filePath("settings.ini"), dir.filePath("data"));
+        wf.setTickInterval(0);
+        session.handle({{"cmd", "connect"}, {"instrument", "lambda750"}, {"port", "sim"}});
+        session.waitIdle(30000);
+        QVERIFY(session.isConnected());
+        CheckDialog dlg(&session, &wf, [&session](const QJsonObject& q) { return session.handle(q); });
+        dlg.refresh();
+        const auto shows = [&dlg](const QString& part) {
+            for (QLabel* l : dlg.findChildren<QLabel*>())
+                if (l->text().contains(part)) return true;
+            return false;
+        };
+        QVERIFY(shows("lights the sample up to 700 nm during the check"));
+        QJsonObject r = session.handle({{"cmd", "check_wavelength"}});
+        QVERIFY2(r["ok"].toBool(), qPrintable(r["error"].toString()));
+        session.waitIdle(120000);
+        QTRY_VERIFY_WITH_TIMEOUT(wf.check().phase == "done", 30000);
+        dlg.refresh();
+        QVERIFY(shows("the lamp change is back at 319.2 nm"));
+    }
     void theSimulatorMeasures() {
         std::unique_ptr<MainWindow> w(window());
         w->session()->setSimTimeScale(0.02);

@@ -57,7 +57,7 @@ The blank is used again until the settings change or it is an hour old. The next
 **Calibration** fits a Beer–Lambert line and gives each concentration with its standard error.
 
 **Instrument ▸ Check instrument…** checks noise and drift (every instrument), the wavelength with the deuterium lamp's
-lines (GBC UV/VIS 920) and the absorbance with potassium dichromate (Ph. Eur. 2.2.25), each with a verdict, what it means
+lines (GBC UV/VIS 920, PerkinElmer Lambda 750/900) and the absorbance with potassium dichromate (Ph. Eur. 2.2.25), each with a verdict, what it means
 for measurements, and a history. Not yet tried on a real instrument.
 
 Details of each mode: [docs/measuring.md](docs/measuring.md).

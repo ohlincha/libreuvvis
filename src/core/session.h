@@ -175,6 +175,7 @@ private:
     double m_statusTime = 0;
     QString m_statusError;
     QString m_job, m_lastJob, m_lastError;
+    QString m_lineNote;   // after a line scan: what it did to the lamps and whether that was put back (driver's words)
     bool m_lastOk = true;
     int m_done = 0, m_total = 0;
     // Photometer On: needed (connect stopped at NAK), running (self-test steps arriving), its steps so far

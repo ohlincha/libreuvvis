@@ -125,6 +125,8 @@ public:
     virtual bool setOption(const QString& key, const QJsonValue& value, QString* error);
     virtual QJsonValue option(const QString& key) const;
     QByteArray received() const { return m_received; }   // everything the PC sent (for tests)
+    // A simulator that has "gone" (option gone_on, tests of a connection dropped mid-job): as the adapter pulled out
+    bool gone() const { return m_gone; }
 
 protected:
     virtual void onBytes(const QByteArray& bytes) = 0;
@@ -149,6 +151,7 @@ protected:
     double reactantAmount() const;   // with kinetics: what is left of the starting compound (band at 420 nm)
     double m_kineticsTau = 0, m_kineticsT0 = 0;
     double m_concentration = 1.0;   // option "concentration": scales the sample (calibrations)
+    std::atomic_bool m_gone{false};
 
 private:
     struct Pending { double due; QByteArray bytes; };
@@ -175,7 +178,7 @@ public:
     bool unplugged() const { return m_unplugged; }
     // Simulates the USB-serial adapter itself pulled out: the port has gone, as SerialTransport::lost() reports it.
     void setAdapterGone(bool on) { m_adapterGone = on; m_unplugged = m_unplugged || on; }
-    bool lost() const override { return m_adapterGone; }
+    bool lost() const override { return m_adapterGone || m_sim->gone(); }
 
 protected:
     bool writeRaw(const QByteArray& bytes) override;

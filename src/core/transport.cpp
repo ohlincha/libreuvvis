@@ -392,14 +392,14 @@ QString SimTransport::describe() const {
 }
 
 bool SimTransport::writeRaw(const QByteArray& bytes) {
-    if (!m_open || m_unplugged) return false;
+    if (!m_open || m_unplugged || m_sim->gone()) return false;
     m_sim->feed(bytes);
     return true;
 }
 
 QByteArray SimTransport::readRaw(int timeoutMs) {
     if (!m_open) return {};
-    if (m_unplugged) {
+    if (m_unplugged || m_sim->gone()) {
         QThread::msleep(std::min(std::max(timeoutMs, 0), 50));
         return {};
     }

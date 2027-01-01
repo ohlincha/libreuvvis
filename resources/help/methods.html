@@ -95,7 +95,15 @@ of a parabola fitted by least squares to the points above 70 % of the line's hei
 ±1 nm from 200 to 400 nm and ±3 nm from 400 to 800 nm [11]; pass within half of that, borderline up to it, fail
 beyond; the limits themselves count as inside. The shift since the last check is shown only when the instrument
 is known to be the same one (by its serial number; the GBC UV/VIS 920 reports none, so it is not compared). Only where the deuterium lamp can light the
-monochromator at these wavelengths: the GBC UV/VIS 920; on the Lambda 750 it lights the sample only below 350 nm.</p>
+monochromator at these wavelengths: the GBC UV/VIS 920 and the PerkinElmer Lambda 750/900.</p>
+<p>On the Lambda the deuterium lamp normally lights the sample only below the lamp change (300 to 350 nm). For each line
+the lamp change is moved to 700 nm and the sample beam alone (E1) is scanned with a 0.5 nm slit; then the lamp change
+and every other setting the scan changed go back to what the instrument had before (the lamp table cannot be read
+from the instrument, so this is the table last sent to it), also after Stop or a failure. The result says so. If the
+connection drops meanwhile, the check says that the lamp change was not put back; it goes back with the next
+measurement, or when the instrument is connected again (connecting sends the normal lamp table). The UV lamp must be
+on. Not yet tried on a real Lambda: whether it takes a lamp change at 700 nm is not known; if it refuses, the check
+ends with that error.</p>
 <p><b>Absorbance.</b> 57.0 to 63.0 mg potassium dichromate, dried to constant mass at 130 °C, in 0.005 M sulfuric acid
 made up to 1000 mL; the blank is the acid [11]. Expected A = A(1 %, 1 cm) × c (g per 100 mL) × path length (cm), with
 A(1 %, 1 cm) and its permitted range: 235 nm 124.5 (122.9 to 126.2), 257 nm 144.5 (142.8 to 146.2), 313 nm 48.6

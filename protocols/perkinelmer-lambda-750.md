@@ -282,7 +282,10 @@ detector change 700–900 nm, lamp change 300–350 nm, PMT gain 1–99 (E1/E2 o
 beam mask 0–100 %, attenuators 0/1/10/100 %, sample beam front/rear, beam mode DB/SBS/SBR, filters default or the
 table. Wavelengths 175–3300 nm, data interval 0.01–5 nm. As the vendor program (0.6.27): only the subsystems whose
 lines differ from what was last sent go out, a changed table whole, after `REG:SCAN:EN`. The UV lamp off/on of
-section 14 (0.6.28), only on the operator's command. Not: the tungsten lamp (`VISLA`), lamp status queries, the automatic attenuator, Programmed / Sample Table modes, I²C, the clock.
+section 14 (0.6.28), only on the operator's command. For the wavelength check only (Unreleased, after 0.8.17;
+decided 2027-01-01): the same LAMP table with `REG:LAMP:DEP:WAV[2]  700.000000`, an E1 scan of each deuterium line,
+then every changed subsystem back to the lines last sent before it (the lamp table first; no query for the table is
+known). The value 700 was never seen from the vendor program; untested on the instrument. Not: the tungsten lamp (`VISLA`), lamp status queries, the automatic attenuator, Programmed / Sample Table modes, I²C, the clock.
 
 ## 12. Not known yet
 
@@ -340,7 +343,7 @@ SAMP, FILT.
 | PbS gain | number | `REG:PBS:MOD fix`, `REG:PBS:GAIN n`, `REG:PBS:EN` |
 | Monochromator (grating) change | nm (700–900 documented) | `WAV[2]` of the SLIT, GRAT, AVER and DET tables (the detector change follows) |
 | Detector change | nm | `WAV[2]` of the AVER and DET tables |
-| Lamp change | nm (300–350 advised) | `REG:LAMP:DEP:WAV[2]` in the LAMP table |
+| Lamp change | nm (300–350 advised) | `REG:LAMP:DEP:WAV[2]` in the LAMP table (LibreUVVis's wavelength check: 700 for the line scans, then back) |
 | D2 lamp box | on/off | off: `REG:UVLA:STAT off`, `REG:UVLA:EN`, then the LAMP table with the change at 150: `REG:LAMP:MOD auto`, `NUM 3`, `WAV[1]  3350.000000`, `POS[1]  vis`, `WAV[2]  150.000000`, `POS[2]  uv`, `WAV[3]  150.000000`, `POS[3]  vis`, `REG:LAMP:EN` (seen, 2026-12-04). On: `REG:UVLA:STAT on`, `REG:UVLA:EN`; LibreUVVis then resends the LAMP table with the set lamp change (0.6.28, inferred: the UV lamp lights the sample below it again). Lines end in LF only. LibreUVVis: only on the operator's command; the state shown is the one last set (no `STAT?` query) |
 | Filter box | on/off | on: `REG:FILT:MOD auto`, `NUM 10`, `WAV[i]  …`, `POS[i]  10…1`, `EN`, twice (the first copy has 2620.8 nm for entry 2, the second 2680.8); off: the `DEF` block |
 | CBM | % (Fixed, Sample Table) | `REG:CBM:MOD fix`, `REG:CBM:POS n`, `REG:CBM:EN` |

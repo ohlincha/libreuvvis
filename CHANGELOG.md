@@ -2,6 +2,17 @@
 
 Newest first.
 
+## Unreleased
+
+- The wavelength check (deuterium lines 486.00 and 656.10 nm) now runs on the PerkinElmer Lambda 750/900 too. For each
+  line the lamp change is moved to 700 nm, so the deuterium lamp lights the sample there; the lamp change and every
+  other setting the check changed are put back right after, also after Stop or a failure. The result says so. If the
+  connection drops meanwhile, the check says the lamp change was not put back; it goes back with the next measurement
+  or when the instrument is connected again; until then a reading at one wavelength or an auto zero puts it back
+  first, or is refused. If only another setting could not be put back, the check names it and says the lamp change is
+  back. The check needs the UV lamp on, also when the instrument reports it off at connect.
+- Not yet tried on a real Lambda: whether the instrument takes a lamp change at 700 nm is not known.
+
 ## 0.8.17 (1 January 2027)
 
 - **Instrument ▸ Check instrument…**: noise and drift at one wavelength, wavelength accuracy with the deuterium lines at

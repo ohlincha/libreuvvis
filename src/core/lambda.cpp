@@ -98,6 +98,9 @@ bool checkLine(const QByteArray& line, QString* why) {
         "REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000", "REG:LAMP:DEP:POS[1]  vis",
         "REG:LAMP:DEP:POS[2]  uv", "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN",
         "REG:LAMP:DEP:WAV[2]  150.000000",
+        // the wavelength check only: the same table with the change at 700 nm, so the deuterium lamp
+        // lights the sample at its lines 486 and 656 nm; put back right after (lineScan). Value not seen from the vendor.
+        "REG:LAMP:DEP:WAV[2]  700.000000",
         // the UV (deuterium) lamp off and on, as the vendor program sends them (2026-12-04)
         "REG:UVLA:STAT off", "REG:UVLA:STAT on", "REG:UVLA:EN",
         "REG:GRAT:MOD auto", "REG:GRAT:DEP:NUM 2", "REG:GRAT:DEP:WAV[1]  3350.000000", "REG:GRAT:DEP:POS[1]  NIR",
@@ -217,7 +220,8 @@ QStringList subsystemLines(const QString& sub, const ScanParams& p, const QJsonO
                 "REG:DET:DEP:WAV[2]  " + f6(n("detector_change_nm")), "REG:DET:DEP:POS[2]  PMT", "REG:DET:EN"};
     if (sub == "LAMP")   // where each lamp lights the sample; with the UV lamp off (uv_lamp "off"), the change is at 150
         return {"REG:LAMP:MOD auto", "REG:LAMP:DEP:NUM 3", "REG:LAMP:DEP:WAV[1]  3350.000000", "REG:LAMP:DEP:POS[1]  vis",
-                "REG:LAMP:DEP:WAV[2]  " + f6(c["uv_lamp"].toString() == "off" ? 150.0 : n("lamp_change_nm")),
+                "REG:LAMP:DEP:WAV[2]  " + f6(c["uv_lamp"].toString() == "off" ? 150.0
+                                             : c["lines_lamp"].toBool() ? kLinesLampChangeNm : n("lamp_change_nm")),
                 "REG:LAMP:DEP:POS[2]  uv",
                 "REG:LAMP:DEP:WAV[3]  150.000000", "REG:LAMP:DEP:POS[3]  vis", "REG:LAMP:EN"};
     if (sub == "BEAM")
@@ -288,6 +292,7 @@ Capabilities LambdaDriver::capabilities() const {
     c.ordinates = {"A", "%T", "%R", "E1", "E2"};
     c.settings = settingsSchema();
     c.lamps = QJsonArray{QJsonObject{{"key", "d2_lamp"}, {"label", "UV lamp (deuterium)"}}};   // the tungsten lamp: never
+    c.lines = !d2Off();   // the wavelength check: the lamp change moved to 700 nm meanwhile
     c.notes = {
         "A scan measures the instrument's energy signal; measure the blank first, then samples are shown as "
         "A = log10(E_blank/E_sample) (or %T, %R = 100·E_sample/E_blank).",
@@ -314,6 +319,13 @@ QStringList LambdaDriver::connectPlan() const {
 bool LambdaDriver::applySettings(const QJsonObject& values, QJsonObject* now, QString* error) {
     QJsonObject c = m_cfg;
     for (auto it = values.begin(); it != values.end(); ++it) c[it.key()] = it.value();
+    // the lamp change stays where the vendor's documentation advises; 700 nm only during the wavelength check
+    const QJsonValue lcv = c.value("lamp_change_nm");
+    const double lc = lcv.isString() ? lcv.toString().toDouble() : lcv.toDouble(319.2);
+    if (values.contains("lines_lamp") || values.contains("uv_lamp") || !(lc >= 300 - 1e-9 && lc <= 350 + 1e-9)) {
+        if (error) *error = QStringLiteral("instrument setting refused: lamp change 300 to 350 nm");
+        return false;
+    }
     for (const QString& sub : subsystems()) {   // checked here, so a value out of range is refused at once
         for (const ScanParams& p : {ScanParams{}, [] { ScanParams q; q.ordinate = "E1"; return q; }()})
             for (const QString& l : subsystemLines(sub, p, c)) {
@@ -335,9 +347,16 @@ bool LambdaDriver::applySettings(const QJsonObject& values, QJsonObject* now, QS
     return true;
 }
 
+QJsonObject LambdaDriver::cfgNow() const {
+    QJsonObject c = m_cfg;
+    if (m_linesLamp) c["lines_lamp"] = true;
+    return c;
+}
+
 bool LambdaDriver::sendChanged(const ScanParams& p, int enTimeoutMs, QString* error) {
+    const QJsonObject cfg = cfgNow();
     for (const QString& sub : subsystems()) {
-        const QStringList lines = subsystemLines(sub, p, m_cfg);
+        const QStringList lines = subsystemLines(sub, p, cfg);
         if (m_sent.value(sub) == lines) continue;
         m_sent.remove(sub);   // half sent: sent again next time
         for (const QString& l : lines)
@@ -352,8 +371,9 @@ QStringList LambdaDriver::scanPlan(const ScanParams& p) const {
                   "REG:SCAN:MODE MONO", "REG:SCAN:STA " + QString::fromLatin1(fmt6(p.startNm)),
                   "REG:SCAN:INT " + QString::fromLatin1(fmt6(p.stepNm)), "REG:SCAN:END " + QString::fromLatin1(fmt6(p.endNm)),
                   "REG:SCAN:EN (drives to the start)"};
+    const QJsonObject cfg = cfgNow();
     for (const QString& sub : subsystems()) {
-        const QStringList lines = subsystemLines(sub, p, m_cfg);
+        const QStringList lines = subsystemLines(sub, p, cfg);
         if (m_sent.value(sub) != lines) l += lines;
     }
     l += {"REG:SCAN:RUN", QStringLiteral("REG:SCAN:DATA? polled until %1 values").arg(pointCount(p.startNm, p.endNm, p.stepNm)),
@@ -377,9 +397,12 @@ bool LambdaDriver::setLamp(const QString& key, bool on, QJsonObject* state, QStr
         return false;
     m_cfg["uv_lamp"] = on ? "on" : "off";
     const QStringList lines = subsystemLines("LAMP", {}, m_cfg);
+    // a lamp table a wavelength check could not put back: from now on the one for this lamp state is the one owed
+    if (m_restore.contains("LAMP")) m_restore["LAMP"] = lines;
     for (const QString& l : lines)
         if (!set(l.toLatin1(), l.endsWith(":EN") ? 60000 : 5000, error)) return false;
     m_sent["LAMP"] = lines;
+    m_restore.remove("LAMP");   // applied: nothing left to put back for the lamp table (other subsystems stay owed)
     (*state)["d2_lamp"] = on ? "on" : "off";
     return true;
 }
@@ -483,6 +506,10 @@ int LambdaDriver::pollStatus(int timeoutMs, QString* phase, QString* activity, Q
 
 bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
     m_cfg.remove("uv_lamp");   // not known after a new connection: the normal lamp table goes out
+    m_restore.clear();         // (that also puts back a lamp change a wavelength check left at 700 nm)
+    m_linesLamp = false;
+    m_d2AtConnect.clear();
+    m_lineNote.clear();
     // whatever the instrument still had to say from before (an aborted job, a late OK) is not for us
     {
         QByteArray stale;
@@ -622,7 +649,10 @@ bool LambdaDriver::connectInstrument(QJsonObject* id, QString* error) {
         QString e;
         if (ask(q, &a, 3000, &e)) {
             const QByteArray v = a.trimmed().toLower();
-            if (v == "on" || v == "off") (*id)[key] = QString::fromLatin1(v);
+            if (v == "on" || v == "off") {
+                (*id)[key] = QString::fromLatin1(v);
+                if (QByteArray(key) == "d2_lamp") m_d2AtConnect = QString::fromLatin1(v);   // the wavelength check reads it
+            }
         }
     }
     // the lamps' hours (read only; a missing answer leaves them out)
@@ -804,6 +834,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
     // then the settings that changed since they were last sent, as the vendor program at Start (2026-12-04)
     connectStep("sending the settings");
     if (!sendChanged(p, kEn, error)) return false;
+    if (!m_linesLamp) m_restore.clear();   // everything is as the measurement wants it: nothing left to put back
     if (!ask("REG:SCAN:RUN", &a, 10000, error)) return false;
     connectStep("scanning");
     ErrorLine runErr;
@@ -917,6 +948,7 @@ bool LambdaDriver::scan(const ScanParams& p, Spectrum* out, const ProgressFn& pr
 }
 
 bool LambdaDriver::autoZero(QString* error) {
+    if (!restorePending(error)) return false;
     pump();
     return set("REG:0TCAL:MOD MEASURE", 5000, error) && set("REG:0TCAL:EN", 90000, error) &&
            set("REG:0TCAL:SAVE", 30000, error);
@@ -927,8 +959,158 @@ bool LambdaDriver::gotoWavelength(double nm, QString* error) {
         if (error) *error = "the Lambda 750 range here is 175 to 3300 nm";
         return false;
     }
+    if (!restorePending(error)) return false;
     pump();
     return set("REG:MONO:POS " + fmt6(nm), 5000, error) && set("REG:MONO:EN", 90000, error);
+}
+
+bool LambdaDriver::prepareReading(const ScanParams&, QString* error) { return restorePending(error); }
+
+bool LambdaDriver::d2Off() const {
+    if (m_cfg.contains("uv_lamp")) return m_cfg["uv_lamp"].toString() == "off";
+    return m_d2AtConnect == "off";
+}
+
+// ======================================================================= the wavelength check
+
+// A subsystem in words, for the operator
+static QString subsystemName(const QString& sub) {
+    static const QHash<QString, QString> n{
+        {"SLIT", "slit"}, {"GRAT", "grating change"}, {"AVER", "response"}, {"DET", "detector change"},
+        {"LAMP", "lamp change"}, {"BEAM", "beam setting"}, {"MPLIER", "PMT gain"}, {"PBS", "PbS gain"},
+        {"CBM", "beam mask"}, {"SBATT", "sample beam attenuator"}, {"RBATT", "reference beam attenuator"},
+        {"SAMP", "sample position"}, {"FILT", "filter setting"}};
+    return n.value(sub, sub.toLower() + " setting");
+}
+
+static QString lampChangeOf(const QStringList& lampLines) {
+    for (const QString& l : lampLines)
+        if (l.startsWith("REG:LAMP:DEP:WAV[2]")) return QString::number(l.mid(l.lastIndexOf(' ') + 1).toDouble(), 'f', 1);
+    return {};
+}
+
+bool LambdaDriver::lineScan(double fromNm, double toNm, double stepNm, Spectrum* out, const ProgressFn& progress,
+                            const std::atomic_bool& stop, QString* error) {
+    m_lineNote.clear();
+    if (d2Off()) {
+        if (error) *error = QStringLiteral("The UV lamp (deuterium) is off: switch it on, let it warm up for 30 min, and repeat.");
+        return false;
+    }
+    if (!(fromNm > toNm) || toNm < 400 || fromNm >= kLinesLampChangeNm) {
+        if (error) *error = QStringLiteral("line scan: from > to, between 400 and %1 nm").arg(kLinesLampChangeNm);
+        return false;
+    }
+    QString why, failed;
+    if (!m_restore.isEmpty() && !restoreAfterLines(&why, &failed)) {   // an earlier check's settings first
+        m_lineNote = notBackText(failed, why) + QStringLiteral(" Connect again.");
+        if (error) *error = m_lineNote;
+        return false;
+    }
+    // What the instrument has now (the lines last sent and acknowledged; the lamp table can't be read back: no query
+    // for it is known). A subsystem not known is sent afresh by the next measurement.
+    for (const QString& sub : subsystems()) m_restore[sub] = m_sent.value(sub);
+    if (m_restore.value("LAMP").isEmpty()) m_restore["LAMP"] = subsystemLines("LAMP", {}, m_cfg);
+    const QString before = lampChangeOf(m_restore.value("LAMP"));
+    m_io->note(QStringLiteral("wavelength check: lamp change %1 nm -> %2 nm for the line scan").arg(before).arg(kLinesLampChangeNm));
+    ScanParams p;
+    p.startNm = fromNm;
+    p.endNm = toNm;
+    p.stepNm = stepNm;
+    p.slitNm = 0.5;          // the lines are about 0.3 nm wide; 0.5 nm still lets enough light through (untested)
+    p.integrationS = 0.2;
+    p.ordinate = "E1";       // the sample beam alone (single beam), both beams empty
+    Spectrum s;
+    m_linesLamp = true;
+    bool ok = scan(p, &s, progress, stop, error);
+    m_linesLamp = false;
+    const bool touched = m_sent.value("LAMP") != m_restore.value("LAMP");
+    // Afterwards, also after Stop and failures: every setting the scan changed goes back, the lamp table first.
+    // A Stop no longer cuts waits short here (scan() has let go of the stop flag).
+    const bool back = restoreAfterLines(&why, &failed);
+    if (why.isEmpty()) why = QStringLiteral("no answer");
+    if (back) {
+        if (touched)
+            m_lineNote = QStringLiteral("The deuterium lamp lit the sample up to %1 nm for the check; the lamp change is "
+                                        "back at %2 nm.").arg(kLinesLampChangeNm).arg(before);
+        m_io->note("wavelength check: settings put back, lamp change " + before + " nm");
+    } else if (m_restore.contains("LAMP")) {
+        m_lineNote = QStringLiteral("The lamp change was set to %1 nm for the check and could not be put back to %2 nm "
+                                    "(%3). It goes back with the next measurement, or when you connect again.")
+                         .arg(kLinesLampChangeNm).arg(before, why);
+    } else {   // the lamp table is back; a later subsystem is not
+        m_lineNote = QStringLiteral("The lamp change is back at %1 nm, but the %2 the check changed could not be put back "
+                                    "(%3). It goes back with the next measurement, or when you connect again.")
+                         .arg(before, subsystemName(failed), why);
+    }
+    if (!back) {
+        m_io->note("wavelength check: " + m_lineNote);
+        if (m_io->log()) m_io->log()->error(m_lineNote);
+        if (ok && error) *error = m_lineNote;
+        ok = false;
+    }
+    if (!ok) return false;
+    s.meta["source"] = "deuterium";
+    s.meta["lamp_change_during_nm"] = kLinesLampChangeNm;
+    s.meta["lamp_change_after_nm"] = before.toDouble();
+    s.meta.remove("lines_lamp");
+    *out = s;
+    return true;
+}
+
+// The subsystems a line scan changed, back to the lines the instrument had before it (m_restore), the lamp table
+// first. Stops at the first failure; what is left stays in m_restore (and out of m_sent, so a measurement resends it).
+bool LambdaDriver::restoreAfterLines(QString* why, QString* failed) {
+    QStringList order = subsystems();
+    order.removeAll("LAMP");
+    order.prepend("LAMP");
+    for (const QString& sub : order) {
+        if (!m_restore.contains(sub)) continue;
+        const QStringList want = m_restore.value(sub);
+        if (want.isEmpty()) {   // not known before: the next measurement sends its own
+            m_sent.remove(sub);
+            m_restore.remove(sub);
+            continue;
+        }
+        if (m_sent.value(sub) != want) {
+            m_sent.remove(sub);
+            for (const QString& l : want)
+                if (!set(l.toLatin1(), l.endsWith(":EN") ? 60000 : 5000, why)) {
+                    if (failed) *failed = sub;
+                    return false;
+                }
+            m_sent[sub] = want;
+        }
+        m_restore.remove(sub);
+    }
+    return true;
+}
+
+QString LambdaDriver::notBackText(const QString& failed, const QString& why) const {
+    const QString w = why.isEmpty() ? QStringLiteral("no answer") : why;
+    if (m_restore.contains("LAMP"))
+        return QStringLiteral("The lamp change of the wavelength check is not put back yet (%1).").arg(w);
+    return QStringLiteral("The lamp change is back, but the %1 the wavelength check changed is not put back yet (%2).")
+        .arg(subsystemName(failed), w);
+}
+
+bool LambdaDriver::restorePending(QString* error) {
+    if (m_restore.isEmpty()) return true;
+    QString why, failed;
+    if (restoreAfterLines(&why, &failed)) {
+        m_io->note("the settings of the wavelength check put back before the measurement");
+        return true;
+    }
+    if (error) *error = notBackText(failed, why) + QStringLiteral(" Nothing is measured until it is; connect again.");
+    return false;
+}
+
+// Also on quit: a lamp change a wavelength check could not put back is tried once more before the port closes.
+void LambdaDriver::disconnect() {
+    if (m_restore.isEmpty() || !m_io || !m_io->isOpen()) return;
+    m_stopFlag = nullptr;
+    QString why;
+    if (restoreAfterLines(&why)) m_io->note("before disconnecting: the lamp change of the wavelength check put back");
+    else m_io->note("before disconnecting: the lamp change of the wavelength check not put back (" + why + ")");
 }
 
 // ======================================================================= simulator
@@ -938,6 +1120,13 @@ double LambdaSimulator::energyAt(double nm, bool withSample) const {
     double e = 0.22 * std::exp(-std::pow((nm - 700) / 500, 2)) * (1 - std::exp(-(nm - 200) / 20));
     if (nm < 200) e = 0;
     if (m_staged.value("REG:UVLA:STAT") == "off" && nm < 330) e *= 0.03;   // the tungsten lamp alone (synthetic)
+    // the lamp change moved into the visible (the wavelength check): the deuterium lamp lights the sample there, a weak
+    // continuum with its Balmer lines (synthetic, slightly off their true 486.00 and 656.10 nm; width from the slit)
+    if (m_lampChange > 400 && nm < m_lampChange && m_staged.value("REG:UVLA:STAT") != "off") {
+        const double w = std::max(0.15, m_slit / 2.355);
+        e = 0.004 * std::exp(-(nm - 250) / 200) + 0.06 * std::exp(-0.5 * std::pow((nm - 486.08) / w, 2)) +
+            0.15 * std::exp(-0.5 * std::pow((nm - 656.22) / w, 2));
+    }
     e *= std::pow(10.0, -drift());
     if (withSample && dichromate())
         e *= std::pow(10.0, -dichromateA(nm));
@@ -982,6 +1171,29 @@ bool LambdaSimulator::setOption(const QString& key, const QJsonValue& value, QSt
         m_module = m;
         return true;
     }
+    if (key == "error_on") {   // {"line": "REG:SCAN:RUN", "nth": 1}: that line answers an error once
+        const QJsonObject o = value.toObject();
+        m_errorOn = (value.isString() ? value.toString() : o["line"].toString()).toLatin1();
+        m_errorNth = value.isString() ? 1 : o["nth"].toInt(1);
+        return true;
+    }
+    if (key == "lamp_change") {   // the change point in force, as the instrument was left
+        m_lampChange = value.toDouble();
+        return true;
+    }
+    if (key == "d2_lamp") {   // the UV lamp's state ("on"|"off")
+        const QString v = value.toString();
+        if (v != "on" && v != "off") {
+            if (error) *error = "d2_lamp=on|off";
+            return false;
+        }
+        m_staged["REG:UVLA:STAT"] = v.toLatin1();
+        return true;
+    }
+    if (key == "gone_on") {   // the connection drops when this line arrives (nothing answers it)
+        m_goneOn = value.toString().toLatin1();
+        return true;
+    }
     if (key == "overload_after") {   // after N idle readings every one answers "100001" (no reading); -1: never
         m_overloadAfter = value.toInt(-1);
         return true;
@@ -996,10 +1208,21 @@ bool LambdaSimulator::setOption(const QString& key, const QJsonValue& value, QSt
 QJsonValue LambdaSimulator::option(const QString& key) const {
     if (key == "module") return m_module;
     if (key == "overload_after") return m_overloadAfter;
+    if (key == "lamp_change") return m_lampChange;
+    if (key == "beam") return QString::fromLatin1(m_staged.value("REG:BEAM:MOD", "DB"));
     return Simulator::option(key);
 }
 
 void LambdaSimulator::handle(const QByteArray& l) {
+    if (m_gone) return;
+    if (!m_goneOn.isEmpty() && l == m_goneOn) {
+        m_gone = true;
+        return;
+    }
+    if (!m_errorOn.isEmpty() && l == m_errorOn && --m_errorNth <= 0) {
+        m_errorOn.clear();
+        return answer("ERROR: -222, \"Data out of range\"", 0.1);   // simulator only (a test control)
+    }
     std::normal_distribution<double> noise(0, 0.00015);
     auto num2 = [](double v) { return QByteArray::number(v, 'f', 2); };
     auto valueAfter = [](const QByteArray& line) { return line.mid(line.lastIndexOf(' ') + 1).toDouble(); };
@@ -1034,7 +1257,8 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l == "SERV:VISLA:LIFET?") return answer("4111.1", 1.2);
     if (l == "SERV:IICB:BASEADDR?") return answer("3", 0.1);
     if (l.startsWith("SERV:IICB:DATA")) return answer("ERROR: -241, \"Hardware missing\"", 0.1);   // the accessory probe
-    if (l == "REG:UVLA:STAT? STA" || l == "REG:VISLA:STAT? STA") return answer("on", 0.1);
+    if (l == "REG:UVLA:STAT? STA") return answer(m_staged.value("REG:UVLA:STAT", "on"), 0.1);
+    if (l == "REG:VISLA:STAT? STA") return answer("on", 0.1);
     if (l == "REG:FILT:MOD? STA") return answer("auto", 0.1);
     if (l == "REG:FILT:POS? STA") return answer("2", 0.1);
     if (l == "REG:FILT:DEP:NUM? STA") return answer("10", 0.1);
@@ -1139,6 +1363,10 @@ void LambdaSimulator::handle(const QByteArray& l) {
     if (l == "REG:SLIT:EN") { m_slit = m_stagedSlit; return answer("OK: REG", 3.4); }
     if (l == "REG:AVER:EN") { m_aver = m_stagedAver; return answer("OK: REG", 2.9); }
     if (l == "REG:0TCAL:EN") return answer("OK: REG", 4.9);
+    if (l == "REG:LAMP:EN") {   // the change point staged in the table takes effect (a mirror moves: 3 s, synthetic)
+        if (m_staged.contains("REG:LAMP:DEP:WAV[2]")) m_lampChange = m_staged.value("REG:LAMP:DEP:WAV[2]").toDouble();
+        return answer("OK: REG", 3.0);
+    }
     if (l == "REG:0TCAL:SAVE") return answer("OK: REG", 2.3);
     if (l.endsWith(":EN")) return answer("OK: REG", 3.0);
     if (l.startsWith("REG:") && l.contains(' ') && !l.contains('?')) {   // remembered for the read-back above

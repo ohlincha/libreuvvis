@@ -229,6 +229,7 @@ QJsonObject Session::state() const {
     o["last_job"] = m_lastJob;
     o["last_ok"] = m_lastOk;
     o["last_error"] = m_lastError;
+    if (!m_lineNote.isEmpty()) o["line_scan_note"] = m_lineNote;
     o["params"] = m_params.toJson();
     o["instrument_settings"] = m_instSettings;
     o["spectrum"] = m_spectrum.toJson(false);
@@ -258,7 +259,8 @@ QJsonObject Session::commandHelp() {
                     "neither: the entry last linked on this port, else the file's own; one try per connect; [answer_no=7|14] answers No once to that start-up question of the instrument (7 recalibrate, "
                     "14 initialise the file system), only when the operator chose it. A UV-2101PC "
                     "that is not initialised stops the connect (initialise.needed in state) [sim_cold=true simulates that]; "
-                    "Lambda simulator: [sim_module=2d|sphere] the detector module fitted (state.identity.module)"},
+                    "Lambda simulator: [sim_module=2d|sphere] the detector module fitted (state.identity.module); "
+                    "[sim_state={key: value}] simulator controls (see sim) set before connecting, e.g. {\"d2_lamp\": \"off\"}"},
         {"reset", "clear a scan left on the instrument (Lambda: SYST:STOP; UV-2101PC: nothing "
                   "to send while idle). A job"},
         {"quit", "LibreUVVisCLI serve only: disconnects (lamps as at disconnect) and ends it; refused while a job runs"},
@@ -296,7 +298,7 @@ QJsonObject Session::commandHelp() {
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
         {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},
         {"plan", "action=connect|scan [instrument=...]: what would be sent"},
-        {"sim", "key=sample|time_scale|dichromate|unplugged|adapter_unplugged|module value=...: simulator controls (simulated connections only; "
+        {"sim", "key=sample|time_scale|dichromate|unplugged|adapter_unplugged|module|lamp_change|d2_lamp|error_on|gone_on value=...: simulator controls (simulated connections only; "
                 "module=2d|sphere is read at the next connect)"},
         {"poll", "interval_ms=<ms>: idle status polling (0 = off)"},
     };
@@ -822,8 +824,9 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
     }
     const bool simCold = sim && r["sim_cold"].toBool(false);
     const QString simModule = sim ? r["sim_module"].toString() : QString();   // lambda750: 2d (default) or sphere
+    const QJsonObject simState = sim ? r["sim_state"].toObject() : QJsonObject();   // simulator controls, set first
     const ScanParams params = m_params;
-    startJob("connect", [this, kind, port, sim, dryRun, scale, initialise, simCold, simModule, answerNo, params, vwrEntry,
+    startJob("connect", [this, kind, port, sim, dryRun, scale, initialise, simCold, simModule, simState, answerNo, params, vwrEntry,
                          vwrSerial, vwrIni](QString* e) {
         auto driver = makeDriver(kind);
         if (auto* v = dynamic_cast<VwrDriver*>(driver.get())) {
@@ -862,6 +865,8 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
             simulator = s.get();
             if (simCold) s->setOption("cold", true, e);   // simulate a photometer that is not initialised
             if (!simModule.isEmpty() && !s->setOption("module", simModule, e)) return false;
+            for (auto it = simState.begin(); it != simState.end(); ++it)
+                if (!s->setOption(it.key(), it.value(), e)) return false;
             io = std::make_unique<SimTransport>(std::move(s), dryRun);
         } else {
             io = std::make_unique<SerialTransport>(port, driver->serialSettings());
@@ -896,6 +901,7 @@ QJsonObject Session::cmdConnect(const QJsonObject& r) {
         {
             QMutexLocker l(&m_mutex);
             m_connected = true;
+            m_lineNote.clear();   // a new connection sends the normal lamp table: an old wavelength-check note no longer holds
             m_identity = id;
             m_liveCaps = m_driver->capabilities();
             m_haveLiveCaps = true;
@@ -1146,7 +1152,7 @@ QJsonObject Session::cmdInstrumentSettings(const QJsonObject& r) {
     QJsonObject values;
     for (auto it = r.begin(); it != r.end(); ++it) {
         static const QSet<QString> notSettings = {"cmd", "id", "instrument", "port", "time_scale", "yes", "dry_run",
-                                                  "sim", "sim_module", "sim_cold", "wait", "timeout", "pretty"};
+                                                  "sim", "sim_module", "sim_cold", "sim_state", "wait", "timeout", "pretty"};
         if (notSettings.contains(it.key())) continue;
         QJsonObject def;
         for (const QJsonValue& v : schema)
@@ -1200,9 +1206,18 @@ QJsonObject Session::cmdJob(const QString& job, const QJsonObject& r) {
         if (!(from > to) || to < caps.minNm || from > caps.maxNm || !(step >= 0.02 && step <= 1))
             return err("from > to (nm, within the range), step 0.02 to 1 nm");
         auto progress = [this](int done, int total, const Spectrum& part) { setProgress(done, total, part); };
+        {
+            QMutexLocker l(&m_mutex);
+            m_lineNote.clear();
+        }
         startJob(job, [this, from, to, step, progress](QString* e) {
             Spectrum s;
-            if (!m_driver->lineScan(from, to, step, &s, progress, m_stop, e)) return false;
+            const bool done = m_driver->lineScan(from, to, step, &s, progress, m_stop, e);
+            {
+                QMutexLocker l(&m_mutex);
+                m_lineNote = m_driver->lineScanNote();
+            }
+            if (!done) return false;
             s.title = QStringLiteral("deuterium lamp %1 to %2 nm").arg(from).arg(to);
             QMutexLocker l(&m_mutex);
             markSimulated(&s);

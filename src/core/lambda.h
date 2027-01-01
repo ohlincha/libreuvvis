@@ -28,6 +28,9 @@ bool checkLine(const QByteArray& line, QString* why);   // the allowlist
 QJsonArray settingsSchema();   // the instrument settings (advanced), with the vendor program's defaults
 // The order in which the subsystems go out at Start, after REG:SCAN:EN (as the vendor program, 2026-12-04)
 const QStringList& subsystems();
+// The wavelength check only: the deuterium lamp lights the sample from this wavelength down (lamp change moved up from
+// 300-350 nm, so its lines at 486 and 656 nm can be scanned). Put back right after each line scan.
+inline constexpr double kLinesLampChangeNm = 700;
 // One subsystem's lines for these scan parameters and instrument settings (missing keys: the defaults)
 QStringList subsystemLines(const QString& subsystem, const ScanParams& p, const QJsonObject& settings);
 
@@ -44,6 +47,13 @@ public:
     QStringList scanPlan(const ScanParams& p) const override;
     bool checkCommand(const QByteArray& command, QString* why) const override;
     bool setLamp(const QString& key, bool on, QJsonObject* state, QString* error) override;
+    // The deuterium lines: the lamp change moved to 700 nm, an E1 (sample beam) scan with a 0.5 nm slit, then every
+    // setting the scan changed (the lamp table first) put back to what the instrument had before, also after Stop or
+    // a failure. If that fails, disconnect() tries again, and the next connect sends the normal table anyway.
+    bool lineScan(double fromNm, double toNm, double stepNm, Spectrum* out, const ProgressFn& progress,
+                  const std::atomic_bool& stop, QString* error) override;
+    QString lineScanNote() const override { return m_lineNote; }
+    void disconnect() override;
 
     bool connectInstrument(QJsonObject* identity, QString* error) override;
     bool status(InstrumentStatus* st, QString* error) override;
@@ -53,6 +63,9 @@ public:
               QString* error) override;
     bool autoZero(QString* error) override;
     bool gotoWavelength(double nm, QString* error) override;
+    // A reading at one wavelength (read_at): settings a wavelength check could not put back go back first; if they
+    // still can't, no reading (so none is taken with the lamp change at 700 nm)
+    bool prepareReading(const ScanParams& p, QString* error) override;
     bool readValue(InstrumentStatus* st, QString* error) override;
     void pump() override;
 
@@ -79,6 +92,18 @@ private:
     bool sendChanged(const ScanParams& p, int enTimeoutMs, QString* error);
     QJsonObject m_cfg;                    // instrument settings (advanced)
     QHash<QString, QStringList> m_sent;   // per subsystem: the lines last sent and acknowledged
+    QJsonObject cfgNow() const;           // m_cfg, with the lamp change of the wavelength check while it runs
+    bool m_linesLamp = false;             // a line scan is running: the LAMP table has the change at 700 nm
+    // what the instrument had before a line scan changed it, for the subsystems still to be put back
+    QHash<QString, QStringList> m_restore;
+    // failed: the subsystem that could not be put back (the rest after it stay in m_restore too)
+    bool restoreAfterLines(QString* why, QString* failed = nullptr);
+    // Before a measurement that does not go through scan(): what is still in m_restore goes back, or it is refused
+    bool restorePending(QString* error);
+    QString notBackText(const QString& failed, const QString& why) const;   // for the operator: what is not back
+    QString m_d2AtConnect;   // the UV lamp as the instrument reported it at connect ("on", "off", "": not known)
+    bool d2Off() const;      // the last lamp switch here, else what the instrument reported at connect
+    QString m_lineNote;
     bool sendStop(QString* error);
     bool drainScan();   // REG:SCAN:DATA? until ERROR 110 (false: silence or no 110)
     bool clearScan(QString* error) override { return sendStop(error); }
@@ -95,6 +120,9 @@ public:
     // "cold": just switched on: silent for 6 s, then Poweron, Slit calibration and 0T calibration (about 50 s at
     // time scale 1) before Ready, as in the recordings
     // "module": "2d" (standard detector module) or "sphere" (60 mm integrating sphere): what DIAG:ACC:NAM? names
+    // "lamp_change": the lamp table's change point in force (set: as the instrument was left, e.g. by an earlier
+    // wavelength check); above 400 nm the deuterium lines show. "d2_lamp": "on"|"off", the UV lamp (what
+    // REG:UVLA:STAT? STA answers)
     bool setOption(const QString& key, const QJsonValue& value, QString* error) override;
     QJsonValue option(const QString& key) const override;
 
@@ -118,6 +146,11 @@ private:
     std::mt19937 m_rng{750};
     QString m_module = "2d";   // "2d": the standard detector module (Banshee since 2026-12-07); "sphere": the 60 mm sphere
     QHash<QByteArray, QByteArray> m_staged;   // emulation: "REG:X:Y" -> last staged value
+    double m_lampChange = 319.2;   // the lamp table's change point in force (REG:LAMP:EN): the deuterium lamp below it
+    // test controls: "error_on" {"line", "nth"}: the nth such line (from now) answers an error; "gone_on": the
+    // connection drops (as the adapter pulled out) when this line arrives
+    QByteArray m_errorOn, m_goneOn;
+    int m_errorNth = 0;
 };
 
 }  // namespace uvvis

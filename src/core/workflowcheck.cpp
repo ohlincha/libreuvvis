@@ -53,6 +53,7 @@ QJsonObject Workflow::checkJson() const {
     QJsonObject o{{"available", checkAvailability()}, {"name", m_check.name}, {"phase", m_check.phase},
                   {"params", m_check.params}, {"result", mine ? res : QJsonObject()}};
     if (!m_check.error.isEmpty()) o["error"] = m_check.error;
+    if (!m_check.lamp.isEmpty()) o["lamp"] = m_check.lamp;
     const check::NoiseLimits lim = check::noiseLimits(kind);
     o["noise_limits"] = QJsonObject{{"source", lim.source}, {"rms_pass", lim.rmsPass}, {"rms_fail", lim.rmsFail},
                                     {"pp_pass", lim.ppPass}, {"pp_fail", lim.ppFail}, {"drift_pass", lim.driftPass},
@@ -263,13 +264,17 @@ void Workflow::finishCheck(bool okRun, const QString& error) {
         m_session->handle({{"cmd", "sim"}, {"key", "time_scale"}, {"value", m_check.prevScale}});
         m_session->handle({{"cmd", "sim"}, {"key", "dichromate"}, {"value", 0}});
     }
+    const QJsonObject st = m_session->state();
+    // the Lambda's lamp change, moved to 700 nm for the line scans: said that it was put back (or not), also after a
+    // failure, Stop or a dropped connection
+    if (m_check.name == "wavelength" && st["last_job"].toString() == "line_scan")
+        m_check.lamp = st["line_scan_note"].toString();
     if (!okRun || m_check.stopped) {   // never a verdict after Stop
         m_check.phase = "failed";
         m_check.error = okRun ? QStringLiteral("stopped") : error;
         emit changed();
         return;
     }
-    const QJsonObject st = m_session->state();
     const QString kind = st["instrument"].toString();
     const QString serial = st["identity"].toObject()["serial"].toString();
     const bool sim = st["simulated"].toBool();
@@ -319,6 +324,7 @@ void Workflow::finishCheck(bool okRun, const QString& error) {
         }
         const check::WavelengthResult wr = check::evaluateWavelength(found, previous);
         result = check::toJson(wr);
+        if (!m_check.lamp.isEmpty()) result["lamp"] = m_check.lamp;
         if (!identified && !last.isEmpty()) {
             result["shift_note"] = QStringLiteral("not compared: instrument not identified");
             result["meaning"] = wr.meaning + QStringLiteral(" Shift since the last check not compared: instrument not identified.");
