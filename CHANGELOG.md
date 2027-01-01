@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.8.17 (1 January 2027)
 
 - **Instrument ▸ Check instrument…**: noise and drift at one wavelength, wavelength accuracy with the deuterium lines at
   486.00 and 656.10 nm (GBC UV/VIS 920), and absorbance with potassium dichromate at 235, 257, 313 and 350 nm
