@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.8.18 (1 January 2027)
 
 - The wavelength check (deuterium lines 486.00 and 656.10 nm) now runs on the PerkinElmer Lambda 750/900 too. For each
   line the lamp change is moved to 700 nm, so the deuterium lamp lights the sample there; the lamp change and every
