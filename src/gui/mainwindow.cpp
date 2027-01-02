@@ -3176,6 +3176,7 @@ void MainWindow::askInstrument(const QString& err, bool reconnect) {
     m_askOpen = true;
     QTimer::singleShot(0, this, [this, code, reconnect, q = a >= 0 && b > a ? q.mid(a + 1, b - a - 1) : q] {
         QMessageBox box(QMessageBox::Question, "The instrument asks", q, QMessageBox::NoButton, this);
+        box.setProperty("title", QStringLiteral("The instrument asks"));   // (macOS: no window title)
         box.setInformativeText("LibreUVVis can answer only No.");
         auto* no = box.addButton("No", QMessageBox::AcceptRole);
         box.addButton(QMessageBox::Cancel);
@@ -4254,6 +4255,7 @@ void MainWindow::openFiles(const QStringList& files) {
 
 int MainWindow::ask(const OpenQuestion& q) {
     QMessageBox box(QMessageBox::Question, q.title, q.text, QMessageBox::NoButton, this);
+    box.setProperty("title", q.title);   // macOS message boxes have no window title: --remote reads this
     QList<QAbstractButton*> bs;
     for (const QString& l : q.labels) bs << box.addButton(l, QMessageBox::AcceptRole);
     box.addButton(QMessageBox::Cancel);
