@@ -2,6 +2,24 @@
 
 Newest first.
 
+## Not released
+
+- Files are read in any common text encoding (UTF-8 with or without BOM, UTF-16 with or without BOM, Latin-1) and with
+  any line end (also CR only). A UTF-8 BOM no longer costs the first point of a CSV; a CR-only CSV was read as one
+  point.
+- CSV from other programs: tab-separated files with decimal commas are read; decimal commas with commas between the
+  columns are refused with the reason (they were read as wrong numbers); a first column in cm-1 or µm is turned into
+  nm, one in eV is refused; "T%" and "T (%)" are %T (were A), "Energy" is energy; a transmittance or reflectance column
+  that does not say percent and holds only fractions is read as a fraction, with a note (as JCAMP-DX); text after the
+  data no longer changes the unit.
+- Own files opened again: %R and energy spectra come back as %R and energy (they came back as raw signal, CSV and
+  JCAMP-DX); a %T JCAMP-DX with many points above 150 % is no longer taken for a fraction; own JCAMP-DX keeps the
+  measured order, as CSV does. The day's all-spectra sheet marks a unit other than A after the name ("name (%T)") and
+  reads it back (all columns were taken as A); sheets with only A are written as before. The sheet also opens after a
+  spreadsheet saved it again (BOM, semicolons, decimal commas).
+- JCAMP-DX ##XYDATA from other programs: numbers separated by their signs ("400-0.1-0.2") and "?" were read as 0; now
+  read, as are exponents with a sign. Reflectance (##YUNITS=REFLECTANCE) is %R (was raw signal).
+
 ## 0.8.18 (1 January 2027)
 
 - The wavelength check (deuterium lines 486.00 and 656.10 nm) now runs on the PerkinElmer Lambda 750/900 too. For each

@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QStringDecoder>
 #include <algorithm>
 #include <cmath>
 
@@ -17,12 +18,70 @@ namespace {
 void setErr(QString* e, const QString& t) {
     if (e) *e = t;
 }
-QByteArray firstLine(const QString& path) {
+QString firstLine(const QString& path) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return {};
-    return f.readLine(4096).trimmed();
+    return decodeText(f.read(4096)).section('\n', 0, 0).trimmed();
+}
+// a table's separator, from its header: semicolons or tabs (a spreadsheet's export), else commas
+QChar separatorOf(const QString& header) {
+    return header.contains(';') ? QChar(';') : header.contains('\t') ? QChar('\t') : QChar(',');
+}
+QStringList cellsOf(const QString& line, QChar sep) {
+    if (sep == ',') return parseCsvLine(line);
+    QStringList c = line.split(sep);
+    for (QString& v : c) {
+        v = v.trimmed();
+        if (v.size() >= 2 && v.startsWith('"') && v.endsWith('"')) v = v.mid(1, v.size() - 2).replace("\"\"", "\"");
+    }
+    return c;
+}
+double numberOf(QString t, QChar sep, bool* ok) {   // decimal commas beside semicolons or tabs
+    t = t.trimmed();
+    if (sep != ',') t.replace(',', '.');
+    return t.toDouble(ok);
 }
 }  // namespace
+
+QString decodeText(const QByteArray& b) {
+    QString t;
+    if (b.startsWith("\xEF\xBB\xBF")) t = QString::fromUtf8(b.mid(3));
+    else if (b.startsWith("\xFF\xFE")) t = QStringDecoder(QStringConverter::Utf16LE)(b.mid(2));
+    else if (b.startsWith("\xFE\xFF")) t = QStringDecoder(QStringConverter::Utf16BE)(b.mid(2));
+    else {
+        int zeroEven = 0, zeroOdd = 0;   // UTF-16 without a BOM: ASCII text has a zero byte in every pair
+        const int n = int(std::min<qsizetype>(b.size(), 1024)) & ~1;
+        for (int i = 0; i < n; i += 2) zeroEven += b[i] == 0, zeroOdd += b[i + 1] == 0;
+        if (n >= 4 && zeroOdd > n / 4 && zeroEven == 0) t = QStringDecoder(QStringConverter::Utf16LE)(b);
+        else if (n >= 4 && zeroEven > n / 4 && zeroOdd == 0) t = QStringDecoder(QStringConverter::Utf16BE)(b);
+        else {
+            QStringDecoder utf8(QStringConverter::Utf8);
+            t = utf8(b);
+            if (utf8.hasError()) t = QString::fromLatin1(b);
+        }
+    }
+    if (t.contains('\r')) t.replace(QLatin1String("\r\n"), QLatin1String("\n")).replace('\r', '\n');
+    return t;
+}
+
+QString ordinateOfHeader(const QString& name, bool* percentSaid) {
+    const QString h = name.toLower();
+    static const QRegularExpression tPct(QStringLiteral("(^|[^a-z])t\\s*[(\\[]?\\s*%")), rPct(QStringLiteral("(^|[^a-z])r\\s*[(\\[]?\\s*%"));
+    if (percentSaid) *percentSaid = h.contains('%') || h.contains(QLatin1String("percent"));
+    if (h.contains(QLatin1String("transm")) || h.contains(QLatin1String("%t")) || h.contains(tPct)) return kPercentT;
+    if (h.contains(QLatin1String("reflect")) || h.contains(QLatin1String("%r")) || h.contains(rPct)) return QStringLiteral("%R");
+    if (h.contains(QLatin1String("raw"))) return kRaw;
+    if (h.contains(QLatin1String("energy"))) return QStringLiteral("energy");
+    return kAbs;
+}
+
+bool looksLikeFraction(const QVector<double>& y) {
+    double top = 0;
+    int above = 0;
+    for (double v : y)
+        if (std::isfinite(v)) top = std::max(top, v), above += v > 1.5;
+    return top < 10 && above <= 0.01 * y.size();
+}
 
 QString openKind(const QString& path0, QString* resolved, QString* error) {
     QString path = path0;
@@ -49,15 +108,15 @@ QString openKind(const QString& path0, QString* resolved, QString* error) {
     if (resolved) *resolved = path;
     const QString e2 = QFileInfo(path).suffix().toLower();
     if (e2 == "spc" || e2 == "jdx" || e2 == "dx" || e2 == "jcamp" || e2 == "uvd") return "spectrum";
-    const QByteArray l = firstLine(path);
+    const QString l = firstLine(path);
     if (l.startsWith("# LibreUVVis")) {
         if (l.contains(" time series ")) return "series";
         if (l.contains(" single wavelength samples")) return "samples";
         if (l.contains(" calibration ")) return "calibration";
     }
-    if (l.startsWith("wavelength_nm,") &&
-        (parseCsvLine(QString::fromUtf8(l)).size() > 2 || QFileInfo(path).completeBaseName().contains("_all_spectra")))
-        return "spectra";
+    if (l.startsWith("wavelength_nm") && l.size() > 13 && QStringLiteral(",;\t").contains(l.at(13)) &&
+        (cellsOf(l, separatorOf(l)).size() > 2 || QFileInfo(path).completeBaseName().contains("_all_spectra")))
+        return "spectra";   // also as a spreadsheet saves it again: semicolons or tabs
     if (l.startsWith("time_s,")) return "series";   // absorbance against time, saved from the plot
     return "spectrum";   // a spectrum CSV (ours or another program's two columns)
 }
@@ -69,12 +128,13 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
     s.title = QFileInfo(path).completeBaseName();
     double xf = 1, yf = 1;
     bool wavenumbers = false, micrometres = false, fractionT = false, oldOwn = false, ownFile = false;
+    QString ownOrdinate;   // ##$ORDINATE of our own files: an ordinate JCAMP-DX has no name for (energy)
     enum { None, XyPoints, XyData } mode = None;
     double firstX = NAN, lastX = NAN;
     int npoints = 0;
     QVector<QVector<double>> rows;   // XYDATA: x then ys
-    for (QByteArray raw : f.readAll().split('\n')) {
-        const QString line = QString::fromUtf8(raw.trimmed());
+    for (const QString& raw : decodeText(f.readAll()).split('\n')) {
+        const QString line = raw.trimmed();
         if (line.startsWith("##")) {
             const int eq = line.indexOf('=');
             const QString key = line.mid(2, eq - 2).trimmed().toUpper();
@@ -96,14 +156,20 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             }
             else if (key == "YUNITS") {
                 const QString u = val.toUpper().remove(' ');   // "% TRANSMITTANCE", "%T"
-                s.ordinate = u.startsWith("TRANSM") || u.startsWith("PERCENTTRANSM") || u.startsWith("%T") ? kPercentT : u.startsWith("ABS") ? kAbs : kRaw;
-                fractionT = u.startsWith("TRANSM") && !u.contains('%') && !u.contains("PERCENT");   // JCAMP-DX transmittance is a fraction (checked below)
+                const bool reflect = u.startsWith("REFLECT") || u.startsWith("PERCENTREFLECT") || u.startsWith("%R");
+                s.ordinate = u.startsWith("TRANSM") || u.startsWith("PERCENTTRANSM") || u.startsWith("%T") ? kPercentT
+                             : reflect                                                             ? QStringLiteral("%R")
+                             : u.startsWith("ABS")                                                 ? kAbs
+                                                                                                   : kRaw;
+                // JCAMP-DX transmittance and reflectance are fractions (checked below)
+                fractionT = (u.startsWith("TRANSM") || u.startsWith("REFLECT")) && !u.contains('%') && !u.contains("PERCENT");
             }
             else if (key == "XYPOINTS") mode = XyPoints;
             else if (key == "XYDATA") {
                 if (!val.contains("X++(Y..Y)")) return setErr(error, "this JCAMP-DX data form is not supported: " + val), false;
                 mode = XyData;
-            } else if (key.startsWith("$") && !key.isEmpty()) s.meta[key.mid(1).toLower()] = val;
+            } else if (key == "$ORDINATE") ownOrdinate = val;
+            else if (key.startsWith("$") && !key.isEmpty()) s.meta[key.mid(1).toLower()] = val;
             continue;
         }
         const int cm = line.indexOf("$$");   // a comment, also at the end of a data line
@@ -120,11 +186,16 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
                 s.y << (oky ? y * yf : NAN);
             }
         } else if (mode == XyData) {
-            if (data.contains(QRegularExpression("[@A-Za-z%]")))   // SQZ/DIF/DUP compression
+            // AFFN: numbers apart by spaces, commas or their signs ("400-0.1-0.2"), "?" for a missing value, exponents
+            // with a sign ("1.5E-03": SQZ has no signs, so this can't be a compressed value)
+            static const QRegularExpression affn(QStringLiteral("[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]\\d+)?|\\?"));
+            if (QString(data).remove(affn).contains(QRegularExpression("[@A-Za-z%]")))   // SQZ/DIF/DUP compression
                 return setErr(error, "compressed JCAMP-DX data is not supported"), false;
-            const QStringList p = data.split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
             QVector<double> r;
-            for (const QString& v : p) r << v.toDouble();
+            for (auto it = affn.globalMatch(data); it.hasNext();) {
+                const QString v = it.next().captured();
+                r << (v == "?" ? NAN : v.toDouble());
+            }
             if (r.size() >= 2) rows << r;
         }
     }
@@ -143,7 +214,8 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
     int above = 0;
     for (double v : s.y)
         if (std::isfinite(v)) top = std::max(top, v), above += v > 1.5;
-    if (fractionT && !oldOwn && top < 10 && above <= 0.01 * s.y.size()) {   // as the standard has it; LibreUVVis before 0.8.0 wrote percent
+    // as the standard has it; LibreUVVis before 0.8.0 wrote percent, since then always the fraction
+    if (fractionT && !oldOwn && (ownFile || (top < 10 && above <= 0.01 * s.y.size()))) {
         for (double& v : s.y) v *= 100;
         if (!ownFile) s.meta["unit_note"] = QStringLiteral("read as a fraction, 1 = 100 %T: the file does not say percent");
     }
@@ -151,7 +223,8 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
         for (double& x : s.x) x *= 1000;
     if (wavenumbers)
         for (double& x : s.x) x = x > 0 ? 1e7 / x : NAN;
-    if (s.x.size() > 1 && s.x.first() > s.x.last()) {   // ascending wavelength
+    if (ownFile && !ownOrdinate.isEmpty() && s.ordinate == kRaw) s.ordinate = ownOrdinate;
+    if (!ownFile && s.x.size() > 1 && s.x.first() > s.x.last()) {   // ascending wavelength (our own: as measured, as saved)
         std::reverse(s.x.begin(), s.x.end());
         std::reverse(s.y.begin(), s.y.end());
     }
@@ -162,24 +235,29 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
 bool readWideCsv(const QString& path, QList<Spectrum>* out, QString* error) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return setErr(error, "can't open " + path), false;
-    const QStringList lines = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+    QStringList lines = decodeText(f.readAll()).split('\n');
+    lines.removeIf([](const QString& l) { return l.trimmed().isEmpty(); });
     if (lines.isEmpty()) return setErr(error, "empty file"), false;
-    const QStringList head = parseCsvLine(lines[0].trimmed());
+    const QChar sep = separatorOf(lines[0]);
+    const QStringList head = cellsOf(lines[0].trimmed(), sep);
     QList<Spectrum> v;
+    static const QRegularExpression unitMark(QStringLiteral(" \\((A|%T|%R|raw|energy)\\)$"));   // DataStore::wideCsv
     for (int k = 1; k < head.size(); ++k) {
         Spectrum s;
         s.title = head[k];
         s.ordinate = kAbs;
+        const QRegularExpressionMatch m = unitMark.match(s.title);
+        if (m.hasMatch()) s.ordinate = m.captured(1), s.title.chop(m.capturedLength());
         v << s;
     }
     for (int i = 1; i < lines.size(); ++i) {
-        const QStringList c = parseCsvLine(lines[i].trimmed());
+        const QStringList c = cellsOf(lines[i].trimmed(), sep);
         bool ok = false;
-        const double x = c.value(0).toDouble(&ok);
+        const double x = numberOf(c.value(0), sep, &ok);
         if (!ok) continue;
         for (int k = 0; k < v.size(); ++k) {
             bool oy = false;
-            const double y = c.value(k + 1).toDouble(&oy);
+            const double y = numberOf(c.value(k + 1), sep, &oy);
             if (!oy) continue;   // this spectrum has no point here
             v[k].x << x;
             v[k].y << y;
@@ -206,7 +284,7 @@ bool readOwnCsv(const QString& path, OwnCsv* out, QString* error) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return setErr(error, "can't open " + path), false;
     OwnCsv o;
-    for (const QString& l0 : QString::fromUtf8(f.readAll()).split('\n')) {
+    for (const QString& l0 : decodeText(f.readAll()).split('\n')) {
         const QString l = l0.trimmed();
         if (l.isEmpty()) continue;
         if (l.startsWith('#') && o.columns.isEmpty()) o.header << l.mid(1).trimmed();   // after the names: data ("#1_001")

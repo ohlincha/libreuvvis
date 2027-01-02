@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QTextStream>
 #include <QtEndian>
 #include <cmath>
@@ -131,6 +132,8 @@ static QString oneLine(QString s) { return s.replace(QLatin1Char('\r'), QLatin1C
 static QString yName(const QString& ord) {
     if (ord == kAbs) return QStringLiteral("absorbance");
     if (ord == kPercentT) return QStringLiteral("transmittance_percent");
+    if (ord == QLatin1String("%R")) return QStringLiteral("reflectance_percent");
+    if (ord == QLatin1String("energy")) return QStringLiteral("energy");
     return QStringLiteral("raw_signal");
 }
 
@@ -176,15 +179,23 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
     }
     Spectrum s;
     s.title = QFileInfo(path).completeBaseName();
-    const QList<QByteArray> lines = f.readAll().split('\n');
-    for (QByteArray line : lines) {
+    bool data = false, percentSaid = true, wavenumbers = false, micrometres = false;
+    int headCells = 0;   // the number of column names before the data
+    static const QRegularExpression wn(QStringLiteral("cm-1|cm\\^-1|cm⁻¹|1/cm|wavenumber")),
+        um(QStringLiteral("µm|μm|\\(um\\)|\\[um\\]|micron|micromet")), ev(QStringLiteral("\\bev\\b|electronvolt"));
+    auto unquoted = [](QString v) {
+        v = v.trimmed();
+        if (v.size() >= 2 && v.startsWith('"') && v.endsWith('"')) v = v.mid(1, v.size() - 2);
+        return v;
+    };
+    for (QString line : decodeText(f.readAll()).split('\n')) {
         line = line.trimmed();
         if (line.isEmpty()) continue;
         if (line.startsWith('#')) {
             const int c = line.indexOf(':');
             if (c > 0) {
-                const QString key = QString::fromUtf8(line.mid(1, c - 1)).trimmed();
-                const QString val = QString::fromUtf8(line.mid(c + 1)).trimmed();
+                const QString key = line.mid(1, c - 1).trimmed();
+                const QString val = line.mid(c + 1).trimmed();
                 if (key == "instrument") s.instrument = val;
                 else if (key == "title") s.title = val;
                 else if (key == "time") s.time = QDateTime::fromString(val, Qt::ISODate);
@@ -192,22 +203,31 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
             }
             continue;
         }
-        const char sep = line.contains(';') ? ';' : (line.contains('\t') ? '\t' : ',');
-        QList<QByteArray> parts = line.split(sep);
+        const QChar sep = line.contains(';') ? ';' : (line.contains('\t') ? '\t' : ',');
+        const QStringList parts = line.split(sep);
         if (parts.size() < 2) continue;
         bool okx = false, oky = false;
-        QByteArray xs = parts[0].trimmed(), ys = parts[1].trimmed();
-        if (sep == ';') { xs.replace(',', '.'); ys.replace(',', '.'); }   // vendor CSV: semicolons, comma decimals
+        QString xs = unquoted(parts[0]), ys = unquoted(parts[1]);
+        if (sep != ',') { xs.replace(',', '.'); ys.replace(',', '.'); }   // semicolons or tabs: decimal commas
         const double xv = xs.toDouble(&okx);
         double yv = ys.toDouble(&oky);
-        if (!okx) {   // header
-            const QByteArray h = ys.toLower();
-            if (h.contains("transm") || h.contains("%t")) s.ordinate = kPercentT;
-            else if (h.contains("reflect") || h.contains("%r")) s.ordinate = QStringLiteral("%R");
-            else if (h.contains("raw")) s.ordinate = kRaw;
-            else s.ordinate = kAbs;
+        if (!okx) {   // a header line; text after the data (a footer) changes nothing
+            if (data) continue;
+            s.ordinate = ordinateOfHeader(ys, &percentSaid);
+            const QString h = xs.toLower();
+            wavenumbers = h.contains(wn);
+            micrometres = h.contains(um);
+            if (h.contains(ev)) return setErr(error, QStringLiteral("%1: the first column is an energy (eV), not a wavelength").arg(QFileInfo(path).fileName())), false;
+            headCells = int(parts.size());
             continue;
         }
+        // two column names, more numbers: decimal commas with commas between the columns ("400,5,0,25")
+        if (sep == ',' && headCells == 2)
+            for (int k = 2; k < parts.size(); ++k)
+                if (!parts[k].trimmed().isEmpty())
+                    return setErr(error, QStringLiteral("%1: decimal commas with commas between the columns: the columns can't be told apart (save it with semicolons or tabs)")
+                                             .arg(QFileInfo(path).fileName())), false;
+        data = true;
         if (!oky) yv = NAN;
         s.x.append(xv);
         s.y.append(yv);
@@ -215,6 +235,14 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
     if (s.isEmpty()) {
         setErr(error, QStringLiteral("no data in %1").arg(path));
         return false;
+    }
+    if (wavenumbers)
+        for (double& x : s.x) x = x > 0 ? 1e7 / x : NAN;
+    if (micrometres)
+        for (double& x : s.x) x *= 1000;
+    if ((s.ordinate == kPercentT || s.ordinate == QLatin1String("%R")) && !percentSaid && looksLikeFraction(s.y)) {
+        for (double& v : s.y) v *= 100;
+        s.meta["unit_note"] = QStringLiteral("read as a fraction, 1 = 100 %: the file does not say percent");
     }
     *out = s;
     return true;
@@ -241,16 +269,19 @@ QByteArray toJcamp(const Spectrum& s) {
         line("##$" + it.key().toUpper() + "=" + v);
     }
     line("##XUNITS=NANOMETERS");
-    line(QStringLiteral("##YUNITS=") + (s.ordinate == kAbs ? "ABSORBANCE" : s.ordinate == kPercentT ? "TRANSMITTANCE" : "ARBITRARY UNITS"));
+    const bool percent = s.ordinate == kPercentT || s.ordinate == QLatin1String("%R");
+    if (s.ordinate != kAbs && s.ordinate != kRaw && !percent) line("##$ORDINATE=" + s.ordinate);   // energy: no JCAMP-DX name
+    line(QStringLiteral("##YUNITS=") + (s.ordinate == kAbs ? "ABSORBANCE" : s.ordinate == kPercentT ? "TRANSMITTANCE"
+                                        : percent ? "REFLECTANCE" : "ARBITRARY UNITS"));
     line("##XFACTOR=1");
-    line(s.ordinate == kPercentT ? "##YFACTOR=0.01" : "##YFACTOR=1");   // %T stored as percent: x 0.01 = the fraction JCAMP-DX means
+    line(percent ? "##YFACTOR=0.01" : "##YFACTOR=1");   // %T, %R stored as percent: x 0.01 = the fraction JCAMP-DX means
     if (!s.isEmpty()) {
         line("##FIRSTX=" + QString::number(s.x.first(), 'f', 4));
         line("##LASTX=" + QString::number(s.x.last(), 'f', 4));
         double ymin = INFINITY, ymax = -INFINITY;
         for (double v : s.y) if (std::isfinite(v)) { ymin = std::min(ymin, v); ymax = std::max(ymax, v); }
         if (std::isfinite(ymin)) {
-            const double f = s.ordinate == kPercentT ? 0.01 : 1;   // in the units YUNITS names
+            const double f = percent ? 0.01 : 1;   // in the units YUNITS names
             line("##MINY=" + QString::number(ymin * f, 'g', 8));
             line("##MAXY=" + QString::number(ymax * f, 'g', 8));
         }

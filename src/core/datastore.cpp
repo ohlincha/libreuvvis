@@ -353,7 +353,12 @@ QByteArray DataStore::wideCsv(const QList<Spectrum>& spectra, const QStringList&
             r[k] = spectra[k].y[i];
         }
     QByteArray out = "wavelength_nm";
-    for (const QString& n : names) out += ',' + csvField(n).toUtf8();
+    static const QRegularExpression marked(QStringLiteral(" \\((A|%T|%R|raw|energy)\\)$"));
+    for (int k = 0; k < names.size(); ++k) {   // a unit other than A is marked after the name: "name (%T)"
+        const QString ord = k < spectra.size() ? spectra[k].ordinate : kAbs;
+        const bool mark = ord != kAbs || names[k].contains(marked);   // a name that ends like a mark keeps its own
+        out += ',' + csvField(mark ? names[k] + " (" + ord + ")" : names[k]).toUtf8();
+    }
     out += '\n';
     for (const auto& [key, vals] : rows) {
         out += QByteArray::number(key / 1000.0, 'g', 10);

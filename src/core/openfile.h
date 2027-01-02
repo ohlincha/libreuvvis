@@ -11,6 +11,17 @@
 
 namespace uvvis {
 
+// A text file's characters: UTF-8 (with or without BOM), UTF-16 LE/BE (with or without BOM), else Latin-1; the line
+// ends \r\n and \r become \n.
+QString decodeText(const QByteArray& bytes);
+
+// The unit a column name gives (CSV headers): "A", "%T", "%R", "raw", "energy"; "A" when it names none.
+// *percentSaid: the name says percent (a transmittance or reflectance without it may be a fraction).
+QString ordinateOfHeader(const QString& name, bool* percentSaid = nullptr);
+
+// Transmittance or reflectance values that are a fraction (1 = 100 %): none near 10, at most 1 % of them above 1.5.
+bool looksLikeFraction(const QVector<double>& y);
+
 // "spectrum", "spectra" (the all-spectra sheet), "series", "samples", "calibration"; "" if not one of ours.
 // A .json sidecar is first resolved to its data file (*resolved; the path itself otherwise).
 QString openKind(const QString& path, QString* resolved, QString* error);
