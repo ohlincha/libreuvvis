@@ -70,6 +70,11 @@ bool readCsvSpectra(const QString& path, const CsvChoices& choices, QList<Spectr
 QString unitFromWord(const QString& word);
 QString unitName(const QString& unit);   // "absorbance", "%T", "raw signal"
 
+// The spectra that can share one plot with the first (its unit); the others as "title (unit)" in *others, and the
+// sentence that names them. The first is the current spectrum everywhere (window and the open command).
+QList<Spectrum> sameUnitAsFirst(const QList<Spectrum>& v, QStringList* others);
+QString notShownNote(const Spectrum& first, const QStringList& others);   // "" without others
+
 // The window's questions when files are opened (decided here, the window only shows them). No answers: nothing to ask.
 struct OpenQuestion {
     QString title, text;

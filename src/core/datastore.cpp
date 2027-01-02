@@ -352,7 +352,7 @@ QByteArray DataStore::wideCsv(const QList<Spectrum>& spectra, const QStringList&
             if (r.isEmpty()) r = QVector<double>(spectra.size(), NAN);
             r[k] = spectra[k].y[i];
         }
-    QByteArray out = "wavelength_nm";
+    QByteArray out = "# LibreUVVis " LIBREUVVIS_VERSION " all spectra\nwavelength_nm";   // the marker: openKind
     static const QRegularExpression marked(QStringLiteral(" \\((A|%T|%R|raw|energy)\\)$"));
     for (int k = 0; k < names.size(); ++k) {   // a unit other than A is marked after the name: "name (%T)"
         const QString ord = k < spectra.size() ? spectra[k].ordinate : kAbs;

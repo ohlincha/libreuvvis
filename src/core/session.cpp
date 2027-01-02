@@ -296,7 +296,7 @@ QJsonObject Session::commandHelp() {
         {"save", "path=<file.csv|file.jdx> [which=current|background] [ordinate=A|%T|raw]"},
         {"open", "path=<file.SPC|file.csv> [unit=absorbance|transmittance|raw] [decimal_comma=true|comma_separated=true]: "
                  "show a file (the window too); every data column of a CSV is a spectrum (\"spectra\"), SD/error/n columns "
-                 "left out; unit: for columns without one (else the preselection, with a note); a first line such as "
+                 "left out; the first is the current spectrum; columns in another unit than the first are not opened (\"not_shown\"); unit: for columns without one (else the preselection, with a note); a first line such as "
                  "\"400,5,0,25\" without a header is refused unless decimal_comma or comma_separated says which"},
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
         {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},
@@ -1778,6 +1778,9 @@ QJsonObject Session::cmdOpen(const QJsonObject& r) {
         if (info.commasAsked) e += " (decimal_comma=true or comma_separated=true)";
         return err(e);
     }
+    QStringList others;   // the window shows one unit: the first spectrum's (the current one); the others are said, not opened
+    v = sameUnitAsFirst(v, &others);
+    if (!others.isEmpty()) info.notes << notShownNote(v.first(), others);
     {
         QMutexLocker l(&m_mutex);
         m_spectrum = v.first();
@@ -1795,6 +1798,7 @@ QJsonObject Session::cmdOpen(const QJsonObject& r) {
     if (!notes.isEmpty()) o["notes"] = QJsonArray::fromStringList(notes);
     if (!info.leftOut.isEmpty()) o["left_out"] = QJsonArray::fromStringList(info.leftOut);
     if (!info.noUnit.isEmpty()) o["no_unit"] = QJsonArray::fromStringList(info.noUnit);
+    if (!others.isEmpty()) o["not_shown"] = QJsonArray::fromStringList(others);
     return ok(o);
 }
 

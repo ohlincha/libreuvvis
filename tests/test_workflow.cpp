@@ -259,10 +259,11 @@ private slots:
         QFile out(path);
         QVERIFY(out.open(QIODevice::ReadOnly));
         const QList<QByteArray> lines = out.readAll().trimmed().split('\n');
-        QCOMPARE(lines[0], QByteArray("wavelength_nm,x_001,y_001"));
-        QCOMPARE(lines.size(), 5);   // 350, 400, 450, 500
-        QCOMPARE(lines[1], QByteArray("350,,0.9"));
-        QCOMPARE(lines[4], QByteArray("500,0.1,"));
+        QVERIFY(lines[0].startsWith("# LibreUVVis ") && lines[0].endsWith(" all spectra"));   // the marker File > Open knows
+        QCOMPARE(lines[1], QByteArray("wavelength_nm,x_001,y_001"));
+        QCOMPARE(lines.size(), 6);   // 350, 400, 450, 500
+        QCOMPARE(lines[2], QByteArray("350,,0.9"));
+        QCOMPARE(lines[5], QByteArray("500,0.1,"));
         // a second export doesn't overwrite the first
         QString path2;
         QVERIFY(store.exportDay(day, "Test Person", &path2, &cols, &e));

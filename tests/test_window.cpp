@@ -236,6 +236,65 @@ private slots:
         }));
         QTRY_VERIFY(shows("read as absorbance, as chosen"));
     }
+    // Review 01-02: the first column is the current spectrum (File > Open and the open command alike); a column in another
+    // unit is not opened and the message says so; "wavelength_nm,..." of another program is read as the rest
+    void openedColumnsReview() {
+        std::unique_ptr<MainWindow> w(window());
+        const auto shows = [&w](const QString& t) {
+            for (const QLabel* l : w->findChildren<QLabel*>())
+                if (l->isVisible() && l->text().contains(t)) return true;
+            return false;
+        };
+        const auto onPlot = [&w](const QString& title, bool main) {   // main: the main trace (the current spectrum)
+            for (const PlotWidget* p : w->findChildren<PlotWidget*>()) {
+                const QVector<Spectrum> v = p->shownSpectra();
+                for (int i = 0; i < v.size(); ++i)
+                    if (v[i].title == title && (!main || i == v.size() - 1)) return true;
+            }
+            return false;
+        };
+        const auto file = [this](const char* name, const QByteArray& text) {
+            QFile f(m_dir.filePath(name));
+            if (f.open(QIODevice::WriteOnly)) f.write(text);
+            return f.fileName();
+        };
+        QStringList asked, answers;
+        QTimer clicker;
+        connect(&clicker, &QTimer::timeout, this, [&] {
+            auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!m || answers.isEmpty()) return;
+            asked << m->windowTitle() + ": " + m->text();
+            const QString a = answers.takeFirst();
+            for (QAbstractButton* b : m->buttons())
+                if (b->text().startsWith(a)) return b->click();
+            m->reject();
+        });
+        clicker.start(20);
+        answers = {"Raw signal"};
+        w->openPath(file("mixed.csv", "nm,Abs,%T,Counts\n400,0.5,31.6,1200\n410,0.6,25.1,1100\n"));
+        QCOMPARE(asked.size(), 1);
+        QVERIFY(shows("Opened 1 of 3 spectra from mixed.csv."));
+        QVERIFY(shows("Not shown, one plot has one unit (absorbance, as Abs): %T (%T), Counts (raw signal)."));
+        QVERIFY(onPlot("Abs", true) && !onPlot("Counts", false) && !onPlot("%T", false));
+        asked.clear();
+        answers = {"Raw signal"};
+        w->openPath(file("wl.csv", "wavelength_nm,Intensity,SD,n\n400,1200,12,3\n410,1100,10,3\n"));
+        QCOMPARE(asked.size(), 1);   // the unit question, as for any other program's file
+        QVERIFY(shows("Left out, not spectra: SD, n."));
+        QVERIFY(shows("2 points · raw"));   // the current spectrum (raw signal is not drawn unless asked for)
+        clicker.stop();
+        w->openPath(file("first.csv", "nm,First (A),Second (A)\n400,0.1,0.9\n410,0.2,0.8\n"));
+        QVERIFY(onPlot("First (A)", true) && onPlot("Second (A)", false));
+        const QString two = file("two.csv", "nm,One (A),Two (A)\n400,0.1,0.9\n410,0.2,0.8\n");
+        QVERIFY(outside([&]() -> QString {
+            QJsonObject r = ask("open", {}, {{"path", two}});
+            if (!r["ok"].toBool()) return text(r);
+            r = ask("spectrum");
+            if (r["spectrum"].toObject()["title"] != "One (A)") return "current " + text(r);
+            return {};
+        }));
+        QTRY_VERIFY(onPlot("One (A)", true));
+    }
     // The commands come from a second thread, as from the command line; the window's thread runs its event loop meanwhile
     // (a dialog that is opened stays open, and the next command answers it). A watchdog names what is open.
     static QJsonObject ask(const QString& cmd, const QStringList& args = {}, const QJsonObject& more = {}) {

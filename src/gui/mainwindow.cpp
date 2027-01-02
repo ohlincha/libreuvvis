@@ -4244,22 +4244,28 @@ int MainWindow::ask(const OpenQuestion& q) {
     return i;
 }
 
-// Opened spectra on the plot (Spectrum mode), the last one as the current; the notes in the message line.
-void MainWindow::showOpened(const QList<Spectrum>& v, const QString& path, const QStringList& notes) {
-    if (v.isEmpty()) return;
+// Opened spectra on the plot (Spectrum mode), the first one as the current (as the open command from outside has it);
+// those in another unit than the first are not opened (one plot, one unit), the message names them; the notes there too.
+void MainWindow::showOpened(const QList<Spectrum>& all, const QString& path, const QStringList& notes0) {
+    if (all.isEmpty()) return;
+    QStringList others;
+    const QList<Spectrum> v = sameUnitAsFirst(all, &others);
+    QStringList notes = notes0;
+    if (!others.isEmpty()) notes << notShownNote(v.first(), others);
+    const QString opened = others.isEmpty() ? QStringLiteral("Opened %1 spectra from %2.").arg(v.size()).arg(QFileInfo(path).fileName())
+                                            : QStringLiteral("Opened %1 of %2 spectra from %3.").arg(v.size()).arg(all.size()).arg(QFileInfo(path).fileName());
     if (m_mode != 0) setMode(0);
     if (v.size() == 1) {
         showSpectrum(v.first(), path, "file");
         m_readout->setProperty("saved", true);
         updateReadout();
+        if (!others.isEmpty()) notes.prepend(opened);
         if (!notes.isEmpty()) message(notes.join(' '));
         return;
     }
-    for (const Spectrum& sp : v) {
-        if (!m_current.isEmpty()) m_previous = m_current;
-        m_current = sp;
-        m_singles << sp;
-    }
+    for (int i = int(v.size()) - 1; i >= 0; --i) m_singles << v[i];   // the first last: the main trace
+    m_current = v.first();
+    m_previous = v[1];
     while (m_singles.size() > kMaxSingles) m_singles.removeFirst();
     m_plot->setSpectra(m_current, m_previous);
     showSingles();
@@ -4269,7 +4275,7 @@ void MainWindow::showOpened(const QList<Spectrum>& v, const QString& path, const
     m_readout->setProperty("saved", true);
     updateReadout();
     updateRatio();
-    message((QStringList{QStringLiteral("Opened %1 spectra from %2.").arg(v.size()).arg(QFileInfo(path).fileName())} + notes).join(' '));
+    message((QStringList{opened} + notes).join(' '));
 }
 
 void MainWindow::openSeriesFile(const QString& path, const QString& name) {

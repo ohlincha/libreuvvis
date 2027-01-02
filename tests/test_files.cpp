@@ -240,6 +240,86 @@ private slots:
         QCOMPARE(QFileInfo(path).fileName(), QStringLiteral("three.csv"));
         QVERIFY(n.join(' ').contains("as chosen"));
     }
+    void columnsReview() {   // review 01-02 (several columns): the eight faults
+        QTemporaryDir d;
+        QList<Spectrum> v;
+        CsvInfo info;
+        QString e;
+        // 1: %T chosen (dialog or --unit): percent as the values are; nothing says percent and nobody chose: the guess stays
+        const QString frac = put(d, "frac.csv", "nm,Sample\n400,0.25\n410,0.50\n");
+        QVERIFY(readCsvSpectra(frac, {kPercentT, {}}, &v, &info, &e));
+        QCOMPARE(v[0].ordinate, kPercentT);
+        QCOMPARE(v[0].y, QVector<double>({0.25, 0.5}));
+        QVERIFY(readCsvSpectra(put(d, "t.csv", "nm,T\n400,0.25\n410,0.50\n"), {}, &v, &info, &e));
+        QCOMPARE(v[0].y, QVector<double>({25, 50}));
+        // 2 and 3: one rule, the first column is current; another unit than the first's is not opened, and said so
+        const QString mixed = put(d, "mixed.csv", "nm,Abs,%T,Counts\n400,0.5,31.6,1200\n410,0.6,25.1,1100\n");
+        QVERIFY(readCsvSpectra(mixed, {kRaw, {}}, &v, &info, &e));
+        QCOMPARE(v.size(), 3);   // read: all; opened: those that share the plot
+        QStringList others;
+        const QList<Spectrum> shown = sameUnitAsFirst(v, &others);
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown[0].title, QStringLiteral("Abs"));
+        QCOMPARE(others, QStringList({"%T (%T)", "Counts (raw signal)"}));
+        QVERIFY2(notShownNote(shown[0], others).contains("Not shown, one plot has one unit (absorbance, as Abs)"), qPrintable(notShownNote(shown[0], others)));
+        Session s;
+        ApiServer api(&s);
+        const QString name = QStringLiteral("libreuvvis-test-columns-%1").arg(QCoreApplication::applicationPid());
+        QVERIFY2(api.listen(name, &e), qPrintable(e));
+        QJsonObject r = runCli({"--server", name, "open", "--path", mixed, "--unit", "raw"});
+        QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 1, qPrintable(json(r)));
+        QCOMPARE(r["not_shown"].toArray(), QJsonArray({"%T (%T)", "Counts (raw signal)"}));
+        QVERIFY(json(r).contains("Not shown"));
+        QCOMPARE(s.openedSpectra().size(), 1);
+        const QString two = put(d, "two.csv", "nm,First (A),Second (A)\n400,0.1,0.9\n410,0.2,0.8\n");
+        r = runCli({"--server", name, "open", "--path", two});
+        QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 2, qPrintable(json(r)));
+        r = runCli({"--server", name, "spectrum"});
+        QCOMPARE(r["spectrum"].toObject()["title"].toString(), QStringLiteral("First (A)"));
+        QCOMPARE(s.openedSpectra().first().title, QStringLiteral("First (A)"));   // the window's current (test_window)
+        // 4: "wavelength_nm,..." of another program: the same reader as the rest; the program's own sheet by its marker
+        const QString wl = put(d, "wl.csv", "wavelength_nm,Intensity,SD,n\n400,1200,12,3\n410,1100,10,3\n");
+        QCOMPARE(openKind(wl, nullptr, &e), QStringLiteral("spectrum"));
+        QVERIFY(readCsvSpectra(wl, {}, &v, &info, &e));
+        QCOMPARE(v.size(), 1);
+        QCOMPARE(v[0].ordinate, kRaw);
+        QCOMPARE(info.leftOut, QStringList({"SD", "n"}));
+        QCOMPARE(info.noUnit, QStringList({"wl"}));
+        const Spectrum a = sample(kAbs);
+        QCOMPARE(openKind(put(d, "renamed.csv", DataStore::wideCsv({a, a}, {"a", "b"})), nullptr, &e), QStringLiteral("spectra"));
+        QCOMPARE(openKind(put(d, "2026-12-13_all_spectra.csv", "wavelength_nm,a,b\n400,0.1,0.2\n"), nullptr, &e), QStringLiteral("spectra"));   // older: its name
+        // 5: quoted cells follow CSV rules (a comma or semicolon inside, a decimal comma)
+        QVERIFY(readCsvSpectra(put(d, "q.csv", "nm,\"Sample, diluted (A)\",SD,Control (A)\n400,0.5,0.01,0.8\n410,0.6,0.02,0.9\n"), {}, &v, &info, &e));
+        QCOMPARE(v.size(), 2);
+        QCOMPARE(v[0].title, QStringLiteral("Sample, diluted (A)"));
+        QCOMPARE(v[1].title, QStringLiteral("Control (A)"));
+        QCOMPARE(v[1].y, QVector<double>({0.8, 0.9}));
+        QCOMPARE(info.leftOut, QStringList({"SD"}));
+        QVERIFY(readCsvSpectra(put(d, "qs.csv", "nm,\"a;b (A)\",c (A)\n400,0.1,0.2\n"), {}, &v, &info, &e));
+        QVERIFY(v.size() == 2 && v[0].title == "a;b (A)" && v[1].y[0] == 0.2);
+        QVERIFY(readCsvSpectra(put(d, "qc.csv", "nm,A\n400,\"0,5\"\n410,\"0,6\"\n"), {}, &v, &info, &e));
+        QCOMPARE(v[0].y, QVector<double>({0.5, 0.6}));
+        // 6: ragged lines without a header: the later columns kept (empty before), said; with a header: left out, said
+        QVERIFY(readCsvSpectra(put(d, "r.csv", "400,0.5\n410,0.6,0.3\n420,0.7,0.4\n"), {}, &v, &info, &e));
+        QCOMPARE(v.size(), 2);
+        QVERIFY(std::isnan(v[1].y[0]) && v[1].y[1] == 0.3 && v[1].y[2] == 0.4);
+        QVERIFY2(info.notes.join(' ').contains("Line 2 has 3 columns, the lines before it 2"), qPrintable(info.notes.join(' ')));
+        QVERIFY(readCsvSpectra(put(d, "h.csv", "nm,A\n400,0.5,0.01\n410,0.6,0.02\n"), {}, &v, &info, &e));
+        QCOMPARE(v.size(), 1);
+        QVERIFY2(info.notes.join(' ').contains("numbers without a heading: column 3"), qPrintable(info.notes.join(' ')));
+        // 7: "Abs (A.U.)" and the like are absorbance headings: they keep their unit whatever is chosen for the others
+        for (const char* h : {"Abs (A.U.)", "Absorbance (a.u.)", "A.U.", "AU", "A (a.u.)", "Abs [AU]"}) {
+            QVERIFY(readCsvSpectra(put(d, "au.csv", QByteArray("nm,") + h + ",Counts\n400,0.5,1200\n410,0.6,1100\n"), {kRaw, {}}, &v, &info, &e));
+            QVERIFY2(v.size() == 2 && v[0].ordinate == kAbs && v[1].ordinate == kRaw && info.noUnit == QStringList({"Counts"}), h);
+        }
+        // 8: two header lines (names, units): the units row decides SD, n and the unit
+        QVERIFY(readCsvSpectra(put(d, "two-line.csv", "Wavelength,Sample,Sample,Sample\nnm,A,SD,n\n400,0.5,0.01,3\n410,0.6,0.02,3\n"), {}, &v, &info, &e));
+        QCOMPARE(v.size(), 1);
+        QCOMPARE(v[0].ordinate, kAbs);
+        QCOMPARE(v[0].y, QVector<double>({0.5, 0.6}));
+        QVERIFY(info.noUnit.isEmpty());
+        QCOMPARE(info.leftOut, QStringList({"Sample SD", "Sample n"}));
+    }
     // ---- CSV (one spectrum)
     void csvEncodingsAndLineEnds() {   // our own CSV in every encoding and line end reads as the UTF-8 original
         QTemporaryDir d;

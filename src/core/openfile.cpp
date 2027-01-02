@@ -124,13 +124,16 @@ QString openKind(const QString& path0, QString* resolved, QString* error) {
     if (e2 == "spc" || e2 == "jdx" || e2 == "dx" || e2 == "jcamp" || e2 == "uvd") return "spectrum";
     const QString l = firstLine(path);
     if (l.startsWith("# LibreUVVis")) {
+        if (l.contains(" all spectra")) return "spectra";   // DataStore::wideCsv's own marker
         if (l.contains(" time series ")) return "series";
         if (l.contains(" single wavelength samples")) return "samples";
         if (l.contains(" calibration ")) return "calibration";
     }
+    // written before the marker: known by the name the program gave it (any other "wavelength_nm,..." is a table of
+    // columns, read as every other program's)
     if (l.startsWith("wavelength_nm") && l.size() > 13 && QStringLiteral(",;\t").contains(l.at(13)) &&
-        (cellsOf(l, separatorOf(l)).size() > 2 || QFileInfo(path).completeBaseName().contains("_all_spectra")))
-        return "spectra";   // also as a spreadsheet saves it again: semicolons or tabs
+        QFileInfo(path).completeBaseName().contains("_all_spectra"))
+        return "spectra";
     if (l.startsWith("time_s,")) return "series";   // absorbance against time, saved from the plot
     return "spectrum";   // a spectrum CSV (ours or another program's two columns)
 }
@@ -254,7 +257,7 @@ bool readWideCsv(const QString& path, QList<Spectrum>* out, QString* error) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return setErr(error, "can't open " + path), false;
     QStringList lines = decodeText(f.readAll()).split('\n');
-    lines.removeIf([](const QString& l) { return l.trimmed().isEmpty(); });
+    lines.removeIf([](const QString& l) { return l.trimmed().isEmpty() || l.startsWith('#'); });   // (the marker line)
     if (lines.isEmpty()) return setErr(error, "empty file"), false;
     const QChar sep = separatorOf(lines[0]);
     const QStringList head = cellsOf(lines[0].trimmed(), sep);
