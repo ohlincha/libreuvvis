@@ -2,6 +2,20 @@
 
 Newest first.
 
+## Not released
+
+- A CSV with several data columns opens as several spectra in the same window, each named after its column heading.
+  SD, error, n and similar columns are left out, with a note. Before, only the first data column was opened.
+- A data column without a unit is asked about: absorbance, %T or raw signal, with raw signal preselected for Intensity,
+  Counts or Signal. One question for all files opened together. Before, it was read as absorbance without a word.
+- A CSV without a header whose first line reads two ways ("400,5,0,25": decimal commas or four columns) is asked about,
+  with both readings shown. Before, it was read as 400 and 5.
+- Command line and remote: `open` and `convert` take `--unit absorbance|transmittance|raw`, `--decimal-comma` and
+  `--comma-separated`; without them the preselected unit is used with a note, and an ambiguous first line is refused
+  with the reason. `open` from outside shows the spectra in the window.
+- Settings > Appearance: "Same as the desktop" (was "Follow the desktop").
+- Units in headings (A, Abs, %T, T, ...) and the program's own files are read as before; a heading "T" alone is now %T.
+
 ## 0.8.20 (2 January 2027)
 
 - The usage log (logs/usage.csv) saved again by a spreadsheet is read: semicolons or tabs between the columns,

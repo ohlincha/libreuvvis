@@ -78,7 +78,12 @@ dichromate solution in the beam and <b>continue</b>.</li>
 <ul>
 <li><b>File ▸ Open…</b> opens everything the program saves: spectra (.csv, .jdx), the day's all-spectra sheet, series,
 Single wavelength tables, calibrations, or a .json sidecar (opens its data file). Spectra from the Shimadzu software
-(.SPC) and other programs' two-column CSV files open too.</li>
+(.SPC) and other programs' CSV files open too.</li>
+<li>A CSV with several data columns opens as several spectra in the same view, each named after its column heading.
+Columns of deviations, errors or counts (SD, error, n, ±) are left out, and the message line says which.</li>
+<li>When a column heading gives no unit, the program asks once for all the files opened together: absorbance, %T or raw
+signal (raw signal is preselected for Intensity, Counts or Signal). A file without a header whose first line reads two
+ways, such as 400,5,0,25, is opened only after choosing decimal commas or columns.</li>
 <li>An opened file is never changed. New readings, standards or unknowns added to an opened table or calibration make
 a new file in today's folder, with everything shown.</li>
 <li><b>File ▸ Recent measurements</b> lists today's; <b>Clear</b> empties the view only, never the saved files.</li>
