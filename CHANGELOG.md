@@ -14,7 +14,12 @@ Newest first.
   `--comma-separated`; without them the preselected unit is used with a note, and an ambiguous first line is refused
   with the reason. `open` from outside shows the spectra in the window.
 - The first column is the current spectrum, in the window and for `open` from outside. Columns in another unit than
-  the first are not opened (one plot shows one unit); the message and `not_shown` name them.
+  the first are not opened (one plot shows one unit); the message and `not_shown` name them. The reply of `open` has
+  the window's message ("Opened 1 of 3 spectra ...", `message`) and the number read (`read`).
+- `open` and `convert` from outside know the program's own all-spectra sheet as File > Open does (its names and units,
+  nothing asked, nothing left out), and refuse a time series, single-wavelength table or calibration with its kind.
+- A units row of "%" (or "%T", "% T") under a name is %T, no longer absorbance. "Sample 1 (AU)", "[A.U.]" and "(a.u.)"
+  are absorbance, except after Intensity, Counts or Signal (raw signal). A tab inside a quoted cell no longer splits it.
 - %T chosen for a column without a unit is read as percent, as the values are. Quoted headings with commas, two header
   lines (names, then units: SD and n in the units row are left out) and "Abs (A.U.)"-style headings are read as such;
   a line without a header that has more columns than the ones before keeps them (said in a note).
