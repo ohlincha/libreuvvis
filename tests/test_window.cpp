@@ -167,6 +167,75 @@ private slots:
         w->openPath(file("e.csv", "nm,raw_signal\n400,1\n450,0.2\n500,0.1\n550,1\n"));   // energy is not called A
         QVERIFY(shows("450 nm: 0.2000") && !shows("A450"));
     }
+    // Another program's CSV with several columns: all of them in this window; a unit or a reading that the file does not
+    // give is asked once, the dialog only shows what core decided; from outside, options instead of questions
+    void opensEveryColumn() {
+        std::unique_ptr<MainWindow> w(window());
+        const auto shows = [&w](const QString& t) {
+            for (const QLabel* l : w->findChildren<QLabel*>())
+                if (l->isVisible() && l->text().contains(t)) return true;
+            return false;
+        };
+        const auto file = [this](const char* name, const QByteArray& text) {
+            QFile f(m_dir.filePath(name));
+            if (f.open(QIODevice::WriteOnly)) f.write(text);
+            return f.fileName();
+        };
+        QStringList asked, answers;
+        QTimer clicker;   // answers each question with the next answer, by its button's text
+        connect(&clicker, &QTimer::timeout, this, [&] {
+            auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!m || answers.isEmpty()) return;
+            asked << m->windowTitle() + ": " + m->text();
+            const QString a = answers.takeFirst();
+            for (QAbstractButton* b : m->buttons())
+                if (b->text().startsWith(a)) return b->click();
+            m->reject();
+        });
+        clicker.start(20);
+        const QString three = file("cols.csv", "nm,Sample 1,Sample 2,SD\n400,0.5,0.25,0.01\n410,0.6,0.3,0.01\n");
+        answers = {"%T"};
+        w->openPath(three);
+        QCOMPARE(asked.size(), 1);
+        QVERIFY2(asked[0].startsWith("Which unit?") && asked[0].contains("cols.csv (Sample 1, Sample 2)"), qPrintable(asked[0]));
+        QVERIFY(shows("Opened 2 spectra from cols.csv."));
+        QVERIFY(shows("Left out, not spectra: SD."));
+        QVERIFY(shows("read as %T, as chosen"));
+        asked.clear();
+        answers = {"Decimal commas", "Absorbance"};   // the reading first, then the unit
+        w->openPath(file("amb.csv", "400,5,0,25\n401,0,0,5\n"));
+        QCOMPARE(asked.size(), 2);
+        QVERIFY2(asked[0].startsWith("Decimal commas?") && asked[0].contains("400,5,0,25"), qPrintable(asked[0]));
+        QVERIFY(shows("Read with decimal commas"));
+        asked.clear();
+        answers = {"Cancel"};
+        w->openPath(file("amb2.csv", "400,5,0,25\n401,0,0,5\n"));
+        QVERIFY(shows("Nothing opened"));
+        asked.clear();
+        w->openPath(file("own.csv", "wavelength_nm,absorbance\n400,0.5\n410,0.6\n"));   // a unit given: nothing asked
+        QVERIFY(asked.isEmpty());
+        clicker.stop();
+        // from outside: the session's open with options; no question; the window shows every column
+        QVERIFY(outside([&]() -> QString {
+            QJsonObject r = ask("open", {}, {{"path", m_dir.filePath("amb.csv")}});
+            if (r["ok"].toBool() || !r["error"].toString().contains("reads two ways")) return "amb " + text(r);
+            if (r = ask("open", {}, {{"path", three}, {"unit", "raw"}}); !r["ok"].toBool()) return text(r);
+            if (ask("window").contains("question")) return "asked";
+            return {};
+        }));
+        QTRY_VERIFY(shows("Opened 2 spectra from cols.csv."));
+        QVERIFY(shows("read as raw signal, as chosen"));
+        // the window's own File > Open from outside: the file, then the window's question, answered from outside
+        QVERIFY(outside([&]() -> QString {
+            QJsonObject r = ask("file.open");
+            if (!r.contains("question")) return "no file dialog " + text(r);
+            r = ask("answer", {three});
+            if (r["question"].toObject()["title"] != "Which unit?") return "no unit question " + text(r);
+            if (r = ask("answer", {"Absorbance"}); r.contains("question")) return text(r);
+            return {};
+        }));
+        QTRY_VERIFY(shows("read as absorbance, as chosen"));
+    }
     // The commands come from a second thread, as from the command line; the window's thread runs its event loop meanwhile
     // (a dialog that is opened stays open, and the next command answers it). A watchdog names what is open.
     static QJsonObject ask(const QString& cmd, const QStringList& args = {}, const QJsonObject& more = {}) {

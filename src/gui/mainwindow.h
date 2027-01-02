@@ -48,7 +48,7 @@ class QTimer;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    void openPath(const QString& path) { openAnyFile(path); }   // File > Open, and a file named on the command line
+    void openPath(const QString& path) { openFiles({path}); }   // File > Open, and a file named on the command line
     MainWindow(const QString& serverName, const QString& settingsFile = {}, const QString& dataRoot = {},
                QWidget* parent = nullptr);
     ~MainWindow() override;
@@ -120,7 +120,10 @@ private:
     void updateView();                 // which plots show (mode, series kind, tabs, split view)
     bool seriesIsScan() const;
     bool shownSeriesIsScan() const;
-    void openAnyFile(const QString& path);
+    void openAnyFile(const QString& path, const uvvis::CsvChoices& choices = {});
+    void openFiles(const QStringList& files);   // the questions (decimal commas, unit) first, one unit for all
+    int ask(const uvvis::OpenQuestion& q);       // the button chosen, -1: cancelled
+    void showOpened(const QList<uvvis::Spectrum>& v, const QString& path, const QStringList& notes);
     void showHelp(const QString& page, const QString& title);
     QHash<QString, QPointer<QDialog>> m_help;
     QString m_pendingOpen;   // a file to open once someone has signed in
@@ -157,6 +160,7 @@ private:
     bool m_initShown = false;
     bool m_demoInit = false;   // demo "init": answer the offer with Initialise
     void showFile(const QString& path, const QString& kind);
+    void showSpectrum(uvvis::Spectrum s, const QString& path, const QString& kind);
     void setReadout(const QString& text);
     void updateReadout();
     void updateRatio();

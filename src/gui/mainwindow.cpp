@@ -316,6 +316,12 @@ MainWindow::MainWindow(const QString& serverName, const QString& settingsFile, c
 
     connect(&m_session, &Session::stateChanged, this, &MainWindow::refresh);
     connect(&m_session, &Session::spectrumChanged, this, &MainWindow::onSpectrum);
+    connect(&m_session, &Session::opened, this, [this] {   // the open command from outside: shown as File > Open shows it
+        QString path;
+        QStringList notes;
+        const QList<Spectrum> v = m_session.openedSpectra(&path, &notes);
+        showOpened(v, path, notes);
+    }, Qt::QueuedConnection);
     connect(&m_session, &Session::jobFinished, this, [this](const QString& job, bool ok, const QString& err) {
         if (!ok && job == "connect" && err.startsWith(kNotInitialised)) {
             QTimer::singleShot(0, this, [this] { offerInitialise(); });
@@ -2093,7 +2099,7 @@ void MainWindow::buildMenus() {
             this, "Open", m_wf->currentFolder(),
             "Spectra, series, tables and calibrations (*.csv *.CSV *.jdx *.JDX *.dx *.DX *.spc *.SPC *.uvd *.UVD *.json *.JSON);;"
             "Shimadzu spectra (*.spc *.SPC);;GBC spectra (*.uvd *.UVD);;JCAMP-DX (*.jdx *.JDX *.dx *.DX);;All files (*)");
-        for (const QString& f : fs) openAnyFile(f);
+        openFiles(fs);
     });
     file->addAction("Save the shown spectrum &as…", QKeySequence::SaveAs, this, [this] {
         if (m_current.isEmpty()) return message("No spectrum to save yet.", true);
@@ -2232,7 +2238,7 @@ void MainWindow::buildMenus() {
     auto* looks = new QActionGroup(this);
     const QString cur = m_wf->settings().value("gui/theme", "dark").toString();
     for (const auto& [id, text] : {std::pair<QString, QString>{"light", "&Light"}, {"dark", "&Dark"},
-                                   {"system", "Follow the &desktop"}}) {
+                                   {"system", "Same as the &desktop"}}) {
         QAction* a = look->addAction(text, this, [this, id = id] { setTheme(id, true); });
         a->setCheckable(true);
         a->setChecked(id == cur);
@@ -3968,6 +3974,10 @@ void MainWindow::showFile(const QString& path, const QString& kind) {
     Spectrum s;
     QString e;
     if (!readSpectrumFile(path, &s, &e)) return message(e, true);
+    showSpectrum(s, path, kind);
+}
+
+void MainWindow::showSpectrum(Spectrum s, const QString& path, const QString& kind) {
     if (s.title.isEmpty()) s.title = QFileInfo(path).completeBaseName();
     if (!m_current.isEmpty()) m_previous = m_current;
     m_current = s;
@@ -4145,7 +4155,7 @@ void MainWindow::showHelp(const QString& page, const QString& title) {
 
 // File > Open: any file the program writes (and other programs' spectra), shown as when it was measured. Not while
 // something is measured or asked for; before sign-in the file waits for the user.
-void MainWindow::openAnyFile(const QString& file) {
+void MainWindow::openAnyFile(const QString& file, const CsvChoices& choices) {
     if (!m_signedIn && signInOn()) {
         m_pendingOpen = file;
         return;
@@ -4175,27 +4185,91 @@ void MainWindow::openAnyFile(const QString& file) {
     if (kind == "spectra") {
         QList<Spectrum> v;
         if (!readWideCsv(path, &v, &e)) return message(e, true);
-        if (m_mode != 0) setMode(0);
-        for (const Spectrum& sp : v) {
-            if (!m_current.isEmpty()) m_previous = m_current;
-            m_current = sp;
-            m_singles << sp;
+        return showOpened(v, path, {});
+    }
+    QList<Spectrum> v;   // a spectrum, or every data column of another program's CSV
+    CsvInfo info;
+    if (!readSpectraFile(path, choices, &v, &info, &e)) return message(e, true);
+    showOpened(v, path, info.notes);
+}
+
+// Several files at once: the questions first (a first line that reads two ways: per file; the unit: one for all), then
+// each file opened with its answers. Cancelled: those files are not opened.
+void MainWindow::openFiles(const QStringList& files) {
+    const bool busy = m_session.isActive() || m_wf->hasPrompt() || m_wf->queueRunning() || m_wf->series().running ||
+                      m_wf->series().waitingToStart;
+    if ((!m_signedIn && signInOn()) || busy) {   // openAnyFile keeps it for after sign-in, or says to wait
+        for (const QString& f : files) openAnyFile(f);
+        return;
+    }
+    QHash<QString, CsvChoices> choices;
+    QStringList skipped;
+    QList<QPair<QString, CsvInfo>> infos;
+    for (const QString& f : files) {
+        QString path, e;
+        if (openKind(f, &path, nullptr) != "spectrum" || !isCsvSpectrumFile(path)) continue;
+        CsvChoices c;
+        CsvInfo info;
+        QList<Spectrum> v;
+        if (!readCsvSpectra(path, c, &v, &info, &e)) {
+            if (!info.commasAsked) continue;   // openAnyFile gives the reason
+            const OpenQuestion q = commasQuestion(QFileInfo(path).fileName(), info);
+            const int a = ask(q);
+            if (a < 0) { skipped << f; continue; }
+            c.commas = q.answers[a];
+            if (!readCsvSpectra(path, c, &v, &info, &e)) { choices[f] = c; continue; }
         }
-        while (m_singles.size() > kMaxSingles) m_singles.removeFirst();
-        m_plot->setSpectra(m_current, m_previous);
-        showSingles();
-        m_wheel->setSpectrum(m_current);
-        m_lastName->setText(QFileInfo(path).completeBaseName());
-        m_lastName->setProperty("shown", m_lastName->text());
+        choices[f] = c;
+        infos << qMakePair(QFileInfo(path).fileName(), info);
+    }
+    const OpenQuestion uq = unitQuestion(infos);
+    if (!uq.answers.isEmpty()) {
+        const int a = ask(uq);
+        if (a < 0) return message("Nothing opened");
+        for (CsvChoices& c : choices) c.unit = uq.answers[a];
+    }
+    for (const QString& f : files)
+        if (!skipped.contains(f)) openAnyFile(f, choices.value(f));
+    if (!skipped.isEmpty() && skipped.size() == files.size()) message("Nothing opened");
+}
+
+int MainWindow::ask(const OpenQuestion& q) {
+    QMessageBox box(QMessageBox::Question, q.title, q.text, QMessageBox::NoButton, this);
+    QList<QAbstractButton*> bs;
+    for (const QString& l : q.labels) bs << box.addButton(l, QMessageBox::AcceptRole);
+    box.addButton(QMessageBox::Cancel);
+    if (q.preselected >= 0 && q.preselected < bs.size()) box.setDefaultButton(qobject_cast<QPushButton*>(bs[q.preselected]));
+    box.exec();
+    const int i = int(bs.indexOf(box.clickedButton()));
+    return i;
+}
+
+// Opened spectra on the plot (Spectrum mode), the last one as the current; the notes in the message line.
+void MainWindow::showOpened(const QList<Spectrum>& v, const QString& path, const QStringList& notes) {
+    if (v.isEmpty()) return;
+    if (m_mode != 0) setMode(0);
+    if (v.size() == 1) {
+        showSpectrum(v.first(), path, "file");
         m_readout->setProperty("saved", true);
         updateReadout();
-        updateRatio();
-        return message(QStringLiteral("Opened %1 spectra from %2").arg(v.size()).arg(QFileInfo(path).fileName()));
+        if (!notes.isEmpty()) message(notes.join(' '));
+        return;
     }
-    if (m_mode != 0 && m_mode != kModeSingleWl) setMode(0);
-    showFile(path, "file");
+    for (const Spectrum& sp : v) {
+        if (!m_current.isEmpty()) m_previous = m_current;
+        m_current = sp;
+        m_singles << sp;
+    }
+    while (m_singles.size() > kMaxSingles) m_singles.removeFirst();
+    m_plot->setSpectra(m_current, m_previous);
+    showSingles();
+    m_wheel->setSpectrum(m_current);
+    m_lastName->setText(QFileInfo(path).completeBaseName());
+    m_lastName->setProperty("shown", m_lastName->text());
     m_readout->setProperty("saved", true);
     updateReadout();
+    updateRatio();
+    message((QStringList{QStringLiteral("Opened %1 spectra from %2.").arg(v.size()).arg(QFileInfo(path).fileName())} + notes).join(' '));
 }
 
 void MainWindow::openSeriesFile(const QString& path, const QString& name) {
@@ -4749,7 +4823,7 @@ void MainWindow::signIn(const User& user) {
                               m_wf->series().running || m_wf->series().waitingToStart;
             if (busy && ++*tries < 240) return;
             t->deleteLater();
-            if (m_signedIn) openAnyFile(f);
+            if (m_signedIn) openFiles({f});
         });
         t->start(500);
     }
