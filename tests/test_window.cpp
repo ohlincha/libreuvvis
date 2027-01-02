@@ -210,7 +210,7 @@ private slots:
         answers = {"Decimal commas", "Absorbance"};   // the reading first, then the unit
         w->openPath(file("amb.csv", "400,5,0,25\n401,0,0,5\n"));
         QCOMPARE(asked.size(), 2);
-        QVERIFY2(asked[0].startsWith("Decimal commas?") && asked[0].contains("400,5,0,25"), qPrintable(asked[0]));
+        QVERIFY2(asked[0].contains("amb.csv starts with \"400,5,0,25\", which reads two ways"), qPrintable(asked[0]));
         QVERIFY(shows("Read with decimal commas"));
         asked.clear();
         answers = {"Cancel"};
