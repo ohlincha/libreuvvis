@@ -413,6 +413,36 @@ private slots:
             QVERIFY(!readable);
         }
     }
+    void usageLogKeptWhenUnsure() {   // review: open quote, short or shifted row, a column added, a name twice: kept as it is
+        QTemporaryDir tmp;
+        QDir().mkpath(uvvis::usage::logsDir(tmp.path()));
+        const QList<QByteArray> bad = {"start,user,log\n2027-01-02 09:00,\"Alice,a.jsonl\n2027-01-02 10:00,Bob,b.jsonl\n",
+                                       "start;user;log\n2027-01-02 09:00;Alice\n",
+                                       "start;user;log\n2027-01-02 09:00;Alice;Smith;a.jsonl\n",
+                                       "start;log;invoice\n2027-01-02 09:00;a.jsonl;4711\n",
+                                       "start;log;log\n2027-01-02 09:00;a.jsonl;b\n"};
+        for (const QByteArray& b : bad) {
+            QFile f(uvvis::usage::csvFile(tmp.path()));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(b);
+            f.close();
+            uvvis::UsageRow n;
+            n.start = n.end = QDateTime(QDate(2027, 1, 3), QTime(8, 0));
+            n.log = "n.jsonl";
+            QVERIFY2(!uvvis::usage::upsert(tmp.path(), n), b.constData());
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(), b);
+            f.close();
+        }
+        // Windows-1252 punctuation; a ';' header whose names are not split by commas
+        QFile f(uvvis::usage::csvFile(tmp.path()));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("start;user;log\n2027-01-02 09:00;O\x92" "Brien \x80" ";a.jsonl\n");
+        f.close();
+        const QVector<uvvis::UsageRow> r = uvvis::usage::read(tmp.path());
+        QCOMPARE(int(r.size()), 1);
+        QCOMPARE(r[0].user, QStringLiteral("O\u2019Brien \u20ac"));
+    }
 };
 
 QTEST_MAIN(TestMultiUser)

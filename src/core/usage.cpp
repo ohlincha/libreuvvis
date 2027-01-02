@@ -12,7 +12,6 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QStringDecoder>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -42,16 +41,33 @@ static QString field(QString s) {
     return s;
 }
 
-// The separator of the header line: ',' as written; ';' or a tab when a spreadsheet saved the file again
+static QVector<QStringList> parseCsv(const QString& text, QChar sep, bool* closed);
+
+// The separator: ',' as written; ';' or a tab when a spreadsheet saved the file again: the one whose header has start and log
 static QChar separatorOf(const QString& text) {
-    int n[3] = {0, 0, 0};
-    bool quoted = false;
-    for (const QChar c : text) {
-        if (c == '\n') break;
-        if (c == '"') quoted = !quoted;
-        else if (!quoted) n[0] += c == ',', n[1] += c == ';', n[2] += c == '\t';
+    const QString first = text.left(text.indexOf('\n') < 0 ? text.size() : text.indexOf('\n'));
+    for (const QChar sep : {QChar(','), QChar(';'), QChar('\t')}) {
+        bool closed = true;
+        QStringList head = parseCsv(first, sep, &closed).value(0);
+        for (QString& h : head) h = h.trimmed();
+        if (head.contains("start") && head.contains("log")) return sep;
     }
-    return n[1] > n[0] && n[1] >= n[2] ? QChar(';') : n[2] > n[0] ? QChar('\t') : QChar(',');
+    return ',';
+}
+
+// Text of the file: UTF-8 (as written); Windows-1252 when a spreadsheet saved it so (not valid UTF-8)
+static QString decodeLog(const QByteArray& raw) {
+    const QString s = QString::fromUtf8(raw);
+    if (!s.contains(QChar(0xFFFD)) || raw.contains("\xEF\xBF\xBD")) return s;
+    static const ushort k80[32] = {0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
+                                   0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178};
+    QString out;
+    out.reserve(raw.size());
+    for (const char ch : raw) {
+        const uchar b = uchar(ch);
+        out += b >= 0x80 && b < 0xA0 ? QChar(k80[b - 0x80]) : QChar(b);
+    }
+    return out;
 }
 
 // A time as written (ISO) or as a spreadsheet writes it back ("2027-01-02 09:00"); invalid otherwise
@@ -61,7 +77,7 @@ static QDateTime timeOf(const QString& s) {
     return t;
 }
 
-static QVector<QStringList> parseCsv(const QString& text, QChar sep = ',') {
+static QVector<QStringList> parseCsv(const QString& text, QChar sep = ',', bool* closed = nullptr) {
     QVector<QStringList> rows;
     QStringList row;
     QString cur;
@@ -82,6 +98,7 @@ static QVector<QStringList> parseCsv(const QString& text, QChar sep = ',') {
         } else if (c != '\r') cur += c;
     }
     if (!cur.isEmpty() || !row.isEmpty()) rows << (row << cur);
+    if (closed) *closed = !quoted;   // false: a quote left open at the end
     return rows;
 }
 
@@ -109,10 +126,9 @@ QVector<UsageRow> read(const QString& root, bool* readableOut) {
     if (!f.open(QIODevice::ReadOnly)) { *readable = false; return v; }   // there, but not readable: never overwritten
     const QByteArray raw = f.readAll();
     if (raw.size() != f.size() || f.error() != QFileDevice::NoError) { *readable = false; return v; }   // read in part
-    QStringDecoder utf8(QStringDecoder::Utf8);
-    QString text = utf8(raw);
-    if (utf8.hasError()) text = QString::fromLatin1(raw);   // saved again as Windows-1252 by a spreadsheet
-    const QVector<QStringList> rows = parseCsv(text, separatorOf(text));
+    const QString text = decodeLog(raw);
+    bool closed = true;
+    const QVector<QStringList> rows = parseCsv(text, separatorOf(text), &closed);
     if (rows.isEmpty()) return v;
     QStringList head = rows[0];
     for (QString& h : head) h = h.trimmed();
@@ -120,6 +136,15 @@ QVector<UsageRow> read(const QString& root, bool* readableOut) {
         *readable = rows.size() == 1 && head.join(QString()).isEmpty();
         return v;
     }
+    // only the log's own columns, each once, every row as wide as the header, no quote left open: else kept as it is
+    // (a column a spreadsheet added would be lost, a shifted row would get another row's log name)
+    QStringList once = head;
+    once.removeDuplicates();
+    if (!closed || once.size() != head.size()) { *readable = false; return v; }
+    for (const QString& h : head)
+        if (!kColumns.contains(h)) { *readable = false; return v; }
+    for (int i = 1; i < rows.size(); ++i)
+        if (rows[i].size() != head.size() && !rows[i].join(QString()).trimmed().isEmpty()) { *readable = false; return v; }
     for (int i = 1; i < rows.size(); ++i) {
         auto get = [&](const char* k) {
             const int c = head.indexOf(k);
