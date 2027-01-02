@@ -255,21 +255,21 @@ private slots:
         // 2 and 3: one rule, the first column is current; another unit than the first's is not opened, and said so
         const QString mixed = put(d, "mixed.csv", "nm,Abs,%T,Counts\n400,0.5,31.6,1200\n410,0.6,25.1,1100\n");
         QVERIFY(readCsvSpectra(mixed, {kRaw, {}}, &v, &info, &e));
-        QCOMPARE(v.size(), 3);   // read: all; opened: those that share the plot
-        QStringList others;
-        const QList<Spectrum> shown = sameUnitAsFirst(v, &others);
-        QCOMPARE(shown.size(), 1);
-        QCOMPARE(shown[0].title, QStringLiteral("Abs"));
-        QCOMPARE(others, QStringList({"%T (%T)", "Counts (raw signal)"}));
-        QVERIFY2(notShownNote(shown[0], others).contains("Not shown, one plot has one unit (absorbance, as Abs)"), qPrintable(notShownNote(shown[0], others)));
+        QCOMPARE(v.size(), 3);   // read: all; shown: the first's unit, %T converted; raw listed
+        const OpenedView ov = openedView(v, mixed);
+        QCOMPARE(ov.shown.size(), 2);
+        QCOMPARE(ov.shown[0].title, QStringLiteral("Abs"));
+        QCOMPARE(ov.converted, QStringList({"%T"}));
+        QCOMPARE(ov.listedNames, QStringList({"Counts (raw signal)"}));
+        QVERIFY2(ov.notes.join(' ').contains("Listed, not shown (one plot has one unit, absorbance): Counts (raw signal)."), qPrintable(ov.notes.join(' ')));
         Session s;
         ApiServer api(&s);
         const QString name = QStringLiteral("libreuvvis-test-columns-%1").arg(QCoreApplication::applicationPid());
         QVERIFY2(api.listen(name, &e), qPrintable(e));
         QJsonObject r = runCli({"--server", name, "open", "--path", mixed, "--unit", "raw"});
-        QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 1, qPrintable(json(r)));
-        QCOMPARE(r["not_shown"].toArray(), QJsonArray({"%T (%T)", "Counts (raw signal)"}));
-        QVERIFY(json(r).contains("Not shown"));
+        QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 2, qPrintable(json(r)));
+        QCOMPARE(r["listed"].toArray(), QJsonArray({"Counts (raw signal)"}));
+        QVERIFY(json(r).contains("Listed, not shown"));
         QCOMPARE(s.openedSpectra().size(), 3);   // the window gets all it read and leaves out the others itself (agy 5)
         const QString two = put(d, "two.csv", "nm,First (A),Second (A)\n400,0.1,0.9\n410,0.2,0.8\n");
         r = runCli({"--server", name, "open", "--path", two});
@@ -320,6 +320,58 @@ private slots:
         QVERIFY(info.noUnit.isEmpty());
         QCOMPARE(info.leftOut, QStringList({"Sample SD", "Sample n"}));
     }
+    // Mixed units: %T converted to A (points at %T <= 0 left out, counted) or A to the first's %T; raw
+    // signal listed, not shown; a raw first: nothing converted. %R as %T beside A; %T beside %R: listed.
+    void mixedUnits() {
+        QTemporaryDir d;
+        QList<Spectrum> v;
+        CsvInfo info;
+        QString e;
+        const QString three = put(d, "three.csv", "nm,Abs (A),Trans (%T),Counts\n400,0.5,10,1200\n410,0.6,0,1100\n420,0.7,-1,1000\n430,0.8,100,900\n");
+        QVERIFY2(readCsvSpectra(three, {kRaw, {}}, &v, &info, &e), qPrintable(e));
+        OpenedView o = openedView(v, three, info.notes);
+        QCOMPARE(o.shown.size(), 2);
+        QCOMPARE(o.shown[1].ordinate, kAbs);
+        QCOMPARE(o.shown[1].x, QVector<double>({400, 430}));
+        QVERIFY(std::abs(o.shown[1].y[0] - 1.0) < 1e-12 && std::abs(o.shown[1].y[1]) < 1e-12);   // A = 2 - log10 %T
+        QCOMPARE(o.shown[1].meta["converted_from"].toString(), kPercentT);
+        QCOMPARE(o.leftOutPoints, 2);
+        QCOMPARE(o.listedNames, QStringList({"Counts (raw signal)"}));
+        QCOMPARE(o.message, QStringLiteral("Opened 3 spectra from three.csv, 2 shown."));
+        const QString all = o.notes.join(' ');
+        QVERIFY2(all.contains("Converted to absorbance (A = 2 − log10 %T): Trans (%T).") &&
+                 all.contains("Left out (%T ≤ 0 has no absorbance): 2 points of Trans (%T).") &&
+                 all.contains("Listed, not shown (one plot has one unit, absorbance): Counts (raw signal)."), qPrintable(all));
+        // the first %T: A converted to %T, nothing left out
+        QVERIFY(readCsvSpectra(put(d, "t.csv", "nm,T (%T),Abs (A)\n400,50,1\n410,25,2\n"), {}, &v, &info, &e));
+        o = openedView(v, "t.csv");
+        QCOMPARE(o.shown.size(), 2);
+        QCOMPARE(o.shown[1].ordinate, kPercentT);
+        QVERIFY(std::abs(o.shown[1].y[0] - 10) < 1e-9 && std::abs(o.shown[1].y[1] - 1) < 1e-9);
+        QVERIFY(o.listed.isEmpty() && o.leftOutPoints == 0);
+        QVERIFY2(o.notes.join(' ').contains("Converted to %T (%T = 100·10^−A): Abs (A)."), qPrintable(o.notes.join(' ')));
+        // the first raw: nothing converted, the others listed
+        QVERIFY(readCsvSpectra(put(d, "r.csv", "nm,Counts,Abs (A),T (%T)\n400,1200,0.5,50\n410,1100,0.6,40\n"), {kRaw, {}}, &v, &info, &e));
+        o = openedView(v, "r.csv");
+        QVERIFY(o.shown.size() == 1 && o.converted.isEmpty());
+        QCOMPARE(o.listedNames, QStringList({"Abs (A) (absorbance)", "T (%T) (%T)"}));
+        // %R beside A: as %T; %T beside %R: listed
+        QVERIFY(readCsvSpectra(put(d, "rf.csv", "nm,Abs (A),Refl (%R)\n400,0.5,10\n"), {}, &v, &info, &e));
+        o = openedView(v, "rf.csv");
+        QVERIFY2(o.converted == QStringList({"Refl (%R)"}) && o.notes.join(' ').contains("log10 %R"), qPrintable(o.notes.join(' ')));
+        QVERIFY(readCsvSpectra(put(d, "tr.csv", "nm,T (%T),Refl (%R)\n400,50,10\n"), {}, &v, &info, &e));
+        o = openedView(v, "tr.csv");
+        QVERIFY(o.converted.isEmpty() && o.listedNames == QStringList({"Refl (%R) (%R)"}));
+        // CLI open: the same words and counts; convert: the first only, said
+        QJsonObject r = runCli({"open", "--path", three, "--unit", "raw"});
+        QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 2 && r["left_out_points"].toInt() == 2, qPrintable(json(r)));
+        QCOMPARE(r["listed"].toArray(), QJsonArray({"Counts (raw signal)"}));
+        QCOMPARE(r["converted"].toArray(), QJsonArray({"Trans (%T)"}));
+        QCOMPARE(r["message"].toString(), QStringLiteral("Opened 3 spectra from three.csv, 2 shown."));
+        QVERIFY(json(r).contains("Left out (%T ≤ 0 has no absorbance)"));
+        r = runCli({"convert", three, d.filePath("first.csv"), "--unit", "raw"});
+        QVERIFY2(r["ok"].toBool() && r["points"].toInt() == 4 && json(r).contains("Only the first of 3 spectra written"), qPrintable(json(r)));
+    }
     void columnsReviewAgy() {   // review 01-02 (agy): the seven faults
         QTemporaryDir d;
         QList<Spectrum> v;
@@ -349,16 +401,15 @@ private slots:
         QObject::connect(&s, &Session::opened, [&] { ++opened; });
         const QString mixed = put(d, "mixed.csv", "nm,Sample 1 (A),Sample 2 (%T),Sample 3 (A)\n400,0.5,31.6,0.4\n410,0.6,25.1,0.5\n");
         r = runCli({"--server", name, "open", "--path", mixed});
-        QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 2, qPrintable(json(r)));
+        QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 3, qPrintable(json(r)));
         QVERIFY(changed == 0 && opened == 1);
-        QCOMPARE(r["message"].toString(), QStringLiteral("Opened 2 of 3 spectra from mixed.csv."));
+        QCOMPARE(r["message"].toString(), QStringLiteral("Opened 3 spectra from mixed.csv."));
         QCOMPARE(r["read"].toInt(), 3);
         QCOMPARE(s.openedSpectra().size(), 3);
-        QList<Spectrum> shown;
-        QStringList others, notes;
-        QCOMPARE(openedMessage(s.openedSpectra(), mixed, &shown, &others, &notes), r["message"].toString());   // the window's words
-        QCOMPARE(QJsonArray::fromStringList(notes), r["notes"].toArray());
-        QVERIFY(others.size() == 1 && others[0].startsWith("Sample 2 (%T)") && !notes.isEmpty() && notes.last().startsWith("Not shown"));
+        const OpenedView view = openedView(s.openedSpectra(), mixed, [&] { QString p; QStringList n; s.openedSpectra(&p, &n); return n; }());
+        QCOMPARE(view.message, r["message"].toString());   // the window's words
+        QCOMPARE(QJsonArray::fromStringList(view.notes), r["notes"].toArray());
+        QVERIFY(view.converted == QStringList({"Sample 2 (%T)"}) && view.notes.last().startsWith("Converted to absorbance"));
         // 3: a units row "%" (or "%T", "% T") is percent transmittance, never absorbance without a word
         for (const char* u : {"%", "%T", "% T", "(%)"}) {
             QVERIFY(readCsvSpectra(put(d, "pct.csv", QByteArray("Wavelength,Sample 1\nnm,") + u + "\n400,50\n410,60\n"), {}, &v, &info, &e));

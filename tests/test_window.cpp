@@ -273,9 +273,10 @@ private slots:
         answers = {"Raw signal"};
         w->openPath(file("mixed.csv", "nm,Abs,%T,Counts\n400,0.5,31.6,1200\n410,0.6,25.1,1100\n"));
         QCOMPARE(asked.size(), 1);
-        QVERIFY(shows("Opened 1 of 3 spectra from mixed.csv."));
-        QVERIFY(shows("Not shown, one plot has one unit (absorbance, as Abs): %T (%T), Counts (raw signal)."));
-        QVERIFY(onPlot("Abs", true) && !onPlot("Counts", false) && !onPlot("%T", false));
+        QVERIFY(shows("Opened 3 spectra from mixed.csv, 2 shown."));
+        QVERIFY(shows("Converted to absorbance (A = 2 − log10 %T): %T."));
+        QVERIFY(shows("Listed, not shown (one plot has one unit, absorbance): Counts (raw signal)."));
+        QVERIFY(onPlot("Abs", true) && !onPlot("Counts", false) && onPlot("%T", false));
         asked.clear();
         answers = {"Raw signal"};
         w->openPath(file("wl.csv", "wavelength_nm,Intensity,SD,n\n400,1200,12,3\n410,1100,10,3\n"));
@@ -298,10 +299,10 @@ private slots:
         const QString mixed2 = file("mixed2.csv", "nm,P (A),Q (%T),R (A)\n400,0.5,31.6,0.4\n410,0.6,25.1,0.5\n");
         QVERIFY(outside([&]() -> QString {
             const QJsonObject r = ask("open", {}, {{"path", mixed2}});
-            return r["message"] == "Opened 2 of 3 spectra from mixed2.csv." ? QString() : text(r);
+            return r["message"] == "Opened 3 spectra from mixed2.csv." ? QString() : text(r);
         }));
-        QTRY_VERIFY(shows("Opened 2 of 3 spectra from mixed2.csv."));
-        QVERIFY(shows("Not shown, one plot has one unit (absorbance, as P (A)): Q (%T) (%T)."));
+        QTRY_VERIFY(shows("Opened 3 spectra from mixed2.csv."));
+        QVERIFY(shows("Converted to absorbance (A = 2 − log10 %T): Q (%T)."));
         const QString single = file("single.csv", "nm,Single (A)\n400,0.3\n410,0.4\n");
         QVERIFY(outside([&]() -> QString {
             const QJsonObject r = ask("open", {}, {{"path", single}});
@@ -313,6 +314,52 @@ private slots:
             for (const Spectrum& s : p->shownSpectra()) times += s.title == "single";
         QCOMPARE(times, 1);
         QVERIFY(onPlot("P (A)", false));   // the previous: the current before it, not a copy of the new one
+    }
+    // Mixed units: the remote reply and the window agree; raw signal listed unticked under Spectra, shown on
+    // its own when ticked (from outside: main.spectrum-N on|off)
+    void mixedUnitsListed() {
+        std::unique_ptr<MainWindow> w(window());
+        const auto shows = [&w](const QString& t) {
+            for (const QLabel* l : w->findChildren<QLabel*>())
+                if (l->isVisible() && l->text().contains(t)) return true;
+            return false;
+        };
+        QFile f(m_dir.filePath("three.csv"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("nm,Abs (A),Trans (%T),Counts\n400,0.5,10,1200\n410,0.6,0,1100\n420,0.7,50,1000\n");
+        f.close();
+        QJsonObject reply;
+        QVERIFY(outside([&]() -> QString {
+            reply = ask("open", {}, {{"path", f.fileName()}, {"unit", "raw"}});
+            return reply["ok"].toBool() ? QString() : text(reply);
+        }));
+        QTRY_VERIFY(shows(reply["message"].toString()));
+        QCOMPARE(reply["message"].toString(), QStringLiteral("Opened 3 spectra from three.csv, 2 shown."));
+        for (const QJsonValue& n : reply["notes"].toArray()) QVERIFY2(shows(n.toString()), qPrintable(n.toString()));
+        QCOMPARE(reply["left_out_points"].toInt(), 1);
+        QPushButton* b = nullptr;
+        for (QPushButton* p : w->findChildren<QPushButton*>()) if (p->property("command") == "main.spectra") b = p;
+        QVERIFY(b && b->isVisible() && b->isEnabled());
+        QCOMPARE(b->text(), QStringLiteral("Spectra: 2 of 3 shown"));
+        QVERIFY(outside([&]() -> QString {   // the window's list: the two shown ticked, Counts listed unticked
+            QJsonObject r;
+            if (r = ask("main.spectrum-1"); r["value"] != "on" || !r["text"].toString().startsWith("Abs (A)")) return text(r);
+            if (r = ask("main.spectrum-2"); r["value"] != "on" || !r["text"].toString().contains("from %T")) return text(r);
+            if (r = ask("main.spectrum-3"); r["value"] != "off" || r["text"] != reply["listed"].toArray()[0].toString()) return text(r);
+            if (r = ask("main.spectrum-3", {"on"}); !r["ok"].toBool()) return text(r);   // shown on its own
+            if (r = ask("main.spectrum-1"); r["value"] != "off") return "A still ticked " + text(r);
+            if (r = ask("main.spectrum-3"); r["value"] != "on") return text(r);
+            return {};
+        }));
+        QTRY_COMPARE(b->text(), QStringLiteral("Spectra: 1 of 3 shown"));
+        QVERIFY(shows("Counts"));   // the current spectrum's title
+        QVERIFY(outside([&]() -> QString {
+            QJsonObject r;
+            if (r = ask("main.spectrum-1", {"on"}); !r["ok"].toBool()) return text(r);
+            if (r = ask("main.spectrum-3"); r["value"] != "off") return text(r);
+            return {};
+        }));
+        QTRY_COMPARE(b->text(), QStringLiteral("Spectra: 1 of 3 shown"));
     }
     // The commands come from a second thread, as from the command line; the window's thread runs its event loop meanwhile
     // (a dialog that is opened stays open, and the next command answers it). A watchdog names what is open.
