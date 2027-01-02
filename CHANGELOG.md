@@ -13,6 +13,13 @@ Newest first.
 - Command line and remote: `open` and `convert` take `--unit absorbance|transmittance|raw`, `--decimal-comma` and
   `--comma-separated`; without them the preselected unit is used with a note, and an ambiguous first line is refused
   with the reason. `open` from outside shows the spectra in the window.
+- The first column is the current spectrum, in the window and for `open` from outside. Columns in another unit than
+  the first are not opened (one plot shows one unit); the message and `not_shown` name them.
+- %T chosen for a column without a unit is read as percent, as the values are. Quoted headings with commas, two header
+  lines (names, then units: SD and n in the units row are left out) and "Abs (A.U.)"-style headings are read as such;
+  a line without a header that has more columns than the ones before keeps them (said in a note).
+- A "wavelength_nm,..." table of another program is read like any other CSV. The all-spectra sheet now starts with a
+  marker line, by which File > Open knows it (older sheets: by their name).
 - Settings > Appearance: "Same as the desktop" (was "Follow the desktop").
 - Units in headings (A, Abs, %T, T, ...) and the program's own files are read as before; a heading "T" alone is now %T.
 
