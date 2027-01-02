@@ -25,6 +25,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QDateTime>
 #include <QJsonDocument>
@@ -65,7 +66,13 @@ Output: one JSON object per line.
   ports                        serial ports (and the simulators)
   instruments                  instrument types, serial settings, what each can do
   spc FILE [--format csv|json] read a Shimadzu .SPC file
-  convert IN OUT               .SPC/.UVD/.csv -> .csv or .jdx (JCAMP-DX)
+  convert IN OUT [--unit U] [--decimal-comma|--comma-separated]
+                               .SPC/.UVD/.csv -> .csv or .jdx (JCAMP-DX)
+  open --path FILE [--unit absorbance|transmittance|raw] [--decimal-comma|--comma-separated]
+                               read a file: every data column of a CSV is a spectrum (SD, error, n left out);
+                               --unit for columns without one (else the preselection, with a note); a first
+                               line such as "400,5,0,25" without a header needs one of the two comma options
+                               (with --remote: shown in the window, all columns)
   check-recording PATH --instrument K [--swap] [--compare FILE.SPC] [--save-scans DIR]
                                check recorded traffic (LibreTap/Tick session or a LibreUVVis log) with the
                                parsers and the allowlist; lists the scans in it
@@ -258,6 +265,8 @@ static int runLocal(const QString& cmd, QJsonObject args) {
 static int runRemote(const QString& server, const QString& cmd, QJsonObject args) {
     ApiClient c(server);
     args["cmd"] = cmd;
+    if ((cmd == "open" || cmd == "save") && args.contains("path"))   // the program's folder is not ours
+        args["path"] = QFileInfo(args["path"].toString()).absoluteFilePath();
     if (kJobs.contains(cmd) && !args.contains("wait")) args["wait"] = true;
     if (args["wait"].toBool()) args = withTimeout(args, 0);
     QJsonObject r;
@@ -754,10 +763,24 @@ int main(int argc, char** argv) {
     }
     if (cmd == "convert") {
         if (pos.size() < 2) return fail("convert IN OUT", 2);
-        Spectrum s;
+        CsvChoices c;   // nobody to ask: options, else the preselection (with a note) or a refusal
+        if (args.contains("unit") && (c.unit = unitFromWord(args["unit"].toString())).isEmpty())
+            return fail("--unit absorbance|transmittance|raw", 2);
+        if (args["decimal_comma"].toBool()) c.commas = "decimal";
+        if (args["comma_separated"].toBool()) c.commas = "columns";
+        if (args["decimal_comma"].toBool() && args["comma_separated"].toBool()) return fail("--decimal-comma or --comma-separated, not both", 2);
+        QList<Spectrum> v;
+        CsvInfo info;
         QString e;
-        if (!readSpectrumFile(pos[0], &s, &e) || !saveSpectrumFile(s, pos[1], &e)) return fail(e);
-        print({{"ok", true}, {"path", pos[1]}, {"points", s.size()}});
+        if (!readSpectraFile(pos[0], c, &v, &info, &e))
+            return fail(info.commasAsked ? e + " (--decimal-comma or --comma-separated)" : e);
+        QStringList notes = info.notes;
+        if (!info.noUnit.isEmpty() && c.unit.isEmpty()) notes << "--unit absorbance|transmittance|raw chooses the unit.";
+        if (v.size() > 1) notes << QStringLiteral("Only the first of %1 spectra written (%2); open shows them all.").arg(v.size()).arg(v.first().title);
+        if (!saveSpectrumFile(v.first(), pos[1], &e)) return fail(e);
+        QJsonObject o{{"ok", true}, {"path", pos[1]}, {"points", v.first().size()}};
+        if (!notes.isEmpty()) o["notes"] = QJsonArray::fromStringList(notes);
+        print(o);
         return 0;
     }
     if (cmd == "check-recording") {

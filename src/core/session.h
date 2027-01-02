@@ -107,7 +107,13 @@ public:
     ScanParams params() const;
     QString kind() const;
     bool isSimulated() const;       // a simulator or a dry run answers
-    QJsonObject identity() const { QMutexLocker l(&m_mutex); return m_identity; }   // what the instrument said about itself
+    QJsonObject identity() const { QMutexLocker l(&m_mutex); return m_identity; }
+    QList<Spectrum> openedSpectra(QString* path = nullptr, QStringList* notes = nullptr) const {   // the last open command's
+        QMutexLocker l(&m_mutex);
+        if (path) *path = m_openedPath;
+        if (notes) *notes = m_openedNotes;
+        return m_opened;
+    }   // what the instrument said about itself
     // the connected driver's capabilities as it found them at connect (e.g. a VIS-only model); not connected: the kind's
     Capabilities capabilities() const;
     // Leaving the simulator (not connected, idle): what the last, simulated, connection left is forgotten: its port,
@@ -119,6 +125,7 @@ signals:
     void spectrumChanged();     // new data (also partial during a scan)
     void jobFinished(const QString& job, bool ok, const QString& error);
     void idle();                // nothing runs any more (no job, no extension procedure)
+    void opened();              // the open command read a file: openedSpectra()
 
 private:
     QJsonObject handleCommand(const QJsonObject& request);
@@ -188,6 +195,9 @@ private:
     ScanParams m_params;
     QJsonObject m_instSettings;   // instrument settings as last sent by this session (empty: none sent)
     Spectrum m_spectrum, m_background, m_partial;
+    QList<Spectrum> m_opened;   // the open command's spectra, for the window
+    QString m_openedPath;
+    QStringList m_openedNotes;
     QString m_logFile;
     QJsonArray m_readings;
     Blank m_scanBlank, m_readBlank;   // m_scanBlank: of m_background (UV-2101PC: of the baseline in the instrument)

@@ -294,7 +294,10 @@ QJsonObject Session::commandHelp() {
         {"spectrum", "which=current|background ordinate=A|%T|raw points=true|false"},
         {"background", "clear=true to forget the blank (UV-2101PC: its baseline stays in the instrument)"},
         {"save", "path=<file.csv|file.jdx> [which=current|background] [ordinate=A|%T|raw]"},
-        {"open", "path=<file.SPC|file.csv>: show a file as the current spectrum"},
+        {"open", "path=<file.SPC|file.csv> [unit=absorbance|transmittance|raw] [decimal_comma=true|comma_separated=true]: "
+                 "show a file (the window too); every data column of a CSV is a spectrum (\"spectra\"), SD/error/n columns "
+                 "left out; unit: for columns without one (else the preselection, with a note); a first line such as "
+                 "\"400,5,0,25\" without a header is refused unless decimal_comma or comma_separated says which"},
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
         {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},
         {"plan", "action=connect|scan [instrument=...]: what would be sent"},
@@ -1760,15 +1763,39 @@ QJsonObject Session::cmdSave(const QJsonObject& r) {
 QJsonObject Session::cmdOpen(const QJsonObject& r) {
     const QString path = r["path"].toString();
     if (isActive()) return err("a measurement is running: open it when it is done");
-    Spectrum s;
+    CsvChoices c;   // nobody to ask here: options, else the preselection (with a note) or a refusal
+    if (r.contains("unit")) {
+        c.unit = unitFromWord(r["unit"].toString());
+        if (c.unit.isEmpty()) return err("unit=absorbance|transmittance|raw");
+    }
+    if (r["decimal_comma"].toBool() && r["comma_separated"].toBool()) return err("decimal_comma or comma_separated, not both");
+    if (r["decimal_comma"].toBool()) c.commas = "decimal";
+    if (r["comma_separated"].toBool()) c.commas = "columns";
+    QList<Spectrum> v;
+    CsvInfo info;
     QString e;
-    if (!readSpectrumFile(path, &s, &e)) return err(e);
+    if (!readSpectraFile(path, c, &v, &info, &e)) {
+        if (info.commasAsked) e += " (decimal_comma=true or comma_separated=true)";
+        return err(e);
+    }
     {
         QMutexLocker l(&m_mutex);
-        m_spectrum = s;
+        m_spectrum = v.first();
+        m_opened = v;
+        m_openedPath = QFileInfo(path).absoluteFilePath();
+        m_openedNotes = info.notes;
     }
     emit spectrumChanged();
-    return ok({{"spectrum", s.toJson(r["points"].toBool(false))}});
+    emit opened();
+    QStringList notes = info.notes;
+    if (!info.noUnit.isEmpty() && c.unit.isEmpty()) notes << "unit=absorbance|transmittance|raw chooses the unit.";
+    QJsonArray all;
+    for (const Spectrum& s : v) all.append(s.toJson(r["points"].toBool(false)));
+    QJsonObject o{{"spectrum", v.first().toJson(r["points"].toBool(false))}, {"spectra", all}};
+    if (!notes.isEmpty()) o["notes"] = QJsonArray::fromStringList(notes);
+    if (!info.leftOut.isEmpty()) o["left_out"] = QJsonArray::fromStringList(info.leftOut);
+    if (!info.noUnit.isEmpty()) o["no_unit"] = QJsonArray::fromStringList(info.noUnit);
+    return ok(o);
 }
 
 QJsonObject Session::cmdLog(const QJsonObject& r) {
