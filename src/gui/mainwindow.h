@@ -80,6 +80,7 @@ public:
 
 private:
     friend class WindowCommands;
+    friend class TestWindow;   // (a scan in progress drawn without an instrument)
     class WindowCommands* m_commands = nullptr;   // the window driven from outside
     void nameControls();
     int m_errorCount = 0;                         // messages that refused something
@@ -126,6 +127,7 @@ private:
     void showOpened(const QList<uvvis::Spectrum>& v, const QString& path, const QStringList& notes);
     void showSingle(int i, bool on);   // Spectra: spectrum i of m_singles on the plot or not
     void fillSpectraMenu();
+    void clearShown();   // nothing on the plot (Clear; Spectra with none ticked)
     QPushButton* m_spectraBtn = nullptr;
     QMenu* m_spectraMenu = nullptr;
     void showHelp(const QString& page, const QString& title);

@@ -792,17 +792,10 @@ QWidget* MainWindow::buildRun() {
     clear->setCursor(Qt::PointingHandCursor);
     clear->setToolTip("Empty the plot. Saved measurements are not touched.");
     connect(clear, &QPushButton::clicked, this, [this] {
-        m_current = {};
-        m_previous = {};
-        m_currentRow = {};
         m_singles.clear();
         m_spectraBtn->setText("Spectra");
         m_spectraBtn->setEnabled(false);
-        m_plot->setOverlay({}, {});
-        m_plot->setSpectra({}, {});
-        m_lastName->setText("No measurement shown");
-        setReadout({});
-        m_ratioResult->clear();
+        clearShown();
     });
     auto* mrow = new QHBoxLayout;
     mrow->setSpacing(8);
@@ -4020,9 +4013,9 @@ void MainWindow::showSingles(const Spectrum* live) {
     int ticked = 0;
     for (Spectrum& q : m_singles) {
         if (!live && !hidden(q) && unitOf(q) != unit) q.meta["hidden"] = true;   // a newer one in another unit: one plot, one unit
-        if (hidden(q)) continue;
+        if (hidden(q) || unitOf(q) != unit) continue;   // (a scan in another unit: the ticked ones wait, not drawn)
         ++ticked;
-        if (unitOf(q) == unit) list << q;
+        list << q;
     }
     if (m_spectraBtn) {
         m_spectraBtn->setText(m_singles.size() > 1 ? QStringLiteral("Spectra: %1 of %2 shown").arg(ticked).arg(m_singles.size()) : QStringLiteral("Spectra"));
@@ -4317,25 +4310,42 @@ void MainWindow::showSingle(int i, bool on) {
     } else {
         m_singles[i].meta["hidden"] = true;
     }
-    for (int k = int(m_singles.size()) - 1; k >= 0; --k)
-        if (!m_singles[k].meta.value("hidden").toBool()) {
-            m_current = m_singles[k];
-            m_previous = {};
-            m_wheel->setSpectrum(m_current);
-            m_lastName->setText(m_current.title);
-            m_lastName->setProperty("shown", m_lastName->text());
-            break;
-        }
+    int shown = -1;
+    for (int k = int(m_singles.size()) - 1; k >= 0 && shown < 0; --k)
+        if (!m_singles[k].meta.value("hidden").toBool()) shown = k;
+    if (shown < 0) {   // none ticked: nothing shown, as after Clear (the list stays)
+        showSingles();
+        return clearShown();
+    }
+    m_current = m_singles[shown];
+    m_previous = {};
+    m_wheel->setSpectrum(m_current);
+    m_lastName->setText(m_current.title);
+    m_lastName->setProperty("shown", m_lastName->text());
     showSingles();
     updateReadout();
     updateRatio();
+}
+
+// Nothing on the plot: no current spectrum (Save says so), no readout, colour or ratio. Clear, and Spectra with none ticked.
+void MainWindow::clearShown() {
+    m_current = {};
+    m_previous = {};
+    m_currentRow = {};
+    m_plot->setOverlay({}, {});
+    m_plot->setSpectra({}, {});
+    m_wheel->setSpectrum({});
+    m_lastName->setText("No measurement shown");
+    m_lastName->setProperty("shown", QString());
+    setReadout({});
+    m_ratioResult->clear();
 }
 
 void MainWindow::fillSpectraMenu() {
     m_spectraMenu->clear();
     for (int k = int(m_singles.size()) - 1, n = 1; k >= 0; --k, ++n) {
         const Spectrum& s = m_singles[k];
-        QString t = QStringLiteral("%1 (%2").arg(s.title.isEmpty() ? QStringLiteral("spectrum %1").arg(n) : s.title, unitName(s.ordinate));
+        QString t = QStringLiteral("%1 (%2").arg(s.title.isEmpty() ? QStringLiteral("spectrum %1").arg(n) : s.title, unitLabel(s));
         if (s.meta.contains("converted_from")) t += QStringLiteral(", from %1").arg(s.meta["converted_from"].toString());
         QAction* a = m_spectraMenu->addAction(QString(t + ')').replace('&', QLatin1String("&&")));
         a->setCheckable(true);

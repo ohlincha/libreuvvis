@@ -17,6 +17,8 @@
 #include <QJsonDocument>
 #include <QThread>
 #include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScreen>
@@ -32,6 +34,7 @@ using namespace uvvis;
 
 class TestWindow : public QObject {
     Q_OBJECT
+    static constexpr int kBusy = 30000;   // ms: a loaded test host (the full suite, -j4) may be slow; waits end at the state
     QTemporaryDir m_dir;
     int m_n = 0;
     MainWindow* window() {
@@ -223,7 +226,7 @@ private slots:
             if (ask("window").contains("question")) return "asked";
             return {};
         }));
-        QTRY_VERIFY(shows("Opened 2 spectra from cols.csv."));
+        QTRY_VERIFY_WITH_TIMEOUT(shows("Opened 2 spectra from cols.csv."), kBusy);
         QVERIFY(shows("read as raw signal, as chosen"));
         // the window's own File > Open from outside: the file, then the window's question, answered from outside
         QVERIFY(outside([&]() -> QString {
@@ -234,7 +237,7 @@ private slots:
             if (r = ask("answer", {"Absorbance"}); r.contains("question")) return text(r);
             return {};
         }));
-        QTRY_VERIFY(shows("read as absorbance, as chosen"));
+        QTRY_VERIFY_WITH_TIMEOUT(shows("read as absorbance, as chosen"), kBusy);
     }
     // Review 01-02: the first column is the current spectrum (File > Open and the open command alike); a column in another
     // unit is not opened and the message says so; "wavelength_nm,..." of another program is read as the rest
@@ -361,13 +364,66 @@ private slots:
         }));
         QTRY_COMPARE(b->text(), QStringLiteral("Spectra: 1 of 3 shown"));
     }
+    // agy 01-02 on the mixed-unit change (window: faults 1, 5 and 6)
+    void spectraReviewAgy() {
+        std::unique_ptr<MainWindow> w(window());
+        const auto shows = [&w](const QString& t) {
+            for (const QLabel* l : w->findChildren<QLabel*>())
+                if (l->isVisible() && l->text().contains(t)) return true;
+            return false;
+        };
+        const auto spec = [](const QString& title, const QString& ord, const QVector<double>& y, const QString& unit = {}) {
+            Spectrum s;
+            s.title = title, s.ordinate = ord, s.y = y;
+            for (int i = 0; i < y.size(); ++i) s.x << 400 + 10 * i;
+            if (!unit.isEmpty()) s.meta["unit"] = unit;
+            return s;
+        };
+        const auto entries = [&w] {
+            w->fillSpectraMenu();
+            QStringList l;
+            for (QAction* a : w->m_spectraMenu->actions()) l << a->text() + (a->isChecked() ? " on" : " off");
+            return l;
+        };
+        // 5: the file's own unit in the Spectra list and the note
+        w->showOpened({spec("C", kRaw, {1, 2}, "counts"), spec("V", kRaw, {3, 4}, "mV")}, "u.csv", {});
+        QCOMPARE(entries(), QStringList({"C (counts) on", "V (mV) off"}));
+        QVERIFY(shows("Listed, not shown (one plot has one unit, counts): V (mV)."));
+        QCOMPARE(w->m_spectraBtn->text(), QStringLiteral("Spectra: 1 of 2 shown"));
+        // 1: the last shown one unticked: nothing shown, as after Clear; Save says there is nothing to save
+        w->fillSpectraMenu();
+        w->m_spectraMenu->actions().at(0)->setChecked(false);
+        QCOMPARE(w->m_spectraBtn->text(), QStringLiteral("Spectra: 0 of 2 shown"));
+        QVERIFY(w->m_current.isEmpty() && w->m_previous.isEmpty());
+        QCOMPARE(w->m_lastName->text(), QStringLiteral("No measurement shown"));
+        QVERIFY(w->m_readout->text().isEmpty() && w->m_ratioResult->text().isEmpty());
+        QVERIFY(w->m_plot->shownSpectra().isEmpty());
+        QAction* save = nullptr;
+        for (QAction* m : w->menuBar()->actions())
+            if (m->menu()) for (QAction* a : m->menu()->actions()) if (a->text().startsWith("Save the shown spectrum")) save = a;
+        QVERIFY(save);
+        save->trigger();
+        QVERIFY(shows("No spectrum to save yet."));
+        QCOMPARE(entries(), QStringList({"C (counts) off", "V (mV) off"}));   // the list stays
+        // 6: a scan in progress in another unit: the ticked spectra are not drawn, so not counted as shown
+        w->showOpened({spec("P", kAbs, {0.1, 0.2}), spec("Q", kAbs, {0.3, 0.4})}, "p.csv", {});
+        QCOMPARE(w->m_spectraBtn->text(), QStringLiteral("Spectra: 2 of 4 shown"));
+        const Spectrum live = spec("scan", kPercentT, {50, 60});
+        w->showSingles(&live);
+        QCOMPARE(w->m_spectraBtn->text(), QStringLiteral("Spectra: 0 of 4 shown"));
+        QCOMPARE(w->m_plot->shownSpectra().size(), 1);   // the scan only
+        const Spectrum liveA = spec("scan", kAbs, {0.5, 0.6});
+        w->showSingles(&liveA);
+        QCOMPARE(w->m_spectraBtn->text(), QStringLiteral("Spectra: 2 of 4 shown"));
+        QCOMPARE(w->m_plot->shownSpectra().size(), 3);
+    }
     // The commands come from a second thread, as from the command line; the window's thread runs its event loop meanwhile
     // (a dialog that is opened stays open, and the next command answers it). A watchdog names what is open.
     static QJsonObject ask(const QString& cmd, const QStringList& args = {}, const QJsonObject& more = {}) {
         QJsonObject q = more, r;
         q["cmd"] = cmd, q["args"] = QJsonArray::fromStringList(args), q["cwd"] = QDir::tempPath();
         QString e;
-        if (!ApiClient(QStringLiteral("libreuvvis-test-window-%1").arg(QCoreApplication::applicationPid())).request(q, &r, &e, 10000)) r["error"] = e;
+        if (!ApiClient(QStringLiteral("libreuvvis-test-window-%1").arg(QCoreApplication::applicationPid())).request(q, &r, &e, kBusy)) r["error"] = e;
         return r;
     }
     static bool outside(const std::function<QString()>& script) {   // empty: all as expected; else what was not
@@ -381,7 +437,7 @@ private slots:
             qWarning() << "open too long:" << (m ? m->windowTitle() : QString());
             if (m) m->close();
         });
-        dog.start(25000);
+        dog.start(2 * kBusy);
         QTimer after;                                       // a script that ended early leaves its dialog open: its loop is inside ours
         connect(&after, &QTimer::timeout, &loop, [&t] {
             if (t->isFinished()) for (QWidget* d : QApplication::topLevelWidgets()) if (qobject_cast<QDialog*>(d) && d->isVisible()) d->close();
