@@ -181,6 +181,7 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
     s.title = QFileInfo(path).completeBaseName();
     bool data = false, percentSaid = true, wavenumbers = false, micrometres = false;
     int headCells = 0;   // the number of column names before the data
+    bool tabFile = false, headSeen = false;   // the names are apart by tabs; a header line read
     static const QRegularExpression wn(QStringLiteral("cm-1|cm\\^-1|cm⁻¹|1/cm|wavenumber")),
         um(QStringLiteral("µm|μm|\\(um\\)|\\[um\\]|\\bum\\b|micron|micromet")), ev(QStringLiteral("\\bev\\b|electronvolt"));
     auto unquoted = [](QString v) {
@@ -189,7 +190,7 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
         return v;
     };
     for (QString line : decodeText(f.readAll()).split('\n')) {
-        const bool tabs = line.contains('\t');   // (before trimming: an empty last cell leaves only a tab)
+        const bool tabs = line.trimmed().contains('\t') || (tabFile && line.contains('\t'));   // (an empty last cell leaves only a tab)
         QString cellsLine = line;   // with tabs: only spaces and CR trimmed, so empty cells keep their place
         while (!cellsLine.isEmpty() && (cellsLine.back() == ' ' || cellsLine.back() == '\r')) cellsLine.chop(1);
         while (!cellsLine.isEmpty() && cellsLine.front() == ' ') cellsLine.remove(0, 1);
@@ -217,16 +218,21 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
         double yv = ys.toDouble(&oky);
         if (!okx) {   // a header line; text after the data (a footer) changes nothing
             if (data) continue;
-            s.ordinate = ordinateOfHeader(ys, &percentSaid);
+            bool pct = false;   // a second header line (units) adds to the first, it does not undo it
+            const QString o = ordinateOfHeader(ys, &pct);
+            if (!headSeen || o != kAbs) s.ordinate = o;
+            percentSaid = headSeen ? (percentSaid || pct) : pct;
             const QString h = xs.toLower();
-            wavenumbers = h.contains(wn);
-            micrometres = h.contains(um);
+            wavenumbers = wavenumbers || h.contains(wn);
+            micrometres = micrometres || h.contains(um);
+            tabFile = tabFile || sep == '\t';
+            headSeen = true;
             if (h.contains(ev)) return setErr(error, QStringLiteral("%1: the first column is an energy (eV), not a wavelength").arg(QFileInfo(path).fileName())), false;
             headCells = int(parts.size());
             continue;
         }
         // two column names, more numbers: decimal commas with commas between the columns ("400,5,0,25")
-        if (sep == ',' && headCells == 2)
+        if (sep == ',' && headCells == 2 && parts.size() == 4)   // (a third column of numbers, as a deviation, is ignored as before)
             for (int k = 2; k < parts.size(); ++k)
                 if (!parts[k].trimmed().isEmpty())
                     return setErr(error, QStringLiteral("%1: decimal commas with commas between the columns: the columns can't be told apart (save it with semicolons or tabs)")

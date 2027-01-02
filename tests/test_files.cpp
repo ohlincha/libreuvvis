@@ -227,6 +227,22 @@ private slots:
         QList<Spectrum> v;
         QVERIFY2(readWideCsv(put(d, "2026-12-13_all_spectra.csv", "wavelength_nm,blank;water,sample\n400,0.1,0.2\n401,0.1,0.2\n"), &v, &e), qPrintable(e));
         QCOMPARE(v.size(), 2);
+        // agy 01-02
+        QVERIFY2(readSpectrumFile(put(d, "mu.jdx", QString("##TITLE=m\n##XUNITS=\u00B5m\n##YUNITS=ABSORBANCE\n##XYPOINTS=(XY..XY)\n0.4,0.5\n0.5,0.6\n##END=\n").toUtf8()), &r, &e), qPrintable(e));
+        QVERIFY(qFuzzyCompare(r.x[0], 400.0) || qFuzzyCompare(r.x[1], 400.0));
+        QVERIFY2(readCsv(put(d, "trail.csv", "wavelength_nm,absorbance\n400,0.5\t\n401,0.6\n"), &r, &e), qPrintable(e));   // a stray tab
+        QCOMPARE(int(r.x.size()), 2);
+        QVERIFY2(readCsv(put(d, "three.csv", "Wavelength,Absorbance\n400,0.5,0.01\n401,0.6,0.01\n"), &r, &e), qPrintable(e));   // a third column
+        QVERIFY(qFuzzyCompare(r.y[0], 0.5));
+        QVERIFY2(readCsv(put(d, "two.csv", "Wavelength,Transmittance\num,%\n0.4,50\n0.5,60\n"), &r, &e), qPrintable(e));   // units row adds
+        QCOMPARE(r.ordinate, kPercentT);
+        QVERIFY(qFuzzyCompare(r.x[0], 400.0) || qFuzzyCompare(r.x[1], 400.0));
+        v.clear();
+        QVERIFY2(readWideCsv(put(d, "2026-12-14_all_spectra.csv", "wavelength_nm,\"blank;water\"\n400,0.1\n401,0.1\n"), &v, &e), qPrintable(e));
+        QCOMPARE(v.size(), 1);
+        v.clear();
+        QVERIFY2(readWideCsv(put(d, "2026-12-15_all_spectra.csv", "wavelength_nm;\"blank;water\";sample\n400;0,1;0,2\n401;0,1;0,2\n"), &v, &e), qPrintable(e));
+        QVERIFY(v.size() == 2 && qFuzzyCompare(v[1].y[0], 0.2));
     }
     void wideSheet() {
         QTemporaryDir d;

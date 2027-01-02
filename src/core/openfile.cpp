@@ -25,14 +25,23 @@ QString firstLine(const QString& path) {
 }
 // a table's separator, from its header: semicolons or tabs (a spreadsheet's export), else commas
 QChar separatorOf(const QString& header) {   // the one the header has most of ("blank;water" as a name in a comma sheet stays a name)
-    const auto semi = header.count(';'), tab = header.count('\t'), comma = header.count(',');
+    const QString h = QString(header).remove(QRegularExpression(QStringLiteral("\"[^\"]*\"")));   // not inside "quoted names"
+    const auto semi = h.count(';'), tab = h.count('\t'), comma = h.count(',');
     if (tab > 0 && tab >= semi && tab >= comma) return QChar('\t');
     if (semi > 0 && semi >= comma) return QChar(';');
     return QChar(',');
 }
 QStringList cellsOf(const QString& line, QChar sep) {
     if (sep == ',') return parseCsvLine(line);
-    QStringList c = line.split(sep);
+    QStringList c;   // split at sep outside "quotes"
+    QString cur;
+    bool q = false;
+    for (QChar ch : line) {
+        if (ch == '"') q = !q;
+        if (ch == sep && !q) c << cur, cur.clear();
+        else cur += ch;
+    }
+    c << cur;
     for (QString& v : c) {
         v = v.trimmed();
         if (v.size() >= 2 && v.startsWith('"') && v.endsWith('"')) v = v.mid(1, v.size() - 2).replace("\"\"", "\"");
@@ -157,7 +166,7 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             else if (key == "XUNITS") {
                 const QString u = val.toUpper().remove(' ');
                 wavenumbers = u.startsWith("1/CM") || u.startsWith("CM-1") || u.startsWith("CM^-1") || u.startsWith("WAVENUMBER");
-                micrometres = u.startsWith("MICROM") || u == "UM" || u.startsWith("MICRON") || u == QStringLiteral("µM");
+                micrometres = u.startsWith("MICROM") || u == "UM" || u.startsWith("MICRON") || u == QString(QChar(0x039C)) + QLatin1Char('M');   // (toUpper makes µ a capital Mu)
                 if (u == "EV" || u.startsWith("ELECTRONVOLT")) return setErr(error, "the x axis is an energy (eV), not a wavelength"), false;
             }
             else if (key == "YUNITS") {
