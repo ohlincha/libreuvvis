@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Not released
+## 0.8.21 (2 January 2027)
 
 - A CSV with several data columns opens as several spectra in the same window, each named after its column heading.
   SD, error, n and similar columns are left out, with a note. Before, only the first data column was opened.
