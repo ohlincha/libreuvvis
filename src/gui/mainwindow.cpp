@@ -4345,9 +4345,16 @@ void MainWindow::fillSpectraMenu() {
     m_spectraMenu->clear();
     for (int k = int(m_singles.size()) - 1, n = 1; k >= 0; --k, ++n) {
         const Spectrum& s = m_singles[k];
-        QString t = QStringLiteral("%1 (%2").arg(s.title.isEmpty() ? QStringLiteral("spectrum %1").arg(n) : s.title, unitLabel(s));
-        if (s.meta.contains("converted_from")) t += QStringLiteral(", from %1").arg(s.meta["converted_from"].toString());
-        QAction* a = m_spectraMenu->addAction(QString(t + ')').replace('&', QLatin1String("&&")));
+        // the unit once: a heading that ends in its unit ("Sample 2 (%T)") keeps it, and a conversion is shown as "→ absorbance"
+        QString t;
+        if (s.title.trimmed().endsWith(')'))
+            t = s.meta.contains("converted_from") ? QStringLiteral("%1 → %2").arg(s.title.trimmed(), unitLabel(s)) : s.title.trimmed();
+        else {
+            t = QStringLiteral("%1 (%2").arg(s.title.isEmpty() ? QStringLiteral("spectrum %1").arg(n) : s.title, unitLabel(s));
+            if (s.meta.contains("converted_from")) t += QStringLiteral(", from %1").arg(s.meta["converted_from"].toString());
+            t += ')';
+        }
+        QAction* a = m_spectraMenu->addAction(QString(t).replace('&', QLatin1String("&&")));
         a->setCheckable(true);
         a->setChecked(!s.meta.value("hidden").toBool());
         a->setProperty("command", QStringLiteral("main.spectrum-%1").arg(n));

@@ -348,7 +348,7 @@ private slots:
         QVERIFY(outside([&]() -> QString {   // the window's list: the two shown ticked, Counts listed unticked
             QJsonObject r;
             if (r = ask("main.spectrum-1"); r["value"] != "on" || !r["text"].toString().startsWith("Abs (A)")) return text(r);
-            if (r = ask("main.spectrum-2"); r["value"] != "on" || !r["text"].toString().contains("from %T")) return text(r);
+            if (r = ask("main.spectrum-2"); r["value"] != "on" || !r["text"].toString().contains("(%T) → absorbance")) return text(r);
             if (r = ask("main.spectrum-3"); r["value"] != "off" || r["text"] != reply["listed"].toArray()[0].toString()) return text(r);
             if (r = ask("main.spectrum-3", {"on"}); !r["ok"].toBool()) return text(r);   // shown on its own
             if (r = ask("main.spectrum-1"); r["value"] != "off") return "A still ticked " + text(r);
@@ -417,6 +417,16 @@ private slots:
         w->showSingles(&liveA);
         QCOMPARE(w->m_spectraBtn->text(), QStringLiteral("Spectra: 2 of 4 shown"));
         QCOMPARE(w->m_plot->shownSpectra().size(), 3);
+        w->clearShown();
+        w->m_singles.clear();
+        // a heading that ends in its unit: the unit once; a converted one as "→ absorbance"
+        {
+            Spectrum t = spec("Sample 2 (%T)", kAbs, {0.5, 0.3});
+            t.meta["converted_from"] = "%T";
+            w->showOpened({spec("Sample 1 (A)", kAbs, {0.1, 0.2}), t}, "h.csv", {});
+            const QStringList e = entries();
+            QVERIFY2(e.contains("Sample 1 (A) on") && e.contains("Sample 2 (%T) → absorbance on"), qPrintable(e.join(" | ")));
+        }
     }
     // A picture of the window with the Spectra list open (LIBREUVVIS_SPECTRA_SHOT=file.png), 1536x864, synthetic spectra
     void spectraMenuPicture() {
