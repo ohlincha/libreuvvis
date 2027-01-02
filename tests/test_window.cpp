@@ -201,7 +201,8 @@ private slots:
         answers = {"%T"};
         w->openPath(three);
         QCOMPARE(asked.size(), 1);
-        QVERIFY2(asked[0].startsWith("Which unit?") && asked[0].contains("cols.csv (Sample 1, Sample 2)"), qPrintable(asked[0]));
+        // the title is not shown on macOS: the question itself is checked
+        QVERIFY2(asked[0].contains("No unit is given in cols.csv (Sample 1, Sample 2)"), qPrintable(asked[0]));
         QVERIFY(shows("Opened 2 spectra from cols.csv."));
         QVERIFY(shows("Left out, not spectra: SD."));
         QVERIFY(shows("read as %T, as chosen"));
