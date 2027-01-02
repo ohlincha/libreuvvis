@@ -89,7 +89,7 @@ static QVector<QStringList> parseCsv(const QString& text, QChar sep = ',', bool*
             if (c == '"' && i + 1 < text.size() && text[i + 1] == '"') cur += '"', ++i;
             else if (c == '"') quoted = false;
             else cur += c;
-        } else if (c == '"') quoted = true;
+        } else if (c == '"' && cur.isEmpty()) quoted = true;   // a quote opens a cell only at its start
         else if (c == sep) row << cur, cur.clear();
         else if (c == '\n') {
             row << cur;
