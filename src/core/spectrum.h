@@ -70,13 +70,20 @@ bool readCsvSpectra(const QString& path, const CsvChoices& choices, QList<Spectr
 QString unitFromWord(const QString& word);
 QString unitName(const QString& unit);   // "absorbance", "%T", "raw signal"
 
-// The spectra that can share one plot with the first (its unit); the others as "title (unit)" in *others, and the
-// sentence that names them. The first is the current spectrum everywhere (window and the open command).
-QList<Spectrum> sameUnitAsFirst(const QList<Spectrum>& v, QStringList* others);
-QString notShownNote(const Spectrum& first, const QStringList& others);   // "" without others
-// What the window and the open command say of the spectra read from a file (all, unfiltered): "Opened 2 of 3 spectra
-// from f.csv."; *shown: those in the first one's unit; *notes: the not-shown note added
-QString openedMessage(const QList<Spectrum>& all, const QString& path, QList<Spectrum>* shown, QStringList* others, QStringList* notes);
+// What is shown of the spectra read from a file (the window, the open command, the CLI: one function). The first is the
+// current spectrum. Those in its unit are shown; %T or %R columns are converted to absorbance when the first is A
+// (A = 2 - log10 %T; points at %T <= 0 left out and counted), absorbance to the first's %T or %R; the rest (raw
+// signal, energy, a file's own unit, %T beside %R; everything when the first is raw) is listed, not shown.
+struct OpenedView {
+    QList<Spectrum> shown;      // file order, converted ones included (meta "converted_from")
+    QList<Spectrum> listed;     // listed unticked: each can be shown on its own
+    QStringList listedNames;    // "title (unit)"
+    QStringList converted;      // titles
+    int leftOutPoints = 0;      // %T/%R points at or below 0, left out of the conversion to absorbance
+    QString message;            // "Opened 3 spectra from f.csv, 2 shown."
+    QStringList notes;          // the reader's notes, then conversion, left-out points and listed notes
+};
+OpenedView openedView(const QList<Spectrum>& all, const QString& path, const QStringList& notes = {});
 
 // The window's questions when files are opened (decided here, the window only shows them). No answers: nothing to ask.
 struct OpenQuestion {

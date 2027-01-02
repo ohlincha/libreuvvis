@@ -124,6 +124,10 @@ private:
     void openFiles(const QStringList& files);   // the questions (decimal commas, unit) first, one unit for all
     int ask(const uvvis::OpenQuestion& q);       // the button chosen, -1: cancelled
     void showOpened(const QList<uvvis::Spectrum>& v, const QString& path, const QStringList& notes);
+    void showSingle(int i, bool on);   // Spectra: spectrum i of m_singles on the plot or not
+    void fillSpectraMenu();
+    QPushButton* m_spectraBtn = nullptr;
+    QMenu* m_spectraMenu = nullptr;
     void showHelp(const QString& page, const QString& title);
     QHash<QString, QPointer<QDialog>> m_help;
     QString m_pendingOpen;   // a file to open once someone has signed in

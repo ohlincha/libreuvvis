@@ -296,7 +296,7 @@ QJsonObject Session::commandHelp() {
         {"save", "path=<file.csv|file.jdx> [which=current|background] [ordinate=A|%T|raw]"},
         {"open", "path=<file.SPC|file.csv> [unit=absorbance|transmittance|raw] [decimal_comma=true|comma_separated=true]: "
                  "show a file (the window too); every data column of a CSV is a spectrum (\"spectra\"), SD/error/n columns "
-                 "left out; the first is the current spectrum; columns in another unit than the first are not opened (\"not_shown\"); unit: for columns without one (else the preselection, with a note); a first line such as "
+                 "left out; the first is the current spectrum; columns in another unit than the first: %T/%R converted to A, or A to the first's %T/%R (\"converted\"; %T <= 0 points left out, \"left_out_points\"), the rest listed, not shown (\"listed\"; the window lists them unticked); unit: for columns without one (else the preselection, with a note); a first line such as "
                  "\"400,5,0,25\" without a header is refused unless decimal_comma or comma_separated says which"},
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
         {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},
@@ -1786,17 +1786,19 @@ QJsonObject Session::cmdOpen(const QJsonObject& r) {
         m_openedNotes = info.notes;
     }
     emit opened();
-    const QList<Spectrum> all = v;
-    QStringList others, notes = info.notes;
-    const QString message = openedMessage(all, path, &v, &others, &notes);
+    const OpenedView view = openedView(v, path, info.notes);   // the window's words, counts and ticks
+    QStringList notes = view.notes;
     if (!info.noUnit.isEmpty() && c.unit.isEmpty()) notes << "unit=absorbance|transmittance|raw chooses the unit.";
+    const bool pts = r["points"].toBool(false);
     QJsonArray shown;
-    for (const Spectrum& s : v) shown.append(s.toJson(r["points"].toBool(false)));
-    QJsonObject o{{"spectrum", v.first().toJson(r["points"].toBool(false))}, {"spectra", shown}, {"message", message}, {"read", int(all.size())}};
+    for (const Spectrum& s : view.shown) shown.append(s.toJson(pts));
+    QJsonObject o{{"spectrum", view.shown.first().toJson(pts)}, {"spectra", shown}, {"message", view.message}, {"read", int(v.size())}};
     if (!notes.isEmpty()) o["notes"] = QJsonArray::fromStringList(notes);
     if (!info.leftOut.isEmpty()) o["left_out"] = QJsonArray::fromStringList(info.leftOut);
     if (!info.noUnit.isEmpty()) o["no_unit"] = QJsonArray::fromStringList(info.noUnit);
-    if (!others.isEmpty()) o["not_shown"] = QJsonArray::fromStringList(others);
+    if (!view.converted.isEmpty()) o["converted"] = QJsonArray::fromStringList(view.converted);
+    if (view.leftOutPoints) o["left_out_points"] = view.leftOutPoints;
+    if (!view.listed.isEmpty()) o["listed"] = QJsonArray::fromStringList(view.listedNames);
     return ok(o);
 }
 

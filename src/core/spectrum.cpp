@@ -472,30 +472,67 @@ bool readCsvSpectra(const QString& path, const CsvChoices& choices, QList<Spectr
 }
 
 static QString unitOf(const Spectrum& s) { return s.ordinate + '\n' + s.meta["unit"].toString(); }   // a file's own unit counts too
+static bool isPercent(const QString& o) { return o == kPercentT || o == QLatin1String("%R"); }
 
-QList<Spectrum> sameUnitAsFirst(const QList<Spectrum>& v, QStringList* others) {
-    QList<Spectrum> same;
-    for (const Spectrum& s : v) {
-        if (same.isEmpty() || unitOf(s) == unitOf(same.first())) same << s;
-        else if (others) others->append(QStringLiteral("%1 (%2)").arg(s.title, unitName(s.ordinate)));
+// s in the first one's unit: %T or %R <-> A (A = 2 - log10 %T; %T = 100·10^-A), as the window shows a measured %T or
+// %R; %T/%R points at or below 0 have no absorbance and are left out (*dropped). Anything else: false.
+static bool inUnitOf(const Spectrum& s, const Spectrum& first, Spectrum* out, int* dropped) {
+    *dropped = 0;
+    if (!s.meta["unit"].toString().isEmpty() || !first.meta["unit"].toString().isEmpty()) return false;
+    *out = s;
+    out->x.clear();
+    out->y.clear();
+    if (first.ordinate == kAbs && isPercent(s.ordinate)) {
+        for (int i = 0; i < s.size() && i < s.y.size(); ++i) {
+            if (!(s.y[i] > 0)) { ++*dropped; continue; }
+            out->x << s.x[i];
+            out->y << 2.0 - std::log10(s.y[i]);
+        }
+    } else if (isPercent(first.ordinate) && s.ordinate == kAbs) {
+        out->x = s.x;
+        for (double v : s.y) out->y << (std::isfinite(v) ? 100.0 * std::pow(10.0, -v) : v);
+    } else return false;
+    if (out->isEmpty()) return false;
+    out->ordinate = first.ordinate;
+    out->meta["converted_from"] = s.ordinate;
+    return true;
+}
+
+OpenedView openedView(const QList<Spectrum>& all, const QString& path, const QStringList& notes) {
+    OpenedView o;
+    o.notes = notes;
+    if (all.isEmpty()) return o;
+    const Spectrum& first = all.first();
+    QStringList drops;
+    for (const Spectrum& s : all) {
+        Spectrum c;
+        int dropped = 0;
+        if (o.shown.isEmpty() || unitOf(s) == unitOf(first)) o.shown << s;
+        else if (first.ordinate != kRaw && inUnitOf(s, first, &c, &dropped)) {
+            o.shown << c;
+            o.converted << s.title;
+            if (dropped) drops << QStringLiteral("%1 %2 of %3").arg(dropped).arg(dropped == 1 ? QStringLiteral("point") : QStringLiteral("points"), s.title);
+            o.leftOutPoints += dropped;
+        } else {
+            o.listed << s;
+            o.listedNames << QStringLiteral("%1 (%2)").arg(s.title, unitName(s.ordinate));
+        }
     }
-    return same;
-}
-
-QString notShownNote(const Spectrum& first, const QStringList& others) {
-    if (others.isEmpty()) return {};
-    return QStringLiteral("Not shown, one plot has one unit (%1, as %2): %3.").arg(unitName(first.ordinate), first.title, others.join(QStringLiteral(", ")));
-}
-
-QString openedMessage(const QList<Spectrum>& all, const QString& path, QList<Spectrum>* shown, QStringList* others, QStringList* notes) {
-    QStringList o;
-    const QList<Spectrum> v = sameUnitAsFirst(all, &o);
-    if (!o.isEmpty() && notes) *notes << notShownNote(v.first(), o);
-    if (shown) *shown = v;
-    if (others) *others = o;
+    QStringList from;   // %T, %R or both (or A)
+    for (int i = 1; i < all.size(); ++i) if (o.converted.contains(all[i].title) && !from.contains(all[i].ordinate)) from << all[i].ordinate;
+    if (!o.converted.isEmpty()) {
+        o.notes << (first.ordinate == kAbs
+                        ? QStringLiteral("Converted to absorbance (A = 2 − log10 %1): %2.").arg(from.join(QStringLiteral(", ")), o.converted.join(QStringLiteral(", ")))
+                        : QStringLiteral("Converted to %1 (%1 = 100·10^−A): %2.").arg(first.ordinate, o.converted.join(QStringLiteral(", "))));
+    }
+    if (o.leftOutPoints)
+        o.notes << QStringLiteral("Left out (%1 ≤ 0 has no absorbance): %2.").arg(from.join(QStringLiteral(", ")), drops.join(QStringLiteral(", ")));
+    if (!o.listed.isEmpty())
+        o.notes << QStringLiteral("Listed, not shown (one plot has one unit, %1): %2.").arg(unitName(first.ordinate), o.listedNames.join(QStringLiteral(", ")));
     const QString file = QFileInfo(path).fileName();
-    return o.isEmpty() ? QStringLiteral("Opened %1 spectra from %2.").arg(v.size()).arg(file)
-                       : QStringLiteral("Opened %1 of %2 spectra from %3.").arg(v.size()).arg(all.size()).arg(file);
+    o.message = o.listed.isEmpty() ? QStringLiteral("Opened %1 spectra from %2.").arg(o.shown.size()).arg(file)
+                                   : QStringLiteral("Opened %1 spectra from %2, %3 shown.").arg(all.size()).arg(file).arg(o.shown.size());
+    return o;
 }
 
 OpenQuestion unitQuestion(const QList<QPair<QString, CsvInfo>>& files) {

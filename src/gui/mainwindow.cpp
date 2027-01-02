@@ -796,6 +796,8 @@ QWidget* MainWindow::buildRun() {
         m_previous = {};
         m_currentRow = {};
         m_singles.clear();
+        m_spectraBtn->setText("Spectra");
+        m_spectraBtn->setEnabled(false);
         m_plot->setOverlay({}, {});
         m_plot->setSpectra({}, {});
         m_lastName->setText("No measurement shown");
@@ -892,6 +894,15 @@ QWidget* MainWindow::buildMain() {
     m_lastName->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     head->addWidget(m_lastName);
     head->addWidget(m_readout, 1);
+    m_spectraBtn = ghost("Spectra");   // Spectrum mode: which of the spectra since Clear are on the plot
+    m_spectraBtn->setProperty("small", true);
+    m_spectraBtn->setToolTip("Show or hide each spectrum. One plot has one unit: showing one in another unit hides the others.");
+    m_spectraBtn->setEnabled(false);
+    m_spectraMenu = new QMenu(m_spectraBtn);
+    m_spectraMenu->setProperty("filledWhenOpened", true);   // (commands: the entries are made before each one)
+    connect(m_spectraMenu, &QMenu::aboutToShow, this, &MainWindow::fillSpectraMenu);
+    m_spectraBtn->setMenu(m_spectraMenu);
+    head->addWidget(m_spectraBtn);
     m_unitA = chip("A");
     m_unitT = chip("%T");
     for (QPushButton* b : {m_unitA, m_unitT}) {
@@ -2431,6 +2442,7 @@ void MainWindow::updateView() {
     m_samplesBox->setVisible(samples);
     m_unitA->setVisible(false);   // A or %T is chosen once, with Ordinate (right panel)
     m_unitT->setVisible(false);
+    m_spectraBtn->setVisible(m_mode == 0);
     if (m_styleBar) {   // the plot style: Spectrum and Series spectra; the other views draw one spectrum over another
         const bool calSpectra = calib && (m_splitBtn->isChecked() || m_calTabs->currentIndex() == 1);
         const bool styled = m_mode == 0 || scan || calSpectra;
@@ -2894,7 +2906,7 @@ void MainWindow::nameControls() {
     name(m_samplesRepeat, "main.samples-repeat"), name(m_samplesDelete, "main.samples-delete");
     name(m_viewTabs, "main.view"), name(m_calTabs, "main.calibration-view"), name(m_splitBtn, "main.split-view");
     name(m_timeSave, "main.export-absorbance-against-time"), name(m_ratioNm, "left.absorbance-at");
-    name(m_unitA, "main.y-axis-absorbance"), name(m_unitT, "main.y-axis-transmittance"), name(m_clearBtn, "panel.clear");
+    name(m_spectraBtn, "main.spectra"), name(m_unitA, "main.y-axis-absorbance"), name(m_unitT, "main.y-axis-transmittance"), name(m_clearBtn, "panel.clear");
     name(m_promptBlank, "main.blank-name"), name(m_promptGo, "main.continue"), name(m_promptSkip, "main.scan-without-a-blank");
     name(m_calNm, "left.calibration-wavelength"), name(m_calPath, "left.calibration-path-length"), name(m_calUnit, "left.concentration-unit");
     name(m_calBy, "left.calibration-measure-by"), name(m_calConc, "left.standard-concentration"), name(m_calPlan, "left.planned-concentrations");
@@ -3998,10 +4010,24 @@ void MainWindow::showSpectrum(Spectrum s, const QString& path, const QString& ki
 // a scan in progress is drawn last.
 void MainWindow::showSingles(const Spectrum* live) {
     const auto unitOf = [](const Spectrum& s) { return s.ordinate + '\n' + s.meta["unit"].toString(); };   // a file's own unit counts too
-    const QString unit = live ? unitOf(*live) : m_singles.isEmpty() ? QString() : unitOf(m_singles.last());
+    const auto hidden = [](const Spectrum& s) { return s.meta.value("hidden").toBool(); };   // unticked under Spectra
+    QString unit;
+    if (live) unit = unitOf(*live);
+    else
+        for (int k = int(m_singles.size()) - 1; k >= 0 && unit.isEmpty(); --k)
+            if (!hidden(m_singles[k])) unit = unitOf(m_singles[k]);
     QVector<Spectrum> list;
-    for (const Spectrum& q : m_singles)
+    int ticked = 0;
+    for (Spectrum& q : m_singles) {
+        if (!live && !hidden(q) && unitOf(q) != unit) q.meta["hidden"] = true;   // a newer one in another unit: one plot, one unit
+        if (hidden(q)) continue;
+        ++ticked;
         if (unitOf(q) == unit) list << q;
+    }
+    if (m_spectraBtn) {
+        m_spectraBtn->setText(m_singles.size() > 1 ? QStringLiteral("Spectra: %1 of %2 shown").arg(ticked).arg(m_singles.size()) : QStringLiteral("Spectra"));
+        m_spectraBtn->setEnabled(!m_singles.isEmpty());
+    }
     Spectrum main;
     if (live) main = *live;
     else if (!list.isEmpty()) main = list.takeLast();
@@ -4245,24 +4271,28 @@ int MainWindow::ask(const OpenQuestion& q) {
 }
 
 // Opened spectra on the plot (Spectrum mode), the first one as the current (as the open command from outside has it);
-// those in another unit than the first are not opened (one plot, one unit), the message names them; the notes there too.
-void MainWindow::showOpened(const QList<Spectrum>& all, const QString& path, const QStringList& notes0) {
+// %T/%R and A converted to the first one's unit; the others listed unticked under Spectra (one plot, one unit). The
+// message and notes as the open command's reply says them (openedView).
+void MainWindow::showOpened(const QList<Spectrum>& all, const QString& path, const QStringList& notes) {
     if (all.isEmpty()) return;
-    QStringList others, notes = notes0;
-    QList<Spectrum> v;
-    const QString opened = openedMessage(all, path, &v, &others, &notes);   // as the open command's reply says it
+    const OpenedView view = openedView(all, path, notes);
+    const QList<Spectrum>& v = view.shown;
     if (m_mode != 0) setMode(0);
-    if (v.size() == 1) {
+    if (v.size() == 1 && view.listed.isEmpty()) {
         showSpectrum(v.first(), path, "file");
         m_readout->setProperty("saved", true);
         updateReadout();
-        if (!others.isEmpty()) notes.prepend(opened);
-        if (!notes.isEmpty()) message(notes.join(' '));
+        if (!view.notes.isEmpty()) message(view.notes.join(' '));
         return;
     }
+    for (int i = int(view.listed.size()) - 1; i >= 0; --i) {   // listed, not shown: below the shown ones in Spectra
+        Spectrum h = view.listed[i];
+        h.meta["hidden"] = true;
+        m_singles << h;
+    }
     for (int i = int(v.size()) - 1; i >= 0; --i) m_singles << v[i];   // the first last: the main trace
+    m_previous = v.size() > 1 ? v[1] : m_current;
     m_current = v.first();
-    m_previous = v[1];
     while (m_singles.size() > kMaxSingles) m_singles.removeFirst();
     m_plot->setSpectra(m_current, m_previous);
     showSingles();
@@ -4272,7 +4302,47 @@ void MainWindow::showOpened(const QList<Spectrum>& all, const QString& path, con
     m_readout->setProperty("saved", true);
     updateReadout();
     updateRatio();
-    message((QStringList{opened} + notes).join(' '));
+    message((QStringList{view.message} + view.notes).join(' '));
+}
+
+// Spectra: one spectrum shown or not. Shown: those in another unit are unticked (one plot, one unit); the newest shown
+// is the current spectrum.
+void MainWindow::showSingle(int i, bool on) {
+    if (i < 0 || i >= m_singles.size()) return;
+    const auto unitOf = [](const Spectrum& s) { return s.ordinate + '\n' + s.meta["unit"].toString(); };
+    if (on) {
+        m_singles[i].meta.remove("hidden");
+        for (Spectrum& q : m_singles)
+            if (unitOf(q) != unitOf(m_singles[i])) q.meta["hidden"] = true;
+    } else {
+        m_singles[i].meta["hidden"] = true;
+    }
+    for (int k = int(m_singles.size()) - 1; k >= 0; --k)
+        if (!m_singles[k].meta.value("hidden").toBool()) {
+            m_current = m_singles[k];
+            m_previous = {};
+            m_wheel->setSpectrum(m_current);
+            m_lastName->setText(m_current.title);
+            m_lastName->setProperty("shown", m_lastName->text());
+            break;
+        }
+    showSingles();
+    updateReadout();
+    updateRatio();
+}
+
+void MainWindow::fillSpectraMenu() {
+    m_spectraMenu->clear();
+    for (int k = int(m_singles.size()) - 1, n = 1; k >= 0; --k, ++n) {
+        const Spectrum& s = m_singles[k];
+        QString t = QStringLiteral("%1 (%2").arg(s.title.isEmpty() ? QStringLiteral("spectrum %1").arg(n) : s.title, unitName(s.ordinate));
+        if (s.meta.contains("converted_from")) t += QStringLiteral(", from %1").arg(s.meta["converted_from"].toString());
+        QAction* a = m_spectraMenu->addAction(QString(t + ')').replace('&', QLatin1String("&&")));
+        a->setCheckable(true);
+        a->setChecked(!s.meta.value("hidden").toBool());
+        a->setProperty("command", QStringLiteral("main.spectrum-%1").arg(n));
+        connect(a, &QAction::toggled, this, [this, k](bool on) { showSingle(k, on); });
+    }
 }
 
 void MainWindow::openSeriesFile(const QString& path, const QString& name) {
