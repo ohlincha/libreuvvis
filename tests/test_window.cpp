@@ -20,6 +20,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPushButton>
 #include <QScreen>
 #include <climits>
@@ -416,6 +417,37 @@ private slots:
         w->showSingles(&liveA);
         QCOMPARE(w->m_spectraBtn->text(), QStringLiteral("Spectra: 2 of 4 shown"));
         QCOMPARE(w->m_plot->shownSpectra().size(), 3);
+    }
+    // A picture of the window with the Spectra list open (LIBREUVVIS_SPECTRA_SHOT=file.png), 1536x864, synthetic spectra
+    void spectraMenuPicture() {
+        const QString png = qEnvironmentVariable("LIBREUVVIS_SPECTRA_SHOT");
+        if (png.isEmpty()) QSKIP("LIBREUVVIS_SPECTRA_SHOT not set");
+        std::unique_ptr<MainWindow> w(window());
+        w->resize(1536, 864);
+        const auto band = [](const QString& title, const QString& ord, double centre, double height, double base) {
+            Spectrum s;
+            s.title = title, s.ordinate = ord;
+            for (double nm = 300; nm <= 800; nm += 2) {
+                const double a = base + height * std::exp(-std::pow((nm - centre) / 40, 2));
+                s.x << nm, s.y << (ord == kPercentT ? 100 * std::pow(10, -a) : ord == kRaw ? 40000 * std::pow(10, -a) : a);
+            }
+            return s;
+        };
+        w->showOpened({band("Sample 1 (A)", kAbs, 450, 0.8, 0.05), band("Sample 2 (%T)", kPercentT, 520, 0.6, 0.04),
+                       band("Sample 3 (A)", kAbs, 600, 0.5, 0.03), band("Intensity", kRaw, 500, 0.3, 0.1)},
+                      "three-samples.csv", {});
+        QApplication::processEvents();
+        w->fillSpectraMenu();
+        w->m_spectraMenu->popup(w->m_spectraBtn->mapToGlobal(QPoint(0, w->m_spectraBtn->height())));
+        QTRY_VERIFY(w->m_spectraMenu->isVisible());
+        QApplication::processEvents();
+        QPixmap all = w->grab();
+        QPainter p(&all);
+        p.drawPixmap(w->mapFromGlobal(w->m_spectraMenu->pos()), w->m_spectraMenu->grab());
+        p.end();
+        QVERIFY(all.save(png));
+        qInfo().noquote() << "window" << w->size() << "minimum" << w->minimumSizeHint() << "button:" << w->m_spectraBtn->text() << "menu at" << w->mapFromGlobal(w->m_spectraMenu->pos()) << w->m_spectraMenu->size();
+        w->m_spectraMenu->close();
     }
     // The commands come from a second thread, as from the command line; the window's thread runs its event loop meanwhile
     // (a dialog that is opened stays open, and the next command answers it). A watchdog names what is open.
