@@ -69,17 +69,19 @@ bool readCsvSpectra(const QString& path, const CsvChoices& choices, QList<Spectr
 // "absorbance"/"A"/"abs" -> "A", "transmittance"/"%T"/"T" -> "%T", "raw"/"raw signal"/"signal" -> "raw"; "" otherwise
 QString unitFromWord(const QString& word);
 QString unitName(const QString& unit);   // "absorbance", "%T", "raw signal"
+QString unitLabel(const Spectrum& s);      // a file's own unit (meta "unit"), else unitName(ordinate)
 
 // What is shown of the spectra read from a file (the window, the open command, the CLI: one function). The first is the
 // current spectrum. Those in its unit are shown; %T or %R columns are converted to absorbance when the first is A
-// (A = 2 - log10 %T; points at %T <= 0 left out and counted), absorbance to the first's %T or %R; the rest (raw
-// signal, energy, a file's own unit, %T beside %R; everything when the first is raw) is listed, not shown.
+// (A = 2 - log10 %T; points at %T <= 0 or not finite left out and counted; NaN stays), absorbance to the first's %T or
+// %R (+Inf A is 0 %T); the rest (raw signal, energy, a file's own unit, %T beside %R, a column with no point left after
+// the conversion; everything when the first is raw) is listed, not shown. Untitled columns: "spectrum N".
 struct OpenedView {
     QList<Spectrum> shown;      // file order, converted ones included (meta "converted_from")
     QList<Spectrum> listed;     // listed unticked: each can be shown on its own
-    QStringList listedNames;    // "title (unit)"
+    QStringList listedNames;    // "title (unit)", the file's own unit if it gives one
     QStringList converted;      // titles
-    int leftOutPoints = 0;      // %T/%R points at or below 0, left out of the conversion to absorbance
+    int leftOutPoints = 0;      // points left out of a conversion: %T/%R at or below 0, or no finite value
     QString message;            // "Opened 3 spectra from f.csv, 2 shown."
     QStringList notes;          // the reader's notes, then conversion, left-out points and listed notes
 };

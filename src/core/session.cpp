@@ -296,7 +296,7 @@ QJsonObject Session::commandHelp() {
         {"save", "path=<file.csv|file.jdx> [which=current|background] [ordinate=A|%T|raw]"},
         {"open", "path=<file.SPC|file.csv> [unit=absorbance|transmittance|raw] [decimal_comma=true|comma_separated=true]: "
                  "show a file (the window too); every data column of a CSV is a spectrum (\"spectra\"), SD/error/n columns "
-                 "left out; the first is the current spectrum; columns in another unit than the first: %T/%R converted to A, or A to the first's %T/%R (\"converted\"; %T <= 0 points left out, \"left_out_points\"), the rest listed, not shown (\"listed\"; the window lists them unticked); unit: for columns without one (else the preselection, with a note); a first line such as "
+                 "left out; the first is the current spectrum; columns in another unit than the first: %T/%R converted to A, or A to the first's %T/%R (\"converted\"; points at %T <= 0 or not finite left out, \"left_out_points\"), the rest listed, not shown (\"listed\"; the window lists them unticked); unit: for columns without one (else the preselection, with a note); a first line such as "
                  "\"400,5,0,25\" without a header is refused unless decimal_comma or comma_separated says which"},
         {"log", "traffic log: since=<seq> | tail=<n> [max=<n>]: every byte both ways, timestamped, plus notes"},
         {"log_file", "path=<events.jsonl>: also append the log there (LibreTap session format)"},

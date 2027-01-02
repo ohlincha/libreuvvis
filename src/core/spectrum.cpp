@@ -474,25 +474,47 @@ bool readCsvSpectra(const QString& path, const CsvChoices& choices, QList<Spectr
 static QString unitOf(const Spectrum& s) { return s.ordinate + '\n' + s.meta["unit"].toString(); }   // a file's own unit counts too
 static bool isPercent(const QString& o) { return o == kPercentT || o == QLatin1String("%R"); }
 
+QString unitLabel(const Spectrum& s) {
+    const QString u = s.meta["unit"].toString();
+    return u.isEmpty() ? unitName(s.ordinate) : u;
+}
+
+namespace {
+struct Conversion {
+    int nonPositive = 0;   // %T/%R at or below 0: no absorbance
+    int notFinite = 0;     // +Inf %T; -Inf A or an A so negative that %T overflows
+};
+}  // namespace
+
 // s in the first one's unit: %T or %R <-> A (A = 2 - log10 %T; %T = 100·10^-A), as the window shows a measured %T or
-// %R; %T/%R points at or below 0 have no absorbance and are left out (*dropped). Anything else: false.
-static bool inUnitOf(const Spectrum& s, const Spectrum& first, Spectrum* out, int* dropped) {
-    *dropped = 0;
+// %R. Points with no value in the new unit are left out and counted (*c); NaN stays NaN (a gap), +Inf A is 0 %T.
+// Anything else: false.
+static bool inUnitOf(const Spectrum& s, const Spectrum& first, Spectrum* out, Conversion* c) {
+    *c = {};
     if (!s.meta["unit"].toString().isEmpty() || !first.meta["unit"].toString().isEmpty()) return false;
+    const bool toA = first.ordinate == kAbs && isPercent(s.ordinate), toPercent = isPercent(first.ordinate) && s.ordinate == kAbs;
+    if (!toA && !toPercent) return false;
     *out = s;
     out->x.clear();
     out->y.clear();
-    if (first.ordinate == kAbs && isPercent(s.ordinate)) {
-        for (int i = 0; i < s.size() && i < s.y.size(); ++i) {
-            if (!(s.y[i] > 0)) { ++*dropped; continue; }
-            out->x << s.x[i];
-            out->y << 2.0 - std::log10(s.y[i]);
+    const int n = int(std::min(s.x.size(), s.y.size()));
+    for (int i = 0; i < n; ++i) {
+        const double v = s.y[i];
+        double y = v;   // NaN: a gap stays a gap
+        if (std::isnan(v)) {
+        } else if (toA) {
+            if (v <= 0) { ++c->nonPositive; continue; }   // -Inf too
+            if (std::isinf(v)) { ++c->notFinite; continue; }
+            y = 2.0 - std::log10(v);
+        } else if (std::isinf(v) && v > 0) {
+            y = 0;   // infinite absorbance: nothing through
+        } else {
+            y = 100.0 * std::pow(10.0, -v);
+            if (!std::isfinite(y)) { ++c->notFinite; continue; }   // -Inf, or so negative that %T overflows
         }
-    } else if (isPercent(first.ordinate) && s.ordinate == kAbs) {
-        out->x = s.x;
-        for (double v : s.y) out->y << (std::isfinite(v) ? 100.0 * std::pow(10.0, -v) : v);
-    } else return false;
-    if (out->isEmpty()) return false;
+        out->x << s.x[i];
+        out->y << y;
+    }
     out->ordinate = first.ordinate;
     out->meta["converted_from"] = s.ordinate;
     return true;
@@ -503,32 +525,53 @@ OpenedView openedView(const QList<Spectrum>& all, const QString& path, const QSt
     o.notes = notes;
     if (all.isEmpty()) return o;
     const Spectrum& first = all.first();
-    QStringList drops;
-    for (const Spectrum& s : all) {
+    const auto points = [](int n, const QString& name) {
+        return QStringLiteral("%1 %2 of %3").arg(n).arg(n == 1 ? QStringLiteral("point") : QStringLiteral("points"), name);
+    };
+    QStringList from, nonPositiveFrom, nonPositive, notFinite, otherUnit, noPoint;   // recorded per column, by index
+    for (int i = 0; i < all.size(); ++i) {
+        Spectrum s = all[i];
+        if (s.title.isEmpty() && all.size() > 1) s.title = QStringLiteral("spectrum %1").arg(i + 1);   // the same name everywhere
+        const QString name = QStringLiteral("%1 (%2)").arg(s.title, unitLabel(s));
+        if (i == 0 || unitOf(s) == unitOf(first)) {
+            o.shown << s;
+            continue;
+        }
         Spectrum c;
-        int dropped = 0;
-        if (o.shown.isEmpty() || unitOf(s) == unitOf(first)) o.shown << s;
-        else if (first.ordinate != kRaw && inUnitOf(s, first, &c, &dropped)) {
+        Conversion k;
+        const bool convertible = first.ordinate != kRaw && inUnitOf(s, first, &c, &k);
+        if (convertible) {
+            if (k.nonPositive) {
+                nonPositive << points(k.nonPositive, s.title);
+                if (!nonPositiveFrom.contains(s.ordinate)) nonPositiveFrom << s.ordinate;
+            }
+            if (k.notFinite) notFinite << points(k.notFinite, s.title);
+            o.leftOutPoints += k.nonPositive + k.notFinite;
+        }
+        if (convertible && !c.isEmpty()) {
             o.shown << c;
             o.converted << s.title;
-            if (dropped) drops << QStringLiteral("%1 %2 of %3").arg(dropped).arg(dropped == 1 ? QStringLiteral("point") : QStringLiteral("points"), s.title);
-            o.leftOutPoints += dropped;
-        } else {
-            o.listed << s;
-            o.listedNames << QStringLiteral("%1 (%2)").arg(s.title, unitName(s.ordinate));
+            if (!from.contains(s.ordinate)) from << s.ordinate;
+            continue;
         }
+        o.listed << s;
+        o.listedNames << name;
+        (convertible ? noPoint : otherUnit) << name;   // convertible but empty: every point was left out
     }
-    QStringList from;   // %T, %R or both (or A)
-    for (int i = 1; i < all.size(); ++i) if (o.converted.contains(all[i].title) && !from.contains(all[i].ordinate)) from << all[i].ordinate;
+    const QString to = unitLabel(first);
     if (!o.converted.isEmpty()) {
         o.notes << (first.ordinate == kAbs
                         ? QStringLiteral("Converted to absorbance (A = 2 − log10 %1): %2.").arg(from.join(QStringLiteral(", ")), o.converted.join(QStringLiteral(", ")))
                         : QStringLiteral("Converted to %1 (%1 = 100·10^−A): %2.").arg(first.ordinate, o.converted.join(QStringLiteral(", "))));
     }
-    if (o.leftOutPoints)
-        o.notes << QStringLiteral("Left out (%1 ≤ 0 has no absorbance): %2.").arg(from.join(QStringLiteral(", ")), drops.join(QStringLiteral(", ")));
-    if (!o.listed.isEmpty())
-        o.notes << QStringLiteral("Listed, not shown (one plot has one unit, %1): %2.").arg(unitName(first.ordinate), o.listedNames.join(QStringLiteral(", ")));
+    if (!nonPositive.isEmpty())
+        o.notes << QStringLiteral("Left out (%1 ≤ 0 has no absorbance): %2.").arg(nonPositiveFrom.join(QStringLiteral(", ")), nonPositive.join(QStringLiteral(", ")));
+    if (!notFinite.isEmpty())
+        o.notes << QStringLiteral("Left out (no finite %1): %2.").arg(to, notFinite.join(QStringLiteral(", ")));
+    if (!noPoint.isEmpty())
+        o.notes << QStringLiteral("Listed, not shown (no point converts to %1): %2.").arg(to, noPoint.join(QStringLiteral(", ")));
+    if (!otherUnit.isEmpty())
+        o.notes << QStringLiteral("Listed, not shown (one plot has one unit, %1): %2.").arg(to, otherUnit.join(QStringLiteral(", ")));
     const QString file = QFileInfo(path).fileName();
     o.message = o.listed.isEmpty() ? QStringLiteral("Opened %1 spectra from %2.").arg(o.shown.size()).arg(file)
                                    : QStringLiteral("Opened %1 spectra from %2, %3 shown.").arg(all.size()).arg(file).arg(o.shown.size());

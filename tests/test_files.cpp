@@ -15,6 +15,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <cmath>
+#include <limits>
 
 using namespace uvvis;
 
@@ -371,6 +372,65 @@ private slots:
         QVERIFY(json(r).contains("Left out (%T ≤ 0 has no absorbance)"));
         r = runCli({"convert", three, d.filePath("first.csv"), "--unit", "raw"});
         QVERIFY2(r["ok"].toBool() && r["points"].toInt() == 4 && json(r).contains("Only the first of 3 spectra written"), qPrintable(json(r)));
+    }
+    // agy 01-02 on the mixed-unit change (core: faults 2 to 5)
+    void mixedUnitsReviewAgy() {
+        const auto spec = [](const QString& title, const QString& ord, const QVector<double>& y, const QString& unit = {}) {
+            Spectrum s;
+            s.title = title, s.ordinate = ord, s.y = y;
+            for (int i = 0; i < y.size(); ++i) s.x << 400 + 10 * i;
+            if (!unit.isEmpty()) s.meta["unit"] = unit;
+            return s;
+        };
+        const double inf = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
+        // 2: a %T column with no point above 0: its points counted, listed with the true reason, never "another unit"
+        OpenedView o = openedView({spec("A1", kAbs, {0.1, 0.2}), spec("T0", kPercentT, {0, -1})}, "z.csv");
+        QVERIFY(o.shown.size() == 1 && o.converted.isEmpty());
+        QCOMPARE(o.leftOutPoints, 2);
+        QCOMPARE(o.listedNames, QStringList({"T0 (%T)"}));
+        QString all = o.notes.join(' ');
+        QVERIFY2(all.contains("Left out (%T ≤ 0 has no absorbance): 2 points of T0.") &&
+                 all.contains("Listed, not shown (no point converts to absorbance): T0 (%T).") && !all.contains("one unit"), qPrintable(all));
+        QCOMPARE(o.message, QStringLiteral("Opened 2 spectra from z.csv, 1 shown."));
+        // 3: NaN stays NaN (not counted); +Inf %T left out as not finite, -Inf %T as <= 0
+        o = openedView({spec("A1", kAbs, {0.1, 0.2, 0.3, 0.4}), spec("T", kPercentT, {nan, inf, -inf, 10})}, "n.csv");
+        QCOMPARE(o.shown.size(), 2);
+        QCOMPARE(o.shown[1].x, QVector<double>({400, 430}));
+        QVERIFY(std::isnan(o.shown[1].y[0]) && std::abs(o.shown[1].y[1] - 1) < 1e-12);
+        QCOMPARE(o.leftOutPoints, 2);
+        all = o.notes.join(' ');
+        QVERIFY2(all.contains("Left out (%T ≤ 0 has no absorbance): 1 point of T.") &&
+                 all.contains("Left out (no finite absorbance): 1 point of T."), qPrintable(all));
+        //    A -> %T: +Inf A is 0 %T; -Inf and an A so negative that %T overflows left out; NaN stays
+        o = openedView({spec("T1", kPercentT, {50, 50, 50, 50, 50}), spec("A", kAbs, {inf, nan, -inf, -400, 1})}, "a.csv");
+        QCOMPARE(o.shown.size(), 2);
+        QCOMPARE(o.shown[1].x, QVector<double>({400, 410, 440}));
+        QVERIFY(o.shown[1].y[0] == 0 && std::isnan(o.shown[1].y[1]) && std::abs(o.shown[1].y[2] - 10) < 1e-9);
+        for (double v : o.shown[1].y) QVERIFY(!std::isinf(v));
+        QCOMPARE(o.leftOutPoints, 2);
+        all = o.notes.join(' ');
+        QVERIFY2(all.contains("Left out (no finite %T): 2 points of A.") && !all.contains("≤ 0"), qPrintable(all));
+        //    every point of an A column overflowing: listed with that reason, counted
+        o = openedView({spec("T1", kPercentT, {50, 50}), spec("B", kAbs, {-inf, -500})}, "b.csv");
+        QVERIFY(o.leftOutPoints == 2 && o.listedNames == QStringList({"B (absorbance)"}));
+        QVERIFY2(o.notes.join(' ').contains("Listed, not shown (no point converts to %T): B (absorbance)."), qPrintable(o.notes.join(' ')));
+        // 4: duplicate and untitled columns: each note names its own column and unit (recorded by index)
+        o = openedView({spec("S", kAbs, {0.1, 0.2}), spec("S", kPercentT, {10, 0}), spec("S", kRaw, {5, 6}), spec("", "%R", {20, 30}),
+                        spec("", kRaw, {1, 2})}, "d.csv");
+        QCOMPARE(o.converted, QStringList({"S", "spectrum 4"}));
+        QCOMPARE(o.listedNames, QStringList({"S (raw signal)", "spectrum 5 (raw signal)"}));
+        QCOMPARE(o.shown[1].meta["converted_from"].toString(), kPercentT);
+        QCOMPARE(o.shown[2].meta["converted_from"].toString(), QStringLiteral("%R"));
+        QCOMPARE(o.leftOutPoints, 1);
+        all = o.notes.join(' ');
+        QVERIFY2(all.contains("Converted to absorbance (A = 2 − log10 %T, %R): S, spectrum 4.") &&
+                 all.contains("Left out (%T ≤ 0 has no absorbance): 1 point of S.") && !all.contains("raw ≤") && !all.contains("%R ≤"), qPrintable(all));
+        // 5: a file's own unit in the names and the notes
+        o = openedView({spec("C", kRaw, {1, 2}, "counts"), spec("V", kRaw, {3, 4}, "mV")}, "u.csv");
+        QCOMPARE(o.listedNames, QStringList({"V (mV)"}));
+        QVERIFY2(o.notes.join(' ').contains("Listed, not shown (one plot has one unit, counts): V (mV)."), qPrintable(o.notes.join(' ')));
+        QCOMPARE(unitLabel(o.shown[0]), QStringLiteral("counts"));
+        QCOMPARE(unitLabel(spec("x", kRaw, {1})), QStringLiteral("raw signal"));
     }
     void columnsReviewAgy() {   // review 01-02 (agy): the seven faults
         QTemporaryDir d;
