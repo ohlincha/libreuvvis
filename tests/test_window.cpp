@@ -294,6 +294,25 @@ private slots:
             return {};
         }));
         QTRY_VERIFY(onPlot("One (A)", true));
+        // agy 01-02: from outside the same count and note as File > Open; one path: the one before stays the previous
+        const QString mixed2 = file("mixed2.csv", "nm,P (A),Q (%T),R (A)\n400,0.5,31.6,0.4\n410,0.6,25.1,0.5\n");
+        QVERIFY(outside([&]() -> QString {
+            const QJsonObject r = ask("open", {}, {{"path", mixed2}});
+            return r["message"] == "Opened 2 of 3 spectra from mixed2.csv." ? QString() : text(r);
+        }));
+        QTRY_VERIFY(shows("Opened 2 of 3 spectra from mixed2.csv."));
+        QVERIFY(shows("Not shown, one plot has one unit (absorbance, as P (A)): Q (%T) (%T)."));
+        const QString single = file("single.csv", "nm,Single (A)\n400,0.3\n410,0.4\n");
+        QVERIFY(outside([&]() -> QString {
+            const QJsonObject r = ask("open", {}, {{"path", single}});
+            return r["ok"].toBool() ? QString() : text(r);
+        }));
+        QTRY_VERIFY(onPlot("single", true));
+        int times = 0;
+        for (const PlotWidget* p : w->findChildren<PlotWidget*>())
+            for (const Spectrum& s : p->shownSpectra()) times += s.title == "single";
+        QCOMPARE(times, 1);
+        QVERIFY(onPlot("P (A)", false));   // the previous: the current before it, not a copy of the new one
     }
     // The commands come from a second thread, as from the command line; the window's thread runs its event loop meanwhile
     // (a dialog that is opened stays open, and the next command answers it). A watchdog names what is open.

@@ -270,7 +270,7 @@ private slots:
         QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 1, qPrintable(json(r)));
         QCOMPARE(r["not_shown"].toArray(), QJsonArray({"%T (%T)", "Counts (raw signal)"}));
         QVERIFY(json(r).contains("Not shown"));
-        QCOMPARE(s.openedSpectra().size(), 1);
+        QCOMPARE(s.openedSpectra().size(), 3);   // the window gets all it read and leaves out the others itself (agy 5)
         const QString two = put(d, "two.csv", "nm,First (A),Second (A)\n400,0.1,0.9\n410,0.2,0.8\n");
         r = runCli({"--server", name, "open", "--path", two});
         QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 2, qPrintable(json(r)));
@@ -319,6 +319,68 @@ private slots:
         QCOMPARE(v[0].y, QVector<double>({0.5, 0.6}));
         QVERIFY(info.noUnit.isEmpty());
         QCOMPARE(info.leftOut, QStringList({"Sample SD", "Sample n"}));
+    }
+    void columnsReviewAgy() {   // review 01-02 (agy): the seven faults
+        QTemporaryDir d;
+        QList<Spectrum> v;
+        CsvInfo info;
+        QString e;
+        // 1: open and convert from outside know the program's own all-spectra sheet (names as written, nothing asked or left out)
+        const Spectrum a = sample(kAbs);
+        const QString own = put(d, "export.csv", DataStore::wideCsv({a, a, a}, {"Sample 1", "Intensity", "Std 1"}));
+        QVERIFY2(readSpectraFile(own, {}, &v, &info, &e), qPrintable(e));
+        QCOMPARE(v.size(), 3);
+        QVERIFY(v[0].ordinate == kAbs && v[1].ordinate == kAbs && v[2].ordinate == kAbs && v[2].title == "Std 1");
+        QVERIFY(info.noUnit.isEmpty() && info.leftOut.isEmpty() && info.notes.isEmpty());
+        QJsonObject r = runCli({"open", "--path", own});
+        QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 3 && !r.contains("no_unit") && !r.contains("left_out"), qPrintable(json(r)));
+        r = runCli({"convert", own, d.filePath("one.csv")});
+        QVERIFY2(r["ok"].toBool() && !json(r).contains("--unit"), qPrintable(json(r)));
+        QVERIFY(readCsvSpectra(d.filePath("one.csv"), {}, &v, &info, &e) && v[0].ordinate == kAbs && info.noUnit.isEmpty());
+        const QString series = put(d, "t.csv", "time_s,A\n0,0.1\n1,0.2\n");
+        QVERIFY(!readSpectraFile(series, {}, &v, &info, &e) && e.contains("a time series"));
+        // 2 and 5: remote open: one signal (no spectrumChanged), all it read for the window; the reply says it as the window
+        Session s;
+        ApiServer api(&s);
+        const QString name = QStringLiteral("libreuvvis-test-agy-%1").arg(QCoreApplication::applicationPid());
+        QVERIFY2(api.listen(name, &e), qPrintable(e));
+        int changed = 0, opened = 0;
+        QObject::connect(&s, &Session::spectrumChanged, [&] { ++changed; });
+        QObject::connect(&s, &Session::opened, [&] { ++opened; });
+        const QString mixed = put(d, "mixed.csv", "nm,Sample 1 (A),Sample 2 (%T),Sample 3 (A)\n400,0.5,31.6,0.4\n410,0.6,25.1,0.5\n");
+        r = runCli({"--server", name, "open", "--path", mixed});
+        QVERIFY2(r["ok"].toBool() && r["spectra"].toArray().size() == 2, qPrintable(json(r)));
+        QVERIFY(changed == 0 && opened == 1);
+        QCOMPARE(r["message"].toString(), QStringLiteral("Opened 2 of 3 spectra from mixed.csv."));
+        QCOMPARE(r["read"].toInt(), 3);
+        QCOMPARE(s.openedSpectra().size(), 3);
+        QList<Spectrum> shown;
+        QStringList others, notes;
+        QCOMPARE(openedMessage(s.openedSpectra(), mixed, &shown, &others, &notes), r["message"].toString());   // the window's words
+        QCOMPARE(QJsonArray::fromStringList(notes), r["notes"].toArray());
+        QVERIFY(others.size() == 1 && others[0].startsWith("Sample 2 (%T)") && !notes.isEmpty() && notes.last().startsWith("Not shown"));
+        // 3: a units row "%" (or "%T", "% T") is percent transmittance, never absorbance without a word
+        for (const char* u : {"%", "%T", "% T", "(%)"}) {
+            QVERIFY(readCsvSpectra(put(d, "pct.csv", QByteArray("Wavelength,Sample 1\nnm,") + u + "\n400,50\n410,60\n"), {}, &v, &info, &e));
+            QVERIFY2(v[0].ordinate == kPercentT && v[0].y == QVector<double>({50, 60}) && info.noUnit.isEmpty(), u);
+        }
+        QVERIFY(readCsvSpectra(put(d, "rp.csv", "Wavelength,Reflectance\nnm,%\n400,50\n"), {}, &v, &info, &e));
+        QVERIFY(v[0].ordinate == "%R" && v[0].y[0] == 50);   // the name's unit stays; "%" says percent
+        // 4: the widest header line counts for the decimal-comma check
+        QVERIFY2(readCsvSpectra(put(d, "w.csv", "Wavelength,Sample 1,Sample 2\nnm,A\n400,0.5,0.6\n410,0.6,0.7\n"), {}, &v, &info, &e), qPrintable(e));
+        QVERIFY(v.size() == 2 && v[1].y[0] == 0.6);
+        // 6: a tab inside quotes does not split the line; quotes are taken away once ("""a""" is "a")
+        QVERIFY2(readCsvSpectra(put(d, "tq.csv", "wavelength,\"Sample\t1 (A)\",\"Sample 2 (A)\"\n400,0.5,0.6\n"), {}, &v, &info, &e), qPrintable(e));
+        QVERIFY(v.size() == 2 && v[0].title == "Sample\t1 (A)" && v[1].y[0] == 0.6);
+        QVERIFY(readCsvSpectra(put(d, "qq.csv", "nm,\"\"\"Sample 1\"\" (A)\",B (A)\n400,0.5,0.6\n"), {}, &v, &info, &e));
+        QCOMPARE(v[0].title, QStringLiteral("\"Sample 1\" (A)"));
+        // 7: "(AU)", "[A.U.]", "(a.u.)" after a name are absorbance units; after Intensity, Counts or Signal: raw, asked
+        QVERIFY(readCsvSpectra(put(d, "au2.csv", "wavelength_nm,Sample 1 (AU),Sample 2 [A.U.],Sample 3 (a.u.)\n400,0.5,0.6,0.7\n"), {kRaw, {}}, &v, &info, &e));
+        QVERIFY(v.size() == 3 && v[0].ordinate == kAbs && v[1].ordinate == kAbs && v[2].ordinate == kAbs && info.noUnit.isEmpty());
+        for (const char* h : {"Intensity (a.u.)", "Counts [AU]", "Signal (A.U.)"}) {
+            QVERIFY(readCsvSpectra(put(d, "iau.csv", QByteArray("nm,") + h + "\n400,1200\n"), {}, &v, &info, &e));
+            QVERIFY2(v[0].ordinate == kRaw && info.noUnit.size() == 1 && info.preselect == kRaw, h);
+        }
     }
     // ---- CSV (one spectrum)
     void csvEncodingsAndLineEnds() {   // our own CSV in every encoding and line end reads as the UTF-8 original
