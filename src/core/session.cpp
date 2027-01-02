@@ -1778,23 +1778,21 @@ QJsonObject Session::cmdOpen(const QJsonObject& r) {
         if (info.commasAsked) e += " (decimal_comma=true or comma_separated=true)";
         return err(e);
     }
-    QStringList others;   // the window shows one unit: the first spectrum's (the current one); the others are said, not opened
-    v = sameUnitAsFirst(v, &others);
-    if (!others.isEmpty()) info.notes << notShownNote(v.first(), others);
-    {
+    {   // the window gets all it read and says it as File > Open does (one unit shown: the first's); one signal, one path
         QMutexLocker l(&m_mutex);
         m_spectrum = v.first();
         m_opened = v;
         m_openedPath = QFileInfo(path).absoluteFilePath();
         m_openedNotes = info.notes;
     }
-    emit spectrumChanged();
     emit opened();
-    QStringList notes = info.notes;
+    const QList<Spectrum> all = v;
+    QStringList others, notes = info.notes;
+    const QString message = openedMessage(all, path, &v, &others, &notes);
     if (!info.noUnit.isEmpty() && c.unit.isEmpty()) notes << "unit=absorbance|transmittance|raw chooses the unit.";
-    QJsonArray all;
-    for (const Spectrum& s : v) all.append(s.toJson(r["points"].toBool(false)));
-    QJsonObject o{{"spectrum", v.first().toJson(r["points"].toBool(false))}, {"spectra", all}};
+    QJsonArray shown;
+    for (const Spectrum& s : v) shown.append(s.toJson(r["points"].toBool(false)));
+    QJsonObject o{{"spectrum", v.first().toJson(r["points"].toBool(false))}, {"spectra", shown}, {"message", message}, {"read", int(all.size())}};
     if (!notes.isEmpty()) o["notes"] = QJsonArray::fromStringList(notes);
     if (!info.leftOut.isEmpty()) o["left_out"] = QJsonArray::fromStringList(info.leftOut);
     if (!info.noUnit.isEmpty()) o["no_unit"] = QJsonArray::fromStringList(info.noUnit);

@@ -4248,12 +4248,9 @@ int MainWindow::ask(const OpenQuestion& q) {
 // those in another unit than the first are not opened (one plot, one unit), the message names them; the notes there too.
 void MainWindow::showOpened(const QList<Spectrum>& all, const QString& path, const QStringList& notes0) {
     if (all.isEmpty()) return;
-    QStringList others;
-    const QList<Spectrum> v = sameUnitAsFirst(all, &others);
-    QStringList notes = notes0;
-    if (!others.isEmpty()) notes << notShownNote(v.first(), others);
-    const QString opened = others.isEmpty() ? QStringLiteral("Opened %1 spectra from %2.").arg(v.size()).arg(QFileInfo(path).fileName())
-                                            : QStringLiteral("Opened %1 of %2 spectra from %3.").arg(v.size()).arg(all.size()).arg(QFileInfo(path).fileName());
+    QStringList others, notes = notes0;
+    QList<Spectrum> v;
+    const QString opened = openedMessage(all, path, &v, &others, &notes);   // as the open command's reply says it
     if (m_mode != 0) setMode(0);
     if (v.size() == 1) {
         showSpectrum(v.first(), path, "file");

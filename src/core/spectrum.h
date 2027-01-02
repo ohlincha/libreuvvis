@@ -74,6 +74,9 @@ QString unitName(const QString& unit);   // "absorbance", "%T", "raw signal"
 // sentence that names them. The first is the current spectrum everywhere (window and the open command).
 QList<Spectrum> sameUnitAsFirst(const QList<Spectrum>& v, QStringList* others);
 QString notShownNote(const Spectrum& first, const QStringList& others);   // "" without others
+// What the window and the open command say of the spectra read from a file (all, unfiltered): "Opened 2 of 3 spectra
+// from f.csv."; *shown: those in the first one's unit; *notes: the not-shown note added
+QString openedMessage(const QList<Spectrum>& all, const QString& path, QList<Spectrum>* shown, QStringList* others, QStringList* notes);
 
 // The window's questions when files are opened (decided here, the window only shows them). No answers: nothing to ask.
 struct OpenQuestion {

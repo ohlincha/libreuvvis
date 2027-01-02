@@ -180,7 +180,13 @@ bool headingNamesUnit(const QString& name) {   // "A", "Abs", "Absorbance", "%T"
     // also "Abs (A.U.)", "A [a.u.]", "OD (-)": A, Abs or OD with a unit after it; "A.U.", "AU": absorbance units
     static const QRegularExpression a(QStringLiteral("absorb|extinct|optical density|^(a|abs\\.?|od|o\\.d\\.)$|[(\\[/]\\s*(a|abs|od)\\s*[)\\]]?\\s*$|"
                                                      "^(a|abs\\.?|od|o\\.d\\.)\\s*[(\\[]|^[(\\[]?\\s*a\\.?\\s*u\\.?\\s*[)\\]]?$"));
-    return h.contains(a);
+    // "Sample 1 (AU)", "Sample 2 [A.U.]": absorbance units after a name; after Intensity, Counts or Signal arbitrary units (raw)
+    static const QRegularExpression au(QStringLiteral("[(\\[]\\s*a\\.?\\s*u\\.?\\s*[)\\]]\\s*$")), rawWord(QStringLiteral("intensit|count|signal|\\bcps\\b"));
+    return h.contains(a) || (h.contains(au) && !h.contains(rawWord));
+}
+bool barePercent(const QString& cell) {   // a units row's "%", "%T", "% T", "percent": percent transmittance
+    static const QRegularExpression r(QStringLiteral("^[(\\[]?\\s*(%|percent)\\s*t?\\s*[)\\]]?$"));
+    return cell.toLower().trimmed().contains(r);
 }
 bool notASpectrum(const QString& name) {   // a deviation, an error, a count of repeats
     const QString h = name.toLower().trimmed();
@@ -277,18 +283,14 @@ bool readCsvSpectra(const QString& path, const CsvChoices& choices, QList<Spectr
     QList<int> unheaded;            // a header, numbers beyond its last name: left out, said
     static const QRegularExpression wn(QStringLiteral("cm-1|cm\\^-1|cm⁻¹|1/cm|wavenumber")),
         um(QStringLiteral("µm|μm|\\(um\\)|\\[um\\]|\\bum\\b|micron|micromet")), ev(QStringLiteral("\\bev\\b|electronvolt"));
-    auto unquoted = [](QString v) {
-        v = v.trimmed();
-        if (v.size() >= 2 && v.startsWith('"') && v.endsWith('"')) v = v.mid(1, v.size() - 2);
-        return v;
-    };
+    const auto unquoted = [](const QString& v) { return v.trimmed(); };   // (cellsAt took the quotes away, once)
     const auto resizeColumns = [&](qsizetype n) {
         names.resize(n), ords.resize(n, kAbs), percentSaid.resize(n, false), unitSaid.resize(n, false), heads.resize(n);
     };
     int lineNo = 0;
     for (QString line : decodeText(f.readAll()).split('\n')) {
         ++lineNo;
-        const bool tabs = line.trimmed().contains('\t') || (tabFile && line.contains('\t'));   // (an empty last cell leaves only a tab)
+        const bool tabs = outsideQuotesHas(line.trimmed(), '\t') || (tabFile && outsideQuotesHas(line, '\t'));   // (an empty last cell leaves only a tab)
         QString cellsLine = line;   // with tabs: only spaces and CR trimmed, so empty cells keep their place
         while (!cellsLine.isEmpty() && (cellsLine.back() == ' ' || cellsLine.back() == '\r')) cellsLine.chop(1);
         while (!cellsLine.isEmpty() && cellsLine.front() == ' ') cellsLine.remove(0, 1);
@@ -331,15 +333,16 @@ bool readCsvSpectra(const QString& path, const CsvChoices& choices, QList<Spectr
                 QString yName = cell;
                 if (sep != ',') yName.replace(',', '.');
                 bool pct = false;   // a second header line (units) adds to the first, it does not undo it
-                const QString o = ordinateOfHeader(yName, &pct);
+                const bool bare = barePercent(yName);   // "%" under "Sample 1": percent transmittance, never absorbance
+                const QString o = bare && !unitSaid[k] ? kPercentT : ordinateOfHeader(yName, &pct);
                 if (!headSeen || o != kAbs) ords[k] = o;
-                percentSaid[k] = headSeen ? (percentSaid[k] || pct) : pct;
-                unitSaid[k] = unitSaid[k] || headingNamesUnit(yName) || (headSeen && pct);
+                percentSaid[k] = headSeen ? (percentSaid[k] || pct || bare) : (pct || bare);
+                unitSaid[k] = unitSaid[k] || bare || headingNamesUnit(yName);
                 if (!headSeen || names[k].isEmpty()) names[k] = cell;
                 if (!cell.trimmed().isEmpty()) heads[k] << cell.trimmed();
             }
             headSeen = true;
-            headCells = int(parts.size());
+            headCells = std::max(headCells, int(parts.size()));   // the widest header line ("nm,A" under three names)
             continue;
         }
         // two column names, more numbers: decimal commas with commas between the columns ("400,5,0,25")
@@ -482,6 +485,17 @@ QList<Spectrum> sameUnitAsFirst(const QList<Spectrum>& v, QStringList* others) {
 QString notShownNote(const Spectrum& first, const QStringList& others) {
     if (others.isEmpty()) return {};
     return QStringLiteral("Not shown, one plot has one unit (%1, as %2): %3.").arg(unitName(first.ordinate), first.title, others.join(QStringLiteral(", ")));
+}
+
+QString openedMessage(const QList<Spectrum>& all, const QString& path, QList<Spectrum>* shown, QStringList* others, QStringList* notes) {
+    QStringList o;
+    const QList<Spectrum> v = sameUnitAsFirst(all, &o);
+    if (!o.isEmpty() && notes) *notes << notShownNote(v.first(), o);
+    if (shown) *shown = v;
+    if (others) *others = o;
+    const QString file = QFileInfo(path).fileName();
+    return o.isEmpty() ? QStringLiteral("Opened %1 spectra from %2.").arg(v.size()).arg(file)
+                       : QStringLiteral("Opened %1 of %2 spectra from %3.").arg(v.size()).arg(all.size()).arg(file);
 }
 
 OpenQuestion unitQuestion(const QList<QPair<QString, CsvInfo>>& files) {
@@ -657,7 +671,22 @@ bool isCsvSpectrumFile(const QString& path) {
     return ext != "spc" && ext != "jdx" && ext != "dx" && ext != "jcamp" && ext != "uvd" && !isGbcFile(path);
 }
 
-bool readSpectraFile(const QString& path, const CsvChoices& choices, QList<Spectrum>* out, CsvInfo* info, QString* error) {
+// By the same kinds as File > Open: a sidecar's data file; the program's own all-spectra sheet as it wrote it (its names,
+// its units, nothing asked, nothing left out); a series, single-wavelength table or calibration is refused with its kind
+bool readSpectraFile(const QString& path0, const CsvChoices& choices, QList<Spectrum>* out, CsvInfo* info, QString* error) {
+    QString path = path0;
+    if (isCsvSpectrumFile(path0)) {
+        const QString kind = openKind(path0, &path, error);
+        if (kind.isEmpty()) return false;
+        if (kind == "spectra") {
+            if (info) *info = {};
+            return readWideCsv(path, out, error);
+        }
+        if (kind == "series" || kind == "samples" || kind == "calibration") {
+            const QString what = kind == "series" ? QStringLiteral("a time series") : kind == "samples" ? QStringLiteral("a table of single-wavelength readings") : QStringLiteral("a calibration");
+            return setErr(error, QStringLiteral("%1 is %2, not spectra: open it in the window").arg(QFileInfo(path).fileName(), what)), false;
+        }
+    }
     if (isCsvSpectrumFile(path)) {
         CsvInfo dummy;
         return readCsvSpectra(path, choices, out, info ? info : &dummy, error);
