@@ -171,17 +171,78 @@ static bool writeFile(const QString& path, const QByteArray& data, QString* erro
 
 bool writeCsv(const Spectrum& s, const QString& path, QString* error) { return writeFile(path, toCsv(s), error); }
 
+// ---- other programs' columns
+namespace {
+bool headingNamesUnit(const QString& name) {   // "A", "Abs", "Absorbance", "%T", "T", "Transmittance", "raw_signal", ...
+    const QString h = name.toLower().trimmed();
+    if (h.isEmpty()) return false;
+    if (ordinateOfHeader(h) != kAbs) return true;
+    static const QRegularExpression a(QStringLiteral("absorb|extinct|optical density|^(a|abs\\.?|od|o\\.d\\.)$|[(\\[/]\\s*(a|abs|od)\\s*[)\\]]?\\s*$"));
+    return h.contains(a);
+}
+bool notASpectrum(const QString& name) {   // a deviation, an error, a count of repeats
+    const QString h = name.toLower().trimmed();
+    if (h.contains(QChar(0xB1)) || h.contains(QLatin1String("+/-"))) return true;
+    static const QRegularExpression w(QStringLiteral("(^|[^a-z])(sd|s\\.d\\.|std|stdev|stddev|sem|rsd|sigma|deviation|error|errors|err|uncertainty)([^a-z]|$)"));
+    return h.contains(w) || h == QLatin1String("n");
+}
+QString preselectOf(const QString& name) {
+    static const QRegularExpression r(QStringLiteral("intensit|count|signal|\\bcps\\b"));
+    return name.toLower().contains(r) ? kRaw : kAbs;
+}
+// "400,5,0,25": pairs of whole numbers, the second of each pair without a sign; decimal commas or four columns
+bool twoWays(const QStringList& parts, QString* asDecimal, QString* asColumns) {
+    if (parts.size() < 4 || parts.size() % 2) return false;
+    static const QRegularExpression whole(QStringLiteral("^[+-]?\\d+$")), digits(QStringLiteral("^\\d+$"));
+    QStringList d, c;
+    for (int k = 0; k < parts.size(); ++k) {
+        const QString v = parts[k].trimmed();
+        if (!v.contains(k % 2 ? digits : whole)) return false;
+        c << v;
+        if (k % 2) d << parts[k - 1].trimmed() + "." + v;
+    }
+    *asDecimal = d.join(QStringLiteral(" | "));
+    *asColumns = c.join(QStringLiteral(" | "));
+    return true;
+}
+}  // namespace
+
+QString unitFromWord(const QString& word) {
+    const QString w = word.toLower().trimmed().replace('_', ' ').replace('-', ' ');
+    if (w == "a" || w == "abs" || w == "absorbance") return kAbs;
+    if (w == "%t" || w == "t" || w == "transmittance" || w == "percent t" || w == "t%") return kPercentT;
+    if (w == "raw" || w == "raw signal" || w == "signal") return kRaw;
+    return {};
+}
+
+QString unitName(const QString& unit) {
+    return unit == kAbs ? QStringLiteral("absorbance") : unit == kRaw ? QStringLiteral("raw signal") : unit;
+}
+
 bool readCsv(const QString& path, Spectrum* out, QString* error) {
+    QList<Spectrum> v;
+    if (!readCsvSpectra(path, {}, &v, nullptr, error)) return false;
+    *out = v.first();
+    return true;
+}
+
+bool readCsvSpectra(const QString& path, const CsvChoices& choices, QList<Spectrum>* outList, CsvInfo* infoOut, QString* error) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) {
         setErr(error, QStringLiteral("can't open %1: %2").arg(path, f.errorString()));
         return false;
     }
-    Spectrum s;
+    CsvInfo info;
+    const QString fileName = QFileInfo(path).fileName();
+    Spectrum s;   // the file's own title, time, meta: shared by its spectra
     s.title = QFileInfo(path).completeBaseName();
-    bool data = false, percentSaid = true, wavenumbers = false, micrometres = false;
+    bool data = false, wavenumbers = false, micrometres = false;
     int headCells = 0;   // the number of column names before the data
     bool tabFile = false, headSeen = false;   // the names are apart by tabs; a header line read
+    bool pairs = false;   // decimal commas with commas between the columns, as chosen ("400,5,0,25" = 400.5 | 0.25)
+    QVector<QString> names, ords;   // per column (0 = x): the first header line's name, the unit its header lines give
+    QVector<bool> percentSaid, unitSaid;
+    QVector<QVector<double>> ys;    // per column: the values (column 0 unused)
     static const QRegularExpression wn(QStringLiteral("cm-1|cm\\^-1|cm⁻¹|1/cm|wavenumber")),
         um(QStringLiteral("µm|μm|\\(um\\)|\\[um\\]|\\bum\\b|micron|micromet")), ev(QStringLiteral("\\bev\\b|electronvolt"));
     auto unquoted = [](QString v) {
@@ -189,7 +250,9 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
         if (v.size() >= 2 && v.startsWith('"') && v.endsWith('"')) v = v.mid(1, v.size() - 2);
         return v;
     };
+    int lineNo = 0;
     for (QString line : decodeText(f.readAll()).split('\n')) {
+        ++lineNo;
         const bool tabs = line.trimmed().contains('\t') || (tabFile && line.contains('\t'));   // (an empty last cell leaves only a tab)
         QString cellsLine = line;   // with tabs: only spaces and CR trimmed, so empty cells keep their place
         while (!cellsLine.isEmpty() && (cellsLine.back() == ' ' || cellsLine.back() == '\r')) cellsLine.chop(1);
@@ -209,25 +272,35 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
             continue;
         }
         const QChar sep = line.contains(';') ? ';' : (tabs ? '\t' : ',');
-        const QStringList parts = (sep == '\t' ? cellsLine : line).split(sep);
+        QStringList parts = (sep == '\t' ? cellsLine : line).split(sep);
         if (parts.size() < 2) continue;
-        bool okx = false, oky = false;
-        QString xs = unquoted(parts[0]), ys = unquoted(parts[1]);
-        if (sep != ',') { xs.replace(',', '.'); ys.replace(',', '.'); }   // semicolons or tabs: decimal commas
-        const double xv = xs.toDouble(&okx);
-        double yv = ys.toDouble(&oky);
+        bool okx = false;
+        QString xs = unquoted(parts[0]);
+        if (sep != ',') xs.replace(',', '.');   // semicolons or tabs: decimal commas
+        double xv = xs.toDouble(&okx);
         if (!okx) {   // a header line; text after the data (a footer) changes nothing
             if (data) continue;
-            bool pct = false;   // a second header line (units) adds to the first, it does not undo it
-            const QString o = ordinateOfHeader(ys, &pct);
-            if (!headSeen || o != kAbs) s.ordinate = o;
-            percentSaid = headSeen ? (percentSaid || pct) : pct;
             const QString h = xs.toLower();
             wavenumbers = wavenumbers || h.contains(wn);
             micrometres = micrometres || h.contains(um);
             tabFile = tabFile || sep == '\t';
+            if (h.contains(ev)) return setErr(error, QStringLiteral("%1: the first column is an energy (eV), not a wavelength").arg(fileName)), false;
+            if (names.size() < parts.size()) {
+                names.resize(parts.size()), ords.resize(parts.size(), kAbs);
+                percentSaid.resize(parts.size(), false), unitSaid.resize(parts.size(), false);
+            }
+            for (int k = 1; k < parts.size(); ++k) {
+                const QString cell = unquoted(parts[k]);
+                QString yName = cell;
+                if (sep != ',') yName.replace(',', '.');
+                bool pct = false;   // a second header line (units) adds to the first, it does not undo it
+                const QString o = ordinateOfHeader(yName, &pct);
+                if (!headSeen || o != kAbs) ords[k] = o;
+                percentSaid[k] = headSeen ? (percentSaid[k] || pct) : pct;
+                unitSaid[k] = unitSaid[k] || headingNamesUnit(yName) || (headSeen && pct);
+                if (!headSeen || names[k].isEmpty()) names[k] = cell;
+            }
             headSeen = true;
-            if (h.contains(ev)) return setErr(error, QStringLiteral("%1: the first column is an energy (eV), not a wavelength").arg(QFileInfo(path).fileName())), false;
             headCells = int(parts.size());
             continue;
         }
@@ -236,11 +309,47 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
             for (int k = 2; k < parts.size(); ++k)
                 if (!parts[k].trimmed().isEmpty())
                     return setErr(error, QStringLiteral("%1: decimal commas with commas between the columns: the columns can't be told apart (save it with semicolons or tabs)")
-                                             .arg(QFileInfo(path).fileName())), false;
+                                             .arg(fileName)), false;
+        if (!data && !headSeen && sep == ',') {   // no header: "400,5,0,25" reads two ways
+            QString asDecimal, asColumns;
+            if (twoWays(parts, &asDecimal, &asColumns)) {
+                if (choices.commas.isEmpty()) {
+                    info.commasAsked = true;
+                    info.firstLine = line;
+                    info.asDecimal = asDecimal;
+                    info.asColumns = asColumns;
+                    if (infoOut) *infoOut = info;
+                    return setErr(error, QStringLiteral("%1: the first line \"%2\" reads two ways: decimal commas (%3) or commas between the "
+                                                        "columns (%4); say which").arg(fileName, line, asDecimal, asColumns)), false;
+                }
+                pairs = choices.commas == QLatin1String("decimal");
+                info.notes << (pairs ? QStringLiteral("Read with decimal commas (%1 is %2).").arg(line, asDecimal)
+                                     : QStringLiteral("Read with commas between the columns (%1 is %2).").arg(line, asColumns));
+            }
+        }
+        if (pairs) {
+            if (parts.size() % 2)
+                return setErr(error, QStringLiteral("%1, line %2: an odd number of commas, it can't be read with decimal commas").arg(fileName).arg(lineNo)), false;
+            QStringList joined;
+            for (int k = 0; k + 1 < parts.size(); k += 2) joined << parts[k].trimmed() + "." + parts[k + 1].trimmed();
+            parts = joined;
+            xv = parts[0].toDouble(&okx);
+            if (!okx) continue;
+        }
+        if (!data && headCells < 2) {   // no header: as many columns as the first line of numbers has
+            names.resize(parts.size()), ords.resize(parts.size(), kAbs);
+            percentSaid.resize(parts.size(), false), unitSaid.resize(parts.size(), false);
+        }
+        if (!data) ys.resize(std::max<qsizetype>(names.size(), 2));
         data = true;
-        if (!oky) yv = NAN;
         s.x.append(xv);
-        s.y.append(yv);
+        for (int k = 1; k < ys.size(); ++k) {
+            bool oky = false;
+            QString v = unquoted(parts.value(k));
+            if (sep != ',') v.replace(',', '.');
+            const double yv = v.toDouble(&oky);
+            ys[k].append(oky ? yv : NAN);
+        }
     }
     if (s.isEmpty()) {
         setErr(error, QStringLiteral("no data in %1").arg(path));
@@ -250,12 +359,85 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
         for (double& x : s.x) x = x > 0 ? 1e7 / x : NAN;
     if (micrometres)
         for (double& x : s.x) x *= 1000;
-    if ((s.ordinate == kPercentT || s.ordinate == QLatin1String("%R")) && !percentSaid && looksLikeFraction(s.y)) {
-        for (double& v : s.y) v *= 100;
-        s.meta["unit_note"] = QStringLiteral("read as a fraction, 1 = 100 %: the file does not say percent");
+    names.resize(ys.size()), ords.resize(ys.size(), kAbs), percentSaid.resize(ys.size(), false), unitSaid.resize(ys.size(), false);
+    // which columns are spectra: not a deviation or count; an unnamed column without numbers is a trailing separator
+    QList<int> keep;
+    QStringList empty;
+    for (int k = 1; k < ys.size(); ++k) {
+        const QString name = names[k].trimmed();
+        bool any = false;
+        for (double v : ys[k]) any = any || std::isfinite(v);
+        if (!name.isEmpty() && notASpectrum(name)) info.leftOut << name;
+        else if (!any && (name.isEmpty() || ys.size() > 2)) { if (!name.isEmpty()) empty << name; }
+        else keep << k;
     }
-    *out = s;
+    if (keep.isEmpty()) {
+        setErr(error, QStringLiteral("no spectrum in %1 (only %2)").arg(fileName, (info.leftOut + empty).join(QStringLiteral(", "))));
+        return false;
+    }
+    QList<Spectrum> list;
+    QString unitUsed;
+    for (int n = 0; n < keep.size(); ++n) {
+        const int k = keep[n];
+        Spectrum c = s;
+        c.y = ys[k];
+        if (keep.size() > 1) c.title = names[k].trimmed().isEmpty() ? QStringLiteral("%1 %2").arg(s.title).arg(k) : names[k].trimmed();
+        if (unitSaid[k]) {
+            c.ordinate = ords[k];
+        } else {
+            const QString pre = preselectOf(names[k]);
+            if (info.noUnit.isEmpty()) info.preselect = pre;
+            info.noUnit << c.title;
+            c.ordinate = choices.unit.isEmpty() ? pre : choices.unit;
+            unitUsed = unitUsed.isEmpty() || unitUsed == c.ordinate ? c.ordinate : QStringLiteral("mixed");
+            c.meta["unit_note"] = QStringLiteral("the file gives no unit: read as %1").arg(unitName(c.ordinate));
+        }
+        if ((c.ordinate == kPercentT || c.ordinate == QLatin1String("%R")) && !percentSaid[k] && looksLikeFraction(c.y)) {
+            for (double& v : c.y) v *= 100;
+            const QString frac = QStringLiteral("read as a fraction, 1 = 100 %: the file does not say percent");
+            c.meta["unit_note"] = c.meta.contains("unit_note") ? c.meta["unit_note"].toString() + "; " + frac : frac;
+        }
+        list << c;
+    }
+    if (!info.leftOut.isEmpty())
+        info.notes << QStringLiteral("Left out, not spectra: %1.").arg(info.leftOut.join(QStringLiteral(", ")));
+    if (!empty.isEmpty()) info.notes << QStringLiteral("Left out, no numbers: %1.").arg(empty.join(QStringLiteral(", ")));
+    if (!info.noUnit.isEmpty()) {
+        const QString which = info.noUnit.size() == 1 && keep.size() == 1 ? QStringLiteral("The file gives no unit")
+                                                                           : QStringLiteral("No unit for %1").arg(info.noUnit.join(QStringLiteral(", ")));
+        info.notes << (choices.unit.isEmpty() ? QStringLiteral("%1: read as %2, the preselection.").arg(which, unitUsed == "mixed" ? QStringLiteral("absorbance or raw signal by their headings") : unitName(unitUsed))
+                                              : QStringLiteral("%1: read as %2, as chosen.").arg(which, unitName(choices.unit)));
+    }
+    if (infoOut) *infoOut = info;
+    *outList = list;
     return true;
+}
+
+OpenQuestion unitQuestion(const QList<QPair<QString, CsvInfo>>& files) {
+    OpenQuestion q;
+    QStringList what;
+    for (const auto& [file, info] : files) {
+        if (info.noUnit.isEmpty()) continue;
+        if (q.answers.isEmpty()) q.preselected = info.preselect == kRaw ? 2 : 0;
+        q.answers = QStringList{kAbs, kPercentT, kRaw};
+        what << (info.noUnit.size() == 1 && info.noUnit.first() == QFileInfo(file).completeBaseName() ? file
+                                                                                                     : file + " (" + info.noUnit.join(QStringLiteral(", ")) + ")");
+    }
+    if (q.answers.isEmpty()) return q;
+    q.title = QStringLiteral("Which unit?");
+    q.labels = QStringList{QStringLiteral("Absorbance"), QStringLiteral("%T"), QStringLiteral("Raw signal")};
+    q.text = QStringLiteral("No unit is given in %1. Read the values as:").arg(what.join(QStringLiteral(", ")));
+    return q;
+}
+
+OpenQuestion commasQuestion(const QString& fileName, const CsvInfo& info) {
+    OpenQuestion q;
+    if (!info.commasAsked) return q;
+    q.title = QStringLiteral("Decimal commas?");
+    q.text = QStringLiteral("%1 starts with \"%2\", which reads two ways.").arg(fileName, info.firstLine);
+    q.answers = QStringList{QStringLiteral("decimal"), QStringLiteral("columns")};
+    q.labels = QStringList{QStringLiteral("Decimal commas: %1").arg(info.asDecimal), QStringLiteral("Columns: %1").arg(info.asColumns)};
+    return q;
 }
 
 // ---- JCAMP-DX 4.24 (XYPOINTS, one pair per line: simple and read by every JCAMP reader)
@@ -397,6 +579,23 @@ bool readShimadzuSpc(const QString& path, Spectrum* out, QString* error) {
 static bool isGbcFile(const QString& path) {   // by its first bytes: such files exist without the extension
     QFile f(path);
     return f.open(QIODevice::ReadOnly) && looksLikeGbcUvd(f.read(4));
+}
+
+bool isCsvSpectrumFile(const QString& path) {
+    const QString ext = QFileInfo(path).suffix().toLower();
+    return ext != "spc" && ext != "jdx" && ext != "dx" && ext != "jcamp" && ext != "uvd" && !isGbcFile(path);
+}
+
+bool readSpectraFile(const QString& path, const CsvChoices& choices, QList<Spectrum>* out, CsvInfo* info, QString* error) {
+    if (isCsvSpectrumFile(path)) {
+        CsvInfo dummy;
+        return readCsvSpectra(path, choices, out, info ? info : &dummy, error);
+    }
+    if (info) *info = {};
+    Spectrum s;
+    if (!readSpectrumFile(path, &s, error)) return false;
+    *out = {s};
+    return true;
 }
 
 bool readSpectrumFile(const QString& path, Spectrum* out, QString* error) {

@@ -81,7 +81,8 @@ QString ordinateOfHeader(const QString& name, bool* percentSaid) {
     static const QRegularExpression tPct(QStringLiteral("(^|[^a-z])t\\s*[(\\[]?\\s*%")), rPct(QStringLiteral("(^|[^a-z])r\\s*[(\\[]?\\s*%"));
     if (percentSaid) *percentSaid = h.contains('%') || h.contains(QLatin1String("percent"));
     const bool absSaid = h.contains(QLatin1String("absorb"));   // "Absorbance (T %)": absorbance, as before
-    if (h.contains(QLatin1String("transm")) || h.contains(QLatin1String("%t")) || (!absSaid && h.contains(tPct))) return kPercentT;
+    static const QRegularExpression tBare(QStringLiteral("^t$|[(\\[]\\s*t\\s*[)\\]]"));   // "T", "(T)": transmittance
+    if (h.contains(QLatin1String("transm")) || h.contains(QLatin1String("%t")) || (!absSaid && (h.contains(tPct) || h.trimmed().contains(tBare)))) return kPercentT;
     if (h.contains(QLatin1String("reflect")) || h.contains(QLatin1String("%r")) || (!absSaid && h.contains(rPct))) return QStringLiteral("%R");
     if (h.contains(QLatin1String("raw"))) return kRaw;
     if (h.contains(QLatin1String("energy"))) return QStringLiteral("energy");

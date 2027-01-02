@@ -3,6 +3,9 @@
 // Shimadzu UV-2101PC .SPC file.
 #include <QDateTime>
 #include <QJsonObject>
+#include <QList>
+#include <QPair>
+#include <QStringList>
 #include <QString>
 #include <QVector>
 
@@ -44,7 +47,39 @@ bool writeCsv(const Spectrum& s, const QString& path, QString* error);
 bool writeJcamp(const Spectrum& s, const QString& path, QString* error);
 QByteArray toCsv(const Spectrum& s);
 QByteArray toJcamp(const Spectrum& s);
-bool readCsv(const QString& path, Spectrum* out, QString* error);
+bool readCsv(const QString& path, Spectrum* out, QString* error);   // the first spectrum of readCsvSpectra, no choices
+
+// What a CSV can't tell by itself, answered by the person (the window asks) or by options (CLI, remote).
+struct CsvChoices {
+    QString unit;     // data columns whose heading names no unit: "A", "%T" or "raw"; "" = each one's preselection, with a note
+    QString commas;   // a first line without a header such as "400,5,0,25": "decimal" (400.5 | 0.25) or "columns"
+                      // (400 | 5 | 0 | 25); "" = refused with the reason
+};
+struct CsvInfo {
+    QStringList leftOut;            // headings of columns that are not spectra (SD, error, n, ...)
+    QStringList noUnit;             // the spectra whose heading names no unit
+    QString preselect;              // the unit offered for them: "raw" (Intensity, Counts, Signal), else "A"
+    bool commasAsked = false;       // refused: such a first line needs CsvChoices::commas
+    QString firstLine, asDecimal, asColumns;   // that line, and its two readings ("400.5 | 0.25", "400 | 5 | 0 | 25")
+    QStringList notes;              // one sentence each: for the window's message, the CLI and remote
+};
+// A CSV (ours or another program's): x, then every data column as its own spectrum, named from its heading (the file
+// name with one data column, as before). Columns that are not spectra are left out (info->leftOut, a note).
+bool readCsvSpectra(const QString& path, const CsvChoices& choices, QList<Spectrum>* out, CsvInfo* info, QString* error);
+// "absorbance"/"A"/"abs" -> "A", "transmittance"/"%T"/"T" -> "%T", "raw"/"raw signal"/"signal" -> "raw"; "" otherwise
+QString unitFromWord(const QString& word);
+QString unitName(const QString& unit);   // "absorbance", "%T", "raw signal"
+
+// The window's questions when files are opened (decided here, the window only shows them). No answers: nothing to ask.
+struct OpenQuestion {
+    QString title, text;
+    QStringList answers, labels;   // CsvChoices values and the buttons' text
+    int preselected = 0;
+};
+// One question for every spectrum without a unit in the files opened together (file name -> what reading it said).
+OpenQuestion unitQuestion(const QList<QPair<QString, CsvInfo>>& files);
+// A first line that reads two ways: both readings, the file's name in the text.
+OpenQuestion commasQuestion(const QString& fileName, const CsvInfo& info);
 
 // Shimadzu UV-2101PC .SPC (the DOS program's own file). See protocols/shimadzu-uv-2101pc.md, section ".SPC files".
 bool parseShimadzuSpc(const QByteArray& bytes, Spectrum* out, QString* error);
@@ -54,6 +89,9 @@ bool readShimadzuSpc(const QString& path, Spectrum* out, QString* error);
 
 // Any supported file by extension/content (.spc, .uvd, .jdx, .csv).
 bool readSpectrumFile(const QString& path, Spectrum* out, QString* error);
+// All spectra of a file: a CSV's columns (readCsvSpectra), else the one spectrum. *info may be null.
+bool readSpectraFile(const QString& path, const CsvChoices& choices, QList<Spectrum>* out, CsvInfo* info, QString* error);
+bool isCsvSpectrumFile(const QString& path);   // read by readCsvSpectra (not .SPC, JCAMP-DX, .UVD)
 // Save by extension: .jdx/.dx/.jcamp -> JCAMP-DX, anything else CSV.
 bool saveSpectrumFile(const Spectrum& s, const QString& path, QString* error);
 
