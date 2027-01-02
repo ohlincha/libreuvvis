@@ -13,9 +13,14 @@ Newest first.
 - Command line and remote: `open` and `convert` take `--unit absorbance|transmittance|raw`, `--decimal-comma` and
   `--comma-separated`; without them the preselected unit is used with a note, and an ambiguous first line is refused
   with the reason. `open` from outside shows the spectra in the window.
-- The first column is the current spectrum, in the window and for `open` from outside. Columns in another unit than
-  the first are not opened (one plot shows one unit); the message and `not_shown` name them. The reply of `open` has
-  the window's message ("Opened 1 of 3 spectra ...", `message`) and the number read (`read`).
+- The first column is the current spectrum, in the window and for `open` from outside. One plot shows one unit: %T and
+  %R columns are converted to absorbance when the first is absorbance (A = 2 − log10 %T; points at %T ≤ 0 are left out
+  and counted), absorbance to %T or %R when the first is one of these. Raw signal and other units are listed under
+  Spectra, not shown; with a raw first column nothing is converted. The reply of `open` has the window's message
+  ("Opened 3 spectra from f.csv, 2 shown.", `message`), notes, `converted`, `left_out_points`, `listed` and the number
+  read (`read`). `convert` still writes the first column only, and says so.
+- Spectra (above the plot, Spectrum mode): show or hide each spectrum since Clear; ticking one in another unit shows it
+  on its own. From outside: `main.spectrum-N on|off` (1 = the newest).
 - `open` and `convert` from outside know the program's own all-spectra sheet as File > Open does (its names and units,
   nothing asked, nothing left out), and refuse a time series, single-wavelength table or calibration with its kind.
 - A units row of "%" (or "%T", "% T") under a name is %T, no longer absorbance. "Sample 1 (AU)", "[A.U.]" and "(a.u.)"

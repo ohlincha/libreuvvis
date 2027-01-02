@@ -72,7 +72,9 @@ Output: one JSON object per line.
                                read a file: every data column of a CSV is a spectrum (SD, error, n left out);
                                --unit for columns without one (else the preselection, with a note); a first
                                line such as "400,5,0,25" without a header needs one of the two comma options
-                               (with --remote: shown in the window, all columns)
+                               (with --remote: shown in the window, all columns); %T/%R converted to the
+                               first column's A (or A to its %T/%R), other units listed, not shown
+                               (convert writes the first column only)
   check-recording PATH --instrument K [--swap] [--compare FILE.SPC] [--save-scans DIR]
                                check recorded traffic (LibreTap/Tick session or a LibreUVVis log) with the
                                parsers and the allowlist; lists the scans in it

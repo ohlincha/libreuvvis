@@ -81,8 +81,13 @@ Single wavelength tables, calibrations, or a .json sidecar (opens its data file)
 (.SPC) and other programs' CSV files open too.</li>
 <li>A CSV with several data columns opens as several spectra in the same view, each named after its column heading.
 Columns of deviations, errors or counts (SD, error, n, ±) are left out, and the message line says which. The first
-column is the current spectrum; a column in another unit than the first is not opened (one plot shows one unit), and the
-message line names it.</li>
+column is the current spectrum. One plot shows one unit: when the first column is absorbance, %T and %R columns are
+converted to absorbance (A = 2 − log10 %T); %T at or below 0 has no absorbance, so those points are left out and counted in
+the message line. When the first column is %T or %R, absorbance columns are converted to it (%T = 100·10<sup>−A</sup>).
+Raw signal and other units are not converted: they are listed under <b>Spectra</b>, not shown. When the first column is raw
+signal, nothing is converted.</li>
+<li><b>Spectra</b> (above the plot, Spectrum mode) lists every spectrum since Clear: tick or untick each to show or hide it.
+Ticking one in another unit shows it on its own.</li>
 <li>When a column heading gives no unit, the program asks once for all the files opened together: absorbance, %T or raw
 signal (raw signal is preselected for Intensity, Counts or Signal). A file without a header whose first line reads two
 ways, such as 400,5,0,25, is opened only after choosing decimal commas or columns.</li>
