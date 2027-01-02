@@ -14,13 +14,14 @@ Newest first.
   `--comma-separated`; without them the preselected unit is used with a note, and an ambiguous first line is refused
   with the reason. `open` from outside shows the spectra in the window.
 - The first column is the current spectrum, in the window and for `open` from outside. One plot shows one unit: %T and
-  %R columns are converted to absorbance when the first is absorbance (A = 2 − log10 %T; points at %T ≤ 0 are left out
-  and counted), absorbance to %T or %R when the first is one of these. Raw signal and other units are listed under
-  Spectra, not shown; with a raw first column nothing is converted. The reply of `open` has the window's message
+  %R columns are converted to absorbance when the first is absorbance (A = 2 − log10 %T; points at %T ≤ 0 or without a finite
+  value are left out and counted, empty points stay empty), absorbance to %T or %R when the first is one of these.
+  Raw signal and other units (a file's own unit by its name) are listed under Spectra, not shown, as is a column with
+  no point left after the conversion, with that reason; with a raw first column nothing is converted. The reply of `open` has the window's message
   ("Opened 3 spectra from f.csv, 2 shown.", `message`), notes, `converted`, `left_out_points`, `listed` and the number
   read (`read`). `convert` still writes the first column only, and says so.
 - Spectra (above the plot, Spectrum mode): show or hide each spectrum since Clear; ticking one in another unit shows it
-  on its own. From outside: `main.spectrum-N on|off` (1 = the newest).
+  on its own; with none ticked nothing is shown, as after Clear. From outside: `main.spectrum-N on|off` (1 = the newest).
 - `open` and `convert` from outside know the program's own all-spectra sheet as File > Open does (its names and units,
   nothing asked, nothing left out), and refuse a time series, single-wavelength table or calibration with its kind.
 - A units row of "%" (or "%T", "% T") under a name is %T, no longer absorbance. "Sample 1 (AU)", "[A.U.]" and "(a.u.)"
