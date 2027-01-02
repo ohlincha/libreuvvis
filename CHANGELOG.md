@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Not released
+## 0.8.19 (2 January 2027)
 
 - Files are read in any common text encoding (UTF-8 with or without BOM, UTF-16 with or without BOM, Latin-1) and with
   any line end (also CR only). A UTF-8 BOM no longer costs the first point of a CSV; a CR-only CSV was read as one
