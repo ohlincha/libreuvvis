@@ -24,8 +24,11 @@ QString firstLine(const QString& path) {
     return decodeText(f.read(4096)).section('\n', 0, 0).trimmed();
 }
 // a table's separator, from its header: semicolons or tabs (a spreadsheet's export), else commas
-QChar separatorOf(const QString& header) {
-    return header.contains(';') ? QChar(';') : header.contains('\t') ? QChar('\t') : QChar(',');
+QChar separatorOf(const QString& header) {   // the one the header has most of ("blank;water" as a name in a comma sheet stays a name)
+    const auto semi = header.count(';'), tab = header.count('\t'), comma = header.count(',');
+    if (tab > 0 && tab >= semi && tab >= comma) return QChar('\t');
+    if (semi > 0 && semi >= comma) return QChar(';');
+    return QChar(',');
 }
 QStringList cellsOf(const QString& line, QChar sep) {
     if (sep == ',') return parseCsvLine(line);
@@ -68,8 +71,9 @@ QString ordinateOfHeader(const QString& name, bool* percentSaid) {
     const QString h = name.toLower();
     static const QRegularExpression tPct(QStringLiteral("(^|[^a-z])t\\s*[(\\[]?\\s*%")), rPct(QStringLiteral("(^|[^a-z])r\\s*[(\\[]?\\s*%"));
     if (percentSaid) *percentSaid = h.contains('%') || h.contains(QLatin1String("percent"));
-    if (h.contains(QLatin1String("transm")) || h.contains(QLatin1String("%t")) || h.contains(tPct)) return kPercentT;
-    if (h.contains(QLatin1String("reflect")) || h.contains(QLatin1String("%r")) || h.contains(rPct)) return QStringLiteral("%R");
+    const bool absSaid = h.contains(QLatin1String("absorb"));   // "Absorbance (T %)": absorbance, as before
+    if (h.contains(QLatin1String("transm")) || h.contains(QLatin1String("%t")) || (!absSaid && h.contains(tPct))) return kPercentT;
+    if (h.contains(QLatin1String("reflect")) || h.contains(QLatin1String("%r")) || (!absSaid && h.contains(rPct))) return QStringLiteral("%R");
     if (h.contains(QLatin1String("raw"))) return kRaw;
     if (h.contains(QLatin1String("energy"))) return QStringLiteral("energy");
     return kAbs;
@@ -151,8 +155,10 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
             else if (key == "LASTX") lastX = val.toDouble();
             else if (key == "NPOINTS") npoints = val.toInt();
             else if (key == "XUNITS") {
-                wavenumbers = val.toUpper().startsWith("1/CM");
-                micrometres = val.toUpper().startsWith("MICROM");
+                const QString u = val.toUpper().remove(' ');
+                wavenumbers = u.startsWith("1/CM") || u.startsWith("CM-1") || u.startsWith("CM^-1") || u.startsWith("WAVENUMBER");
+                micrometres = u.startsWith("MICROM") || u == "UM" || u.startsWith("MICRON") || u == QStringLiteral("µM");
+                if (u == "EV" || u.startsWith("ELECTRONVOLT")) return setErr(error, "the x axis is an energy (eV), not a wavelength"), false;
             }
             else if (key == "YUNITS") {
                 const QString u = val.toUpper().remove(' ');   // "% TRANSMITTANCE", "%T"
@@ -204,7 +210,9 @@ bool readJcamp(const QString& path, Spectrum* out, QString* error) {
         if (!std::isfinite(dx)) return setErr(error, "JCAMP-DX without FIRSTX, LASTX and NPOINTS"), false;
         for (const auto& r : rows)
             for (int k = 1; k < r.size(); ++k) {
-                s.x << (r[0] * xf + (k - 1) * dx);
+                const double x = r[0] * xf + (k - 1) * dx;
+                if (!s.x.isEmpty() && (x - s.x.last()) * (dx > 0 ? 1 : -1) < 0.5 * std::abs(dx)) continue;   // a check value repeating the last point
+                s.x << x;
                 s.y << r[k] * yf;
             }
     }

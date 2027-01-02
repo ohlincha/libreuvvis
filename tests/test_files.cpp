@@ -209,6 +209,25 @@ private slots:
     }
 
     // ---- the all-spectra sheet
+    void codexCases() {   // review 01-02
+        QTemporaryDir d;
+        QString e;
+        Spectrum r;
+        QVERIFY2(readCsv(put(d, "um.csv", "um,A\n0.4,0.5\n0.5,0.6\n"), &r, &e), qPrintable(e));   // bare um: micrometres
+        QVERIFY(qFuzzyCompare(r.x[0], 400.0) || qFuzzyCompare(r.x[1], 400.0));
+        QVERIFY2(readCsv(put(d, "tab.csv", "nm\tA\n400,5\t\n401,5\t0,25\n"), &r, &e), qPrintable(e));   // empty last cell with tabs
+        QVERIFY(qFuzzyCompare(r.x[0], 400.5) && std::isnan(r.y[0]));
+        QVERIFY2(readCsv(put(d, "abst.csv", "nm,Absorbance (T %)\n400,0.3\n500,0.5\n"), &r, &e), qPrintable(e));
+        QCOMPARE(r.ordinate, kAbs);
+        QVERIFY(!readSpectrumFile(put(d, "ev.jdx", "##TITLE=e\n##XUNITS=eV\n##YUNITS=ABSORBANCE\n##XYPOINTS=(XY..XY)\n3.1,0.5\n2.5,0.6\n##END=\n"), &r, &e));
+        QVERIFY2(readSpectrumFile(put(d, "cm.jdx", "##TITLE=c\n##XUNITS=CM-1\n##YUNITS=ABSORBANCE\n##XYPOINTS=(XY..XY)\n25000,0.5\n20000,0.6\n##END=\n"), &r, &e), qPrintable(e));
+        QVERIFY(qFuzzyCompare(r.x[0], 400.0) || qFuzzyCompare(r.x[1], 400.0));
+        QVERIFY2(readSpectrumFile(put(d, "chk.jdx", "##TITLE=k\n##XUNITS=NANOMETERS\n##YUNITS=ABSORBANCE\n##FIRSTX=400\n##LASTX=403\n##NPOINTS=4\n##XYDATA=(X++(Y..Y))\n400+10+20+30\n402+30+40\n##END=\n"), &r, &e), qPrintable(e));
+        QCOMPARE(int(r.x.size()), 4);
+        QList<Spectrum> v;
+        QVERIFY2(readWideCsv(put(d, "2026-12-13_all_spectra.csv", "wavelength_nm,blank;water,sample\n400,0.1,0.2\n401,0.1,0.2\n"), &v, &e), qPrintable(e));
+        QCOMPARE(v.size(), 2);
+    }
     void wideSheet() {
         QTemporaryDir d;
         QString e;

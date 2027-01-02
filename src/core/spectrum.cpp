@@ -182,13 +182,17 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
     bool data = false, percentSaid = true, wavenumbers = false, micrometres = false;
     int headCells = 0;   // the number of column names before the data
     static const QRegularExpression wn(QStringLiteral("cm-1|cm\\^-1|cm⁻¹|1/cm|wavenumber")),
-        um(QStringLiteral("µm|μm|\\(um\\)|\\[um\\]|micron|micromet")), ev(QStringLiteral("\\bev\\b|electronvolt"));
+        um(QStringLiteral("µm|μm|\\(um\\)|\\[um\\]|\\bum\\b|micron|micromet")), ev(QStringLiteral("\\bev\\b|electronvolt"));
     auto unquoted = [](QString v) {
         v = v.trimmed();
         if (v.size() >= 2 && v.startsWith('"') && v.endsWith('"')) v = v.mid(1, v.size() - 2);
         return v;
     };
     for (QString line : decodeText(f.readAll()).split('\n')) {
+        const bool tabs = line.contains('\t');   // (before trimming: an empty last cell leaves only a tab)
+        QString cellsLine = line;   // with tabs: only spaces and CR trimmed, so empty cells keep their place
+        while (!cellsLine.isEmpty() && (cellsLine.back() == ' ' || cellsLine.back() == '\r')) cellsLine.chop(1);
+        while (!cellsLine.isEmpty() && cellsLine.front() == ' ') cellsLine.remove(0, 1);
         line = line.trimmed();
         if (line.isEmpty()) continue;
         if (line.startsWith('#')) {
@@ -203,8 +207,8 @@ bool readCsv(const QString& path, Spectrum* out, QString* error) {
             }
             continue;
         }
-        const QChar sep = line.contains(';') ? ';' : (line.contains('\t') ? '\t' : ',');
-        const QStringList parts = line.split(sep);
+        const QChar sep = line.contains(';') ? ';' : (tabs ? '\t' : ',');
+        const QStringList parts = (sep == '\t' ? cellsLine : line).split(sep);
         if (parts.size() < 2) continue;
         bool okx = false, oky = false;
         QString xs = unquoted(parts[0]), ys = unquoted(parts[1]);
