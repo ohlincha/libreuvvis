@@ -56,9 +56,10 @@ static QChar separatorOf(const QString& text) {
 }
 
 // Text of the file: UTF-8 (as written); Windows-1252 when a spreadsheet saved it so (not valid UTF-8)
-static QString decodeLog(const QByteArray& raw) {
+static QString decodeLog(const QByteArray& all) {
+    const QByteArray raw = all.startsWith("\xEF\xBB\xBF") ? all.mid(3) : all;   // (a BOM from a spreadsheet)
     const QString s = QString::fromUtf8(raw);
-    if (!s.contains(QChar(0xFFFD)) || raw.contains("\xEF\xBF\xBD")) return s;
+    if (s.toUtf8() == raw) return s;   // valid UTF-8
     static const ushort k80[32] = {0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
                                    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178};
     QString out;
@@ -129,6 +130,7 @@ QVector<UsageRow> read(const QString& root, bool* readableOut) {
     const QString text = decodeLog(raw);
     bool closed = true;
     const QVector<QStringList> rows = parseCsv(text, separatorOf(text), &closed);
+    if (!closed) { *readable = false; return v; }   // a quote left open at the end
     if (rows.isEmpty()) return v;
     QStringList head = rows[0];
     for (QString& h : head) h = h.trimmed();
@@ -140,7 +142,7 @@ QVector<UsageRow> read(const QString& root, bool* readableOut) {
     // (a column a spreadsheet added would be lost, a shifted row would get another row's log name)
     QStringList once = head;
     once.removeDuplicates();
-    if (!closed || once.size() != head.size()) { *readable = false; return v; }
+    if (once.size() != head.size()) { *readable = false; return v; }
     for (const QString& h : head)
         if (!kColumns.contains(h)) { *readable = false; return v; }
     for (int i = 1; i < rows.size(); ++i)
@@ -167,6 +169,7 @@ QVector<UsageRow> read(const QString& root, bool* readableOut) {
         if (r.start.isValid()) v << r;
         else if (!rows[i].join(QString()).trimmed().isEmpty()) *readable = false;   // a date rewritten ("02/01/2027 09:00"): keep the file
     }
+    if (!*readable) v.clear();   // not a part of it either
     return v;
 }
 
