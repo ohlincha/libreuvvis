@@ -26,6 +26,7 @@ private:
 
     QString m_root, m_trafficDir, m_currentLog;
     QVector<uvvis::UsageRow> m_rows;   // newest first
+    bool m_usageReadable = true;   // logs/usage.csv could be read
     QTableWidget* m_usage = nullptr;
     QLabel* m_usageTotal = nullptr;
     QLineEdit* m_usageFilter = nullptr;

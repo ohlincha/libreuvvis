@@ -4722,7 +4722,11 @@ void MainWindow::signIn(const User& user) {
     if (!resumed) loadMethod({{"cmd", "method_defaults"}});   // every other session starts from the defaults
     refreshMethods();
     QString e;
-    if (!m_recorder->signIn(user.name, user.slug, user.group, &e)) QMessageBox::warning(this, "Usage log", e);
+    if (!m_recorder->signIn(user.name, user.slug, user.group, &e)) {   // not modal: remote control goes on
+        auto* box = new QMessageBox(QMessageBox::Warning, "Usage log", e, QMessageBox::Ok, this);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->open();
+    }
     m_lastInput = QDateTime::currentDateTime();
     m_stack->setCurrentWidget(m_main);
     message(resumed ? QStringLiteral("Signed in again: the settings are as you left them.") : QString());

@@ -38,7 +38,8 @@ namespace usage {
 QString logsDir(const QString& dataRoot);        // <data>/logs
 QString sessionsDir(const QString& dataRoot);    // <data>/logs/sessions
 QString csvFile(const QString& dataRoot);        // <data>/logs/usage.csv
-QVector<UsageRow> read(const QString& dataRoot); // oldest first
+QVector<UsageRow> read(const QString& dataRoot, bool* readable = nullptr);   // oldest first; readable false: there but unreadable, never overwritten
+QString unreadableText(const QString& dataRoot);   // what to tell the user then
 bool upsert(const QString& dataRoot, const UsageRow& row, QString* error = nullptr);   // by log file name
 QByteArray toCsv(const QVector<UsageRow>& rows);
 // One sign-in's log: its own entries, the app log's and (withTraffic) the instrument traffic from the connection

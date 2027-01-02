@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QStringDecoder>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -41,7 +42,26 @@ static QString field(QString s) {
     return s;
 }
 
-static QVector<QStringList> parseCsv(const QString& text) {
+// The separator of the header line: ',' as written; ';' or a tab when a spreadsheet saved the file again
+static QChar separatorOf(const QString& text) {
+    int n[3] = {0, 0, 0};
+    bool quoted = false;
+    for (const QChar c : text) {
+        if (c == '\n') break;
+        if (c == '"') quoted = !quoted;
+        else if (!quoted) n[0] += c == ',', n[1] += c == ';', n[2] += c == '\t';
+    }
+    return n[1] > n[0] && n[1] >= n[2] ? QChar(';') : n[2] > n[0] ? QChar('\t') : QChar(',');
+}
+
+// A time as written (ISO) or as a spreadsheet writes it back ("2027-01-02 09:00"); invalid otherwise
+static QDateTime timeOf(const QString& s) {
+    QDateTime t = QDateTime::fromString(s.trimmed(), Qt::ISODate);
+    if (!t.isValid()) t = QDateTime::fromString(QString(s.trimmed()).replace(' ', 'T'), Qt::ISODate);
+    return t;
+}
+
+static QVector<QStringList> parseCsv(const QString& text, QChar sep = ',') {
     QVector<QStringList> rows;
     QStringList row;
     QString cur;
@@ -53,7 +73,7 @@ static QVector<QStringList> parseCsv(const QString& text) {
             else if (c == '"') quoted = false;
             else cur += c;
         } else if (c == '"') quoted = true;
-        else if (c == ',') row << cur, cur.clear();
+        else if (c == sep) row << cur, cur.clear();
         else if (c == '\n') {
             row << cur;
             cur.clear();
@@ -79,21 +99,35 @@ QByteArray toCsv(const QVector<UsageRow>& rows) {
     return out.toUtf8();
 }
 
-QVector<UsageRow> read(const QString& root) {
+QVector<UsageRow> read(const QString& root, bool* readableOut) {
     QVector<UsageRow> v;
+    bool dummy = true;
+    bool* readable = readableOut ? readableOut : &dummy;
+    *readable = true;
     QFile f(csvFile(root));
-    if (!f.open(QIODevice::ReadOnly)) return v;
-    const QVector<QStringList> rows = parseCsv(QString::fromUtf8(f.readAll()));
+    if (!f.exists()) return v;
+    if (!f.open(QIODevice::ReadOnly)) { *readable = false; return v; }   // there, but not readable: never overwritten
+    const QByteArray raw = f.readAll();
+    if (raw.size() != f.size() || f.error() != QFileDevice::NoError) { *readable = false; return v; }   // read in part
+    QStringDecoder utf8(QStringDecoder::Utf8);
+    QString text = utf8(raw);
+    if (utf8.hasError()) text = QString::fromLatin1(raw);   // saved again as Windows-1252 by a spreadsheet
+    const QVector<QStringList> rows = parseCsv(text, separatorOf(text));
     if (rows.isEmpty()) return v;
-    const QStringList head = rows[0];
+    QStringList head = rows[0];
+    for (QString& h : head) h = h.trimmed();
+    if (!head.contains("start") || !head.contains("log")) {   // not the usage log's columns: kept as it is
+        *readable = rows.size() == 1 && head.join(QString()).isEmpty();
+        return v;
+    }
     for (int i = 1; i < rows.size(); ++i) {
         auto get = [&](const char* k) {
             const int c = head.indexOf(k);
             return c >= 0 && c < rows[i].size() ? rows[i][c] : QString();
         };
         UsageRow r;
-        r.start = QDateTime::fromString(get("start"), Qt::ISODate);
-        r.end = QDateTime::fromString(get("end"), Qt::ISODate);
+        r.start = timeOf(get("start"));
+        r.end = timeOf(get("end"));
         r.user = get("user");
         r.slug = get("folder");
         r.group = get("group");
@@ -106,12 +140,24 @@ QVector<UsageRow> read(const QString& root) {
         r.warnings = get("warnings").toInt();
         r.worst = get("level").toInt();
         if (r.start.isValid()) v << r;
+        else if (!rows[i].join(QString()).trimmed().isEmpty()) *readable = false;   // a date rewritten ("02/01/2027 09:00"): keep the file
     }
     return v;
 }
 
+QString unreadableText(const QString& root) {
+    return QDir::toNativeSeparators(csvFile(root)) +
+           " could not be read (changed by another program?). It is kept as it is and this session is not added to it: "
+           "save it again as CSV with its columns (start, ..., log), or move it away to start a new log.";
+}
+
 bool upsert(const QString& root, const UsageRow& row, QString* error) {
-    QVector<UsageRow> rows = read(root);
+    bool readable = true;
+    QVector<UsageRow> rows = read(root, &readable);
+    if (!readable) {   // never replace a log that can't be read with the one new row
+        if (error) *error = unreadableText(root);
+        return false;
+    }
     bool found = false;
     for (UsageRow& r : rows)
         if (!row.log.isEmpty() && r.log == row.log) {

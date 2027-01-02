@@ -1,3 +1,5 @@
+#include <QFile>
+#include <QDir>
 // Users and the usage log (as in LibreIR, without an administrator): files in the user's folder, the old
 // <date>/<operator> folders still read, the usage row and the session log of a signed-in user on the simulator, the
 // session log's grading, and Settings ▸ Sign-in and usage log off: no sign-in page and no usage.csv.
@@ -367,6 +369,50 @@ private slots:
         QVERIFY(defaults);
     }
 #endif
+    void usageLogSemicolons() {   // saved again by a spreadsheet: ';', Windows-1252, dates with a space; read, and the next row added
+        QTemporaryDir tmp;
+        QDir().mkpath(uvvis::usage::logsDir(tmp.path()));
+        QFile f(uvvis::usage::csvFile(tmp.path()));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("start;end;user;folder;group;errors;ended;log\r\n"
+                "2027-01-02 09:00;2027-01-02 10:00;G\xf6ran;goran;\"lab; a\";0;signed out;a.jsonl\r\n");
+        f.close();
+        bool readable = false;
+        QVector<uvvis::UsageRow> r = uvvis::usage::read(tmp.path(), &readable);
+        QVERIFY(readable);
+        QCOMPARE(int(r.size()), 1);
+        QCOMPARE(r[0].user, QStringLiteral("G\u00f6ran"));
+        QCOMPARE(r[0].group, QStringLiteral("lab; a"));
+        QCOMPARE(r[0].start, QDateTime(QDate(2027, 1, 2), QTime(9, 0)));
+        uvvis::UsageRow b = r[0];
+        b.log = "b.jsonl";
+        QVERIFY(uvvis::usage::upsert(tmp.path(), b));
+        QCOMPARE(int(uvvis::usage::read(tmp.path()).size()), 2);
+    }
+    void usageLogUnreadableKept() {   // a log that can't be read is never overwritten
+        QTemporaryDir tmp;
+        QDir().mkpath(uvvis::usage::logsDir(tmp.path()));
+        const QList<QByteArray> bad = {"Date;Who\n02/01/2027;X\n",
+                                       "start,end,user,folder,log\n02/01/2027 09:00,,X,x,a.jsonl\n"};
+        for (const QByteArray& b : bad) {
+            QFile f(uvvis::usage::csvFile(tmp.path()));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(b);
+            f.close();
+            uvvis::UsageRow n;
+            n.start = n.end = QDateTime(QDate(2027, 1, 3), QTime(8, 0));
+            n.log = "n.jsonl";
+            QString e;
+            QVERIFY(!uvvis::usage::upsert(tmp.path(), n, &e));
+            QVERIFY(e.contains("kept as it is"));
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(), b);
+            f.close();
+            bool readable = true;
+            uvvis::usage::read(tmp.path(), &readable);
+            QVERIFY(!readable);
+        }
+    }
 };
 
 QTEST_MAIN(TestMultiUser)

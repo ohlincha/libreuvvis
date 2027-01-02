@@ -166,7 +166,7 @@ QWidget* UsageWindow::buildUsage() {
 
 void UsageWindow::reload() {
     const QString root = m_root;
-    m_rows = usage::read(root);
+    m_rows = usage::read(root, &m_usageReadable);
     std::reverse(m_rows.begin(), m_rows.end());
     const Theme& th = Theme::current();
     QColor flag("#E5484D");
@@ -218,7 +218,7 @@ void UsageWindow::filterUsage() {
         m_usage->setRowHidden(i, !show);
         if (show) ++n, minutes += r.minutes();
     }
-    m_usageTotal->setText(QStringLiteral("%1 session%2 · %3 h:mm in total").arg(n).arg(n == 1 ? "" : "s", hmm(minutes)));
+    m_usageTotal->setText(m_usageReadable ? QStringLiteral("%1 session%2 · %3 h:mm in total").arg(n).arg(n == 1 ? "" : "s", hmm(minutes)) : usage::unreadableText(m_root));
 }
 
 void UsageWindow::openSession(const UsageRow& r) {
